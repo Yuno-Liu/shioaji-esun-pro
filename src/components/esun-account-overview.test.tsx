@@ -101,6 +101,8 @@ describe('esunScopedSimulation', () => {
 it('玉山帳戶顯示概覽區塊與標籤，交易額度不與永豐合計，refresh／error 併入帳務控制', async () => {
     setup();
     vi.useFakeTimers();
+    // 上游（2026-11-29 同步）：正式環境的交易額度只在台股交易日 08:30–15:00 查詢；固定在週五 10:00（台北）
+    vi.setSystemTime(Date.UTC(2026, 10, 27, 2, 0));
     fixture.accounts = [account('8840', 'EA1'), account('9A95', 'SA1')];
     fixture.limits.mockResolvedValue({ trading_limit: 1000, trading_used: 300, trading_available: 700, margin_limit: 0, margin_used: 0, margin_available: 0, short_limit: 0, short_used: 0, short_available: 0 });
     const spy = vi.spyOn(esunTradeService, 'fetchAccountOverview').mockResolvedValue(overview());

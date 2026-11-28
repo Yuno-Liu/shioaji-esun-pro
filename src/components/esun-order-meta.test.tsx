@@ -7,6 +7,9 @@ import type { Trade } from '../lib/types/order';
 const mocks = vi.hoisted(() => ({ notify: vi.fn(), cancel: vi.fn(), price: vi.fn(), qty: vi.fn(), width: 1400 }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: mocks.cancel, cancelOrders: vi.fn(), updateOrderPrice: mocks.price, updateOrderQty: mocks.qty }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
+// 上游美股（2026-11-29 同步）：委託表會載入 bottom-dock-us → lib/risk（模組頂層用到 window）；比照上游委託表測試以 mock 隔開
+vi.mock('./bottom-dock-us', () => ({ usAccountGroupKey: () => '', UsOrderActions: () => null, usOrderPriceText: () => '', usOrderRowKey: () => '', usStatusBucket: () => 'dead', UsTag: () => null }));
+vi.mock('../lib/us/us-trading-state', () => ({ usRemaining: () => '0' }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: () => undefined, width: mocks.width }) }));
 import { clearEsunOrderMeta, setEsunOrderMetaSnapshot, type EsunOrderMeta } from '../lib/esun/account-details';
 import { OrderEditor, OrdersPane } from './bottom-dock-orders';

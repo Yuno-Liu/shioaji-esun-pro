@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({ width: 1400, notice: '昨餘單位待確認（
 vi.mock('../lib/trade', () => ({ placeQuickOrder: vi.fn(), placeStockExitByShares: vi.fn(), notify: vi.fn() }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: async (code: string) => ({ code, name: code, security_type: code === 'TMF' ? 'FUT' : 'STK' }) }));
-vi.mock('../lib/server-info-store', () => ({ useServerInfo: () => null, yesterdayQuantityNotice: () => mocks.notice, knownServerInfo: () => ({ simulation: true }) }));
+vi.mock('../lib/server-info-store', () => ({ useServerInfo: () => null, yesterdayQuantityNotice: () => mocks.notice, knownServerInfo: () => ({ simulation: true }), subscribeServerInfo: () => () => undefined }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: { current: null }, width: mocks.width }) }));
 import { clearEsunInventoryDetails, parseEsunInventoryDetails, setEsunInventoryDetails } from '../lib/esun/account-details';
 import { setPrivacyMode, setPrivacyMoney } from '../lib/privacy';

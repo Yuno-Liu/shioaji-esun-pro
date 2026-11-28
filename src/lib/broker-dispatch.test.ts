@@ -154,7 +154,8 @@ describe('Dual-Broker Integration & Dispatch', () => {
         vi.stubGlobal('BroadcastChannel', undefined);
         vi.stubGlobal('navigator', {
             locks: {
-                request: (_name: string, _options: unknown, callback: (lock: object) => unknown) => callback({}),
+                // Web Locks 的兩種呼叫方式：request(name, callback) 與 request(name, options, callback)
+                request: (_name: string, a: unknown, b?: (lock: object) => unknown) => (typeof a === 'function' ? a as (lock: object) => unknown : b!)({}),
             },
         });
 

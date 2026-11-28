@@ -26,6 +26,8 @@ vi.mock('./bottom-dock-positions', () => ({ PositionsPane: (p: Record<string, un
 vi.mock('./bottom-dock-orders', () => ({ OrdersPane: (p: Record<string, unknown>) => { m.panes.orders = p; return null; } }));
 vi.mock('./bottom-dock-account', () => ({ AccountPane: () => null, UsAccountSection: () => '美股帳務', UsTodayPnlSection: () => null }));
 vi.mock('./bottom-dock-shared', async original => ({ ...await original<object>(), useDockPref: (_k: string, _a: unknown, fallback: string) => [fallback, vi.fn()] }));
+// fork：Dock 範圍預設跟隨頂欄帳號（bottom-dock-scope）；美股區塊只在「全部帳戶」顯示，這裡固定為全部帳戶
+vi.mock('./bottom-dock-scope', () => ({ useHeaderDefaultScope: () => ['', vi.fn()] }));
 import { BottomDock } from './bottom-dock';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');
