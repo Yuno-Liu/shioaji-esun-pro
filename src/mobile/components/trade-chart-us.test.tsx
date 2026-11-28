@@ -213,6 +213,31 @@ describe('TradeChart：美股', () => {
         expect(getHistoryEntry('US:AAPL', '5m')).toMatchObject({ revision: 102 });
     });
 
+    it('新鮮度：一般盤載過再切含盤前盤後，以新 revision 查詢並記在 |ext 鍵（不沿用一般盤的紀錄）', async () => {
+        await render('5m', false);
+        expect(m.fetchChartHistory.mock.calls[0]![3]).toEqual({ timeoutMs: 30_000, revision: 101, usExtended: false });
+        expect(getHistoryEntry('US:AAPL', '5m')).toMatchObject({ revision: 101 });
+
+        await act(async () => {
+            view!.update(createElement(TradeChart, { code: 'US:AAPL', contract: apple, period: '5m', lines: [], usExtended: true }));
+        });
+        await tick(50);
+        expect(m.fetchChartHistory).toHaveBeenCalledTimes(2);
+        expect(m.fetchChartHistory.mock.calls[1]![3]).toEqual({ timeoutMs: 30_000, revision: 102, usExtended: true });
+        expect(getHistoryEntry('US:AAPL', '5m', true)).toMatchObject({ revision: 102, failed: false });
+        expect(getHistoryEntry('US:AAPL', '5m')).toMatchObject({ revision: 101 });
+    });
+
+    it('新鮮度：含盤前盤後 60 秒內重建沿用同一個 revision（只讀快取，不另取新 revision）', async () => {
+        await render('5m', true);
+        expect(m.fetchChartHistory.mock.calls[0]![3]).toEqual({ timeoutMs: 30_000, revision: 101, usExtended: true });
+        await act(async () => view?.unmount());
+        await render('5m', true);
+        expect(m.fetchChartHistory).toHaveBeenCalledTimes(2);
+        expect(m.fetchChartHistory.mock.calls[1]![3]).toEqual({ timeoutMs: 30_000, revision: 101, usExtended: true });
+        expect(m.rev).toBe(101);
+    });
+
     it('即時成交：09:30:00 歸 09:31、零股只加量、收盤競價歸 16:00、一般盤圖不收盤後成交', async () => {
         m.fetchChartHistory.mockResolvedValue(EMPTY);
         await render('1m');

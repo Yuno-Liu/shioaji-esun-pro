@@ -1465,7 +1465,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             setPaneCount(lineVolAllowed ? 1 + (flowAllowed ? Number(ls.flow) + Number(ls.bigSmall) : 0) : 0);
         }
         setChartGen(g => g + 1);
-        const plan = planHistory(getHistoryEntry(code, period), Date.now(), resumeSeqRef.current);
+        const plan = planHistory(getHistoryEntry(code, period, mk.usExtended), Date.now(), resumeSeqRef.current);
         if (plan.kind === 'fetch') void load(nextChartHistoryRevision(), 'initial');
         else {
             // 先顯示快取；過期（逾 60 秒或回前景過）再背景重抓
