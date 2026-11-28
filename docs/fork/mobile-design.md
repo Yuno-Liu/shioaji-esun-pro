@@ -1516,6 +1516,10 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 - **首屏目標再調整**（2026-11-11，使用者決定，上游同步）：目標由 ≤220 KiB 放寬為 **≤223 KiB（228,352 bytes）**。同步上游 #396／#399／#400 後首屏 **227,626 bytes（15 個 JS）**，相對 main 225,251 +2,375，增加的部分全來自上游共用 chunk：`trigger-credit` 經 `boot → tauri → flash-account → flash-trigger` 帶入，另有 `stock-order-conditions`＋`conditional/session`（經 `shioaji.ts`）與 `warrant-rules`；手機程式本身沒有增加。曾評估 R2 例外：fork 輕量模組 `src/lib/account-identity.ts`＋上游 `tauri.ts` 1 行 import，可降到 221,665，使用者不採用。剩 726 bytes；之後在首屏新增功能仍要先刪減。
 - **前後端完整稽核**（2026-11-13）：首屏 227,637 → **228,207 bytes**（15 個 JS），在 228,352 內，**只剩 145 bytes**。增加的部分是首屏內的行情修正：報價自身參考價、台北時間、停板排除選擇權與興櫃。之後在首屏新增功能前一定要先刪減。CI 從此以 `scripts/check_mobile_budget.py` 擋下超出門檻的建置。效能實測方式：CPU 4 倍降速；加壓 mock 每秒約 20 筆 tick，其中 2330 另加每秒 10 筆，五檔每秒 5 筆；每頁量 15 秒。依序走自選→交易→持倉時，腳本時間分別為 1.98→0.87、2.80→1.34、1.70→1.25 秒，長任務 4／15／10 次降為 4／7／2 次。單獨開交易頁、重量兩次，修改前後的波動不小：腳本時間 1.62→1.23 秒，每秒影格都約 57。主要原因是殼層根元件原本訂閱整份交易狀態，現在改成 RiskPnlFeed 葉節點。
 - **玉山連線復原**（2026-11-13）：首屏 228,223 → **226,867 bytes**（15 個 JS），在 228,352 內，剩 1,485 bytes。正式版建置剔除玉山 mock driver（`src/lib/esun/service.ts` 改以字面的 `import.meta.env.VITE_ESUN_DRIVER` 判斷，打包器才能移除整個模組）−2,160；新增的背景重探、回前景重連、`wsOpen` 判斷與持倉延後重讀共 +804。預設帳戶被頂替的提示文字放在動態載入的小模組，不進首屏。
+- **首屏目標調整為 ≤300 KiB**（2026-11-29，使用者決定，上游同步 v0.1.58–v0.1.61）：目標由 ≤223 KiB 放寬為 **≤300 KiB（307,200 bytes）**，仍低於規格 §9.4 的 400 KB。同步後首屏 **248,110 bytes（24 個 JS）**，同步前線上版為 226,592 bytes（14 個 JS），增加 21,518 bytes。
+  - 增加的部分全在上游共用程式，手機自有程式沒有變。上游把美股（複委託）接進共用模組：首屏相依圖多了 16 個模組（`src/lib/us/` 的 `us-quotes`、`us-history`、`us-session-view`、`us-contracts`、`decimal`、`us-stream-names`、`us-api`、`us-tick-wire`、`us-tick`、`us-tick-prefs`、`us-account-events`，以及 `use-us-market-clock`、`trading-limits-error`、`warrant-preload`、`profit-loss-cache-lock`、`contract-key`），既有模組也變大（`stream.ts`、`shioaji.ts`、`use-watchlist.ts`、`trading-state.ts`）。
+  - 引用鏈都經過手機首屏必須的模組：`stream.ts`、`shioaji.ts`、`contracts-cache.ts`、`utils/ticksize.ts`，以及自選頁的 `hooks/use-watchlist.ts`（它帶入 `us-history`、`use-us-market-clock`、`us-session-view`）。要拿掉就得修改上游檔案（手機規格 R2），所以不壓、改放寬目標。
+  - JS 檔數由 14 變 24：打包器把 `account-store`、`trade`、`use-watchlist`、`flash-account` 等從 `src` chunk 拆成獨立 chunk，內容仍在首屏。
 
 ---
 

@@ -68,7 +68,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      # 手機首屏 JS（gzip -9）預算：≤223 KiB（docs/fork/mobile-trading-spec.md §9.4）
+      # 手機首屏 JS（gzip -9）預算：≤300 KiB（307,200 bytes；docs/fork/mobile-design.md §13）
       - name: Mobile first-load JS budget
         run: python scripts/check_mobile_budget.py "$RUNNER_TEMP/web-dist"
 
