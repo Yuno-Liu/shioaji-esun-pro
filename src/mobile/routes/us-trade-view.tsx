@@ -34,8 +34,6 @@ import { UsPanel } from '../components/us/us-panel';
 
 /** 底部固定說明（手機規格 S1） */
 export const US_TRADE_NOTICE = '美股僅供看盤（手機版不提供美股下單）';
-/** 第 1 期插槽的說明 */
-export const US_CHART_PENDING = 'K 線將於後續版本提供';
 
 export interface UsTradeViewProps {
     /** 美股商品鍵（US:AAPL） */

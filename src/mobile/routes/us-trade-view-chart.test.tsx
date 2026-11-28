@@ -10,6 +10,8 @@ vi.mock('../components/us/us-chart', () => ({
     UsChart: (p: Record<string, unknown>) => { m.chartProps.push(p); return createElement('div', { 'data-testid': 'us-chart-stub' }); },
 }));
 vi.mock('../components/us/us-header', () => ({ UsQuoteHeader: () => null }));
+// 第 3 期的 panel 插槽（最佳一檔｜明細與行情狀態）不在這個測試的範圍
+vi.mock('../components/us/us-panel', () => ({ UsPanel: () => null }));
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: () => m.contract,
     getCachedContract: () => m.contract,
