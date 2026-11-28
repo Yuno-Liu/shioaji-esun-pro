@@ -20,6 +20,8 @@ export interface AccountState {
     selectedStock: Account | null;
     selectedFutures: Account | null;
     selectedAccount?: Account | null;
+    /** 複委託（美股）帳戶 H；H 和 S 可能共用 broker／account id */
+    selectedIntl: Account | null;
     loaded: boolean;
     loadError: boolean;
 }
@@ -29,6 +31,7 @@ let state: AccountState = {
     selectedStock: null,
     selectedFutures: null,
     selectedAccount: null,
+    selectedIntl: null,
     loaded: false,
     loadError: false,
 };
@@ -47,7 +50,7 @@ function keyOf(a: Account) {
     return `${a.broker_id}-${a.account_id}`;
 }
 
-function loadSelection(): { stock?: string; futures?: string; active?: string } {
+function loadSelection(): { stock?: string; futures?: string; active?: string; intl?: string } {
     try {
         return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}');
     } catch {
@@ -66,6 +69,7 @@ function persistSelection() {
             active: state.selectedAccount
                 ? keyOf(state.selectedAccount)
                 : undefined,
+            intl: state.selectedIntl ? keyOf(state.selectedIntl) : undefined,
         }),
     );
 }
@@ -91,6 +95,7 @@ function apply(all: Account[]) {
     const tradable = all.filter(canTrade);
     const stocks = tradable.filter((a) => a.account_type === 'S');
     const futures = tradable.filter((a) => a.account_type === 'F');
+    const intl = tradable.filter((a) => a.account_type === 'H');
     // Keep the current usable pick; otherwise apply the saved choice, then
     // the first tradable account. This also handles late server mode info.
     const current = (picked: Account | null | undefined, pool: Account[]) =>
@@ -106,9 +111,11 @@ function apply(all: Account[]) {
         futures.find((a) => keyOf(a) === saved.futures) ??
         futures[0] ??
         null;
+    // 作用中帳戶不含美股（H）：H 可能和 S 共用 broker／account id，鍵會撞在一起
+    const activePool = tradable.filter((a) => a.account_type !== 'H');
     const selectedAccount =
-        current(state.selectedAccount, tradable) ??
-        tradable.find((a) => keyOf(a) === saved.active) ??
+        current(state.selectedAccount, activePool) ??
+        activePool.find((a) => keyOf(a) === saved.active) ??
         selectedStock ??
         selectedFutures ??
         null;
@@ -117,13 +124,18 @@ function apply(all: Account[]) {
         selectedStock,
         selectedFutures,
         selectedAccount,
+        selectedIntl:
+            current(state.selectedIntl, intl) ??
+            intl.find((a) => keyOf(a) === saved.intl) ??
+            intl[0] ??
+            null,
         loaded: true,
         loadError: false,
     };
 }
 
 let simulation = knownServerInfo()?.simulation === true;
-let simulationSelection: { stock?: string; futures?: string; active?: string } | undefined;
+let simulationSelection: { stock?: string; futures?: string; active?: string; intl?: string } | undefined;
 const stopServerInfo = subscribeServerInfo(() => {
     const next = knownServerInfo()?.simulation === true;
     if (next === simulation) return;
@@ -132,6 +144,7 @@ const stopServerInfo = subscribeServerInfo(() => {
             stock: state.selectedStock ? keyOf(state.selectedStock) : undefined,
             futures: state.selectedFutures ? keyOf(state.selectedFutures) : undefined,
             active: state.selectedAccount ? keyOf(state.selectedAccount) : undefined,
+            intl: state.selectedIntl ? keyOf(state.selectedIntl) : undefined,
         };
     }
     simulation = next;
@@ -140,9 +153,10 @@ const stopServerInfo = subscribeServerInfo(() => {
         if (next && simulationSelection) {
             state = {
                 ...state,
-                selectedStock: state.accounts.find((a) => a.account_type === 'S' && keyOf(a) === simulationSelection!.stock) ?? state.selectedStock,
-                selectedFutures: state.accounts.find((a) => a.account_type === 'F' && keyOf(a) === simulationSelection!.futures) ?? state.selectedFutures,
-                selectedAccount: state.accounts.find((a) => keyOf(a) === simulationSelection!.active) ?? state.selectedAccount,
+                selectedStock: state.accounts.find(a => a.account_type === 'S' && keyOf(a) === simulationSelection!.stock) ?? state.selectedStock,
+                selectedFutures: state.accounts.find(a => a.account_type === 'F' && keyOf(a) === simulationSelection!.futures) ?? state.selectedFutures,
+                selectedAccount: state.accounts.find((a) => a.account_type !== 'H' && keyOf(a) === simulationSelection!.active) ?? state.selectedAccount,
+                selectedIntl: state.accounts.find(a => a.account_type === 'H' && keyOf(a) === simulationSelection!.intl) ?? state.selectedIntl,
             };
         }
         apply(state.accounts);
@@ -250,11 +264,14 @@ export function replaceExternalAccountsForBroker(
 export function selectAccount(account: Account) {
     // Production and unknown modes require signing; simulation does not.
     if (!canTrade(account)) return;
-    const next: Partial<AccountState> = { selectedAccount: account };
+    // fork：頂欄的作用中帳戶只在台股證券／期貨之間切換；美股（H）只換 selectedIntl
+    const next: Partial<AccountState> = account.account_type === 'H' ? {} : { selectedAccount: account };
     if (account.account_type === 'S') {
         next.selectedStock = account;
     } else if (account.account_type === 'F') {
         next.selectedFutures = account;
+    } else if (account.account_type === 'H') {
+        next.selectedIntl = account;
     }
     state = { ...state, ...next };
     persistSelection();
@@ -267,8 +284,8 @@ export function getAccountState(): AccountState {
 
 // the account to use for a contract/account type — undefined means
 // "let the server pick its default". Only returns a tradable account.
-export function accountFor(type: 'S' | 'F'): Account | undefined {
-    const acc = type === 'S' ? state.selectedStock : state.selectedFutures;
+export function accountFor(type: 'S' | 'F' | 'H'): Account | undefined {
+    const acc = type === 'S' ? state.selectedStock : type === 'F' ? state.selectedFutures : state.selectedIntl;
     return acc && canTrade(acc) ? acc : undefined;
 }
 

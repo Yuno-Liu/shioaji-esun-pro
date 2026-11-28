@@ -6,6 +6,7 @@ import {
     type ApiScheme,
     DEFAULT_PORT,
     EXPECTED_SERVER_VERSION,
+    sameServerVersion,
     LEGACY_PORT,
     blockForeignServerPort,
     foreignServerPortBlocked,
@@ -75,7 +76,7 @@ import {
     subscribeTiming,
 } from './startup-timing';
 import { loadDesktopSettings, saveDesktopSettings, importCredentialEnv, type DesktopSettings, type CredentialEnvironment } from './desktop-credentials';
-export { loadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
+export { loadDesktopSettings, reloadDesktopSettings, saveDesktopSettings, saveCredentialProfile, selectCredentialProfile, deleteCredentialProfile, logoutCredentialProfile, EMPTY_DESKTOP_SETTINGS } from './desktop-credentials';
 export type { DesktopSettings, CredentialProfile, CredentialDraft } from './desktop-credentials';
 import { isChildWindow } from './window-role';
 import { newPopoutWindowId } from './flash-account';
@@ -318,7 +319,7 @@ function reloadIfConfiguredServerHealthy(): void {
             const settings = await loadDesktopSettings();
             const status = await serverStatus(async (candidate) => {
                 if (!candidate.healthy || candidate.simulation !== !settings.production) return false;
-                if (EXPECTED_SERVER_VERSION && candidate.version && candidate.version !== EXPECTED_SERVER_VERSION) return false;
+                if (EXPECTED_SERVER_VERSION && candidate.version && !sameServerVersion(candidate.version, EXPECTED_SERVER_VERSION)) return false;
                 const scheme = candidate.scheme ?? 'http';
                 if (settings.httpsEnabled
                     ? scheme !== 'https' && await localTlsCertExists()
@@ -782,7 +783,7 @@ export async function serverPersonHash(
  * AND the spawned process must still be alive (or the native shell owns it
  * in this App process) — a record left behind by a sidecar that exited
  * proves nothing about whoever listens on that port now (#285). The isolated
- * dev port (VITE_DEV_SERVER_PORT, dev builds only) counts as this App's: the
+ * dev port (VITE_DEV_SERVER_PORT, dev and QA builds only) counts as this App's: the
  * developer chose exactly that server for this dev App.
  */
 export async function ownsServer(status: ServerStatus | null | undefined): Promise<boolean> {
@@ -1003,7 +1004,7 @@ async function startServerOnce(opts: StartOptions): Promise<StartResult> {
         const versionMismatch =
             EXPECTED_SERVER_VERSION !== '' &&
             st.version !== undefined &&
-            st.version !== EXPECTED_SERVER_VERSION;
+            !sameServerVersion(st.version, EXPECTED_SERVER_VERSION);
         const nativeHarnessOwned = await nativeOwnsHarnessSidecar(st.port);
         const harnessMismatch = !harnessOwnershipCompatible(
             opts.agentHarnessEnabled === true,
@@ -1665,9 +1666,9 @@ function updateDownloadProgress(event: DownloadEvent) {
 
 export async function checkForUpdates(silent: boolean) {
     if (!isTauri || updateInFlight) return;
-    // dev build（vite dev / target/debug）不檢查更新 — 否則 dev 環境會
-    // 下載正式版並在重啟時把 debug app 換掉
-    if (import.meta.env.DEV) {
+    // dev build（vite dev）與 QA bundle（vite build --mode qa）不檢查更新 —
+    // 否則會下載正式版並在重啟時把 dev／QA app 換掉
+    if (import.meta.env.DEV || import.meta.env.MODE === 'qa') {
         if (!silent) {
             notify({
                 kind: 'info',
@@ -1837,10 +1838,15 @@ function updateInstallFailure(e: unknown): {
 }
 
 // 以系統預設瀏覽器開啟外部網址（WebView 內不導航）。
+/** 用系統瀏覽器開啟網址；失敗時丟出錯誤，由呼叫端決定怎麼顯示。 */
+export async function openExternalUrlOrThrow(url: string) {
+    const { open } = await import('@tauri-apps/plugin-shell');
+    await open(url);
+}
+
 export async function openExternalUrl(url: string, failTitle = '無法開啟連結') {
     try {
-        const { open } = await import('@tauri-apps/plugin-shell');
-        await open(url);
+        await openExternalUrlOrThrow(url);
     } catch (e) {
         notify({
             kind: 'err',

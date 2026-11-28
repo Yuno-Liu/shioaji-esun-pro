@@ -366,7 +366,9 @@ export function esunAccountQuery<T>(path: string, account: Account, extra: Recor
         case '/api/v1/portfolio/settlements':
             return esunTradeService.fetchSettlements(account) as Promise<T>;
         case '/api/v1/portfolio/profit_loss':
-            return esunTradeService.fetchProfitLoss(account, String(extra.begin_date ?? ''), String(extra.end_date ?? '')) as Promise<T>;
+            // 玉山列的 quantity 以張計（股數／1000）；上游帳務面板改帶 unit=Share 查詢、以股數顯示，這裡跟著換算回股數
+            return esunTradeService.fetchProfitLoss(account, String(extra.begin_date ?? ''), String(extra.end_date ?? ''))
+                .then(rows => (extra.unit === 'Share' ? rows.map(r => ({ ...r, quantity: Math.round(r.quantity * 1000) })) : rows)) as Promise<T>;
         case '/api/v1/portfolio/profitloss_sum':
             return esunTradeService.fetchProfitLossSummary(account, String(extra.begin_date ?? ''), String(extra.end_date ?? '')) as Promise<T>;
         case '/api/v1/portfolio/trading_limits':

@@ -9,9 +9,15 @@ export const isTauri =
 // range, so it's essentially never taken by another service.
 export const DEFAULT_PORT = 21322;
 // 隔離 dev App 的整組服務，包含原生管理與 SSE；不可只覆寫 REST URL。
+// QA bundle（pnpm desktop:qa）是 release profile 的 vite build --mode qa，DEV 為
+// false，但同樣必須鎖定隔離埠；qa mode 未設定埠時拒絕啟動，不可回到正式 21322。
 export function getDevServerPort(): number | undefined {
-    const raw = import.meta.env.DEV ? import.meta.env.VITE_DEV_SERVER_PORT : undefined;
-    if (!raw) return undefined;
+    const qa = import.meta.env.MODE === 'qa';
+    const raw = import.meta.env.DEV || qa ? import.meta.env.VITE_DEV_SERVER_PORT : undefined;
+    if (!raw) {
+        if (qa) throw new Error('QA build 必須設定 VITE_DEV_SERVER_PORT，拒絕連到正式服務');
+        return undefined;
+    }
     const port = Number(raw);
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('VITE_DEV_SERVER_PORT 必須是 1024–65535');
     return port;
@@ -27,6 +33,42 @@ export const EXPECTED_SERVER_VERSION: string =
     typeof __SHIOAJI_SERVER_VERSION__ === 'string'
         ? __SHIOAJI_SERVER_VERSION__.replace(/^v/, '')
         : '';
+
+/**
+ * 版本字串的同一種寫法：Python 套件用 PEP 440（1.8.0b1），sidecar 回報 Cargo
+ * 的 semver（1.8.0-beta.1）。預發布 aN／bN／rcN 與 -alpha.N／-beta.N／-rc.N
+ * 都轉成 semver 形式；去掉 v 前綴、不分大小寫。認不得的照原字串比。
+ */
+export function canonicalServerVersion(v: string): string {
+    const s = v.trim().replace(/^v/i, '').toLowerCase();
+    const pep = /^(\d+(?:\.\d+)*)[.-]?(a|b|rc|alpha|beta)[.-]?(\d+)$/.exec(s);
+    if (pep) {
+        const tag = pep[2] === 'a' || pep[2] === 'alpha' ? 'alpha' : pep[2] === 'b' || pep[2] === 'beta' ? 'beta' : 'rc';
+        return `${pep[1]}-${tag}.${Number(pep[3])}`;
+    }
+    return s;
+}
+
+/** 版本握手：1.8.0b1 與 1.8.0-beta.1 視為同一版 */
+export function sameServerVersion(a: string, b: string): boolean {
+    return canonicalServerVersion(a) === canonicalServerVersion(b);
+}
+
+/**
+ * SDK 版本是否已到 1.8.0b2（含 1.8.0 正式版之後）：美股 TickFull、台股庫存明細
+ * unit=Share 都從這一版開始。認不得的版本字串回 null（呼叫端自行決定要不要試）。
+ */
+export function serverVersionAtLeast180b2(version: string | undefined | null): boolean | null {
+    const v = canonicalServerVersion(String(version ?? ''));
+    const m = /^(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$/.exec(v);
+    if (!m) return null;
+    const [maj, min, pat] = [Number(m[1]), Number(m[2]), Number(m[3])];
+    if (maj !== 1) return maj > 1;
+    if (min !== 8) return min > 8;
+    if (pat > 0 || !m[4] || m[4] === 'rc') return true;
+    if (m[4] === 'alpha') return false;
+    return Number(m[5]) >= 2;
+}
 
 // The shioaji server may run on a non-default port when the preferred one is
 // occupied — the chosen port is persisted here and read by every API/SSE

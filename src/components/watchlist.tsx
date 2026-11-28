@@ -2,6 +2,7 @@
 // Pick a list, add symbols (type auto-detected), hover a row to remove,
 // drag rows to reorder (persisted to the server).
 
+import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
 import {
     ArrowDown,
     ArrowDownUp,
@@ -37,6 +38,14 @@ import type { ContractInfo } from '../lib/types/contract';
 import type { SecurityType } from '../lib/types/contract';
 import type { ProductSuggestion } from '../lib/product-search';
 import { fmtPct, fmtPrice, fmtSigned } from '../lib/utils/format';
+import { contractLinkKey } from '../lib/contract-key';
+import { fmtUsPrice, usPriceDecimals } from '../lib/us/decimal';
+import type { UsSnapshot } from '../lib/us/us-history';
+import { usSessionViewFor } from '../hooks/use-us-snapshot';
+import { useUsMarketClock } from '../hooks/use-us-market-clock';
+import { usExtTitle, usMarketPhase, type UsClock, type UsExtLine } from '../lib/us/us-session-view';
+import { UsSessionIcon } from './us-session-icon';
+import type { SseTick } from '../lib/types/market';
 import { Sparkline } from './sparkline';
 import { RefreshButton } from './refresh-button';
 import { AsyncStatus } from './async-status';
@@ -51,8 +60,28 @@ const SPARK_KEY = 'sj-pro-watchlist-spark';
 
 type SortMode = 'custom' | 'desc' | 'asc';
 
+const isUs = (contract: ContractInfo) => contract.region === 'US';
+
+/**
+ * 美股自選列（SDK 1.8 tick_stk_us，store key `US:CODE`）：主行是一般盤價與對參考價的
+ * 漲跌（盤前是前一日收盤與它的漲跌），副行是盤前／盤後價（見 us-session-view）。
+ * 和報價板同一個 usSessionViewFor。沒有任何價格時 main 為 null（畫面顯示「參考」）。
+ */
+export function usRowView(
+    contract: ContractInfo,
+    tick: SseTick | undefined,
+    snap: UsSnapshot | null | undefined,
+    now: UsClock,
+) {
+    return usSessionViewFor(contract, tick, snap ?? null, now);
+}
+
 // live percent change for sorting — quote first, snapshot fallback
+// 美股：用主行（一般盤）的漲跌幅，盤前盤後價不影響排序；沒有價格就是 0
 function pctOf(item: WatchItem): number {
+    if (isUs(item.contract)) {
+        return usRowView(item.contract, getQuote(contractLinkKey(item.contract))?.tick, item.usSnapshot, usMarketPhase(Date.now())).main?.pct ?? 0;
+    }
     const q = getQuote(item.contract.code);
     const ref = q?.index
         ? Number(q.index.reference)
@@ -100,9 +129,17 @@ const WatchRow = memo(function WatchRow({
     onDrop: () => void;
     onDragEnd: () => void;
 }) {
-    const quote = useQuote(item.contract.code);
+    // 連動 key：台股裸代碼、美股 `US:CODE`（美股 T 不會和任何台股代碼撞名）
+    const rowKey = contractLinkKey(item.contract);
+    const us = isUs(item.contract);
+    const halt = useUsHalt(us ? item.contract : null);
+    const quote = useQuote(rowKey);
     const tick = quote?.tick;
     const index = quote?.index;
+    // 美股：主行一般盤價（即時優先，盤前或沒有即時成交時用快照），副行盤前／盤後
+    const usClock = useUsMarketClock();
+    const usView = us ? usRowView(item.contract, tick, item.usSnapshot, usClock) : null;
+    const usQuote = usView?.main ?? null;
 
     const close = tick
         ? Number(tick.close)
@@ -140,7 +177,8 @@ const WatchRow = memo(function WatchRow({
                 ) === Number(Number(item.contract.reference).toFixed(4))
               ? snap.close
               : undefined;
-    const atLimit = limitStateOf(item.contract, limitPx);
+    // 美股沒有漲跌停（limit_up／limit_down 為 0），不亮燈
+    const atLimit = us ? null : limitStateOf(item.contract, limitPx);
     const limitLabel = atLimit === 'up' ? '漲停' : atLimit === 'down' ? '跌停' : '';
     // 亮燈樣式（設定 → 外觀，全域）；「不標示」時 lit 為 null
     const limitStyle = useLimitStyle();
@@ -149,9 +187,17 @@ const WatchRow = memo(function WatchRow({
     //（鎖停板的走勢本來就是一條平線），色塊延伸到小線圖欄、位置與其他
     // 停板列一致
     const blockWide = spark && lit !== null && limitStyle === 'block';
+    const priceDir = us
+        ? usQuote?.chg === undefined || usQuote.chg === 0 ? 'flat' : usQuote.chg > 0 ? 'up' : 'down'
+        : dir;
     // the flash overlay is re-keyed by flashSeq so the animation replays on
     // every real deal — the row itself stays mounted (hover state survives)
-    const flashDir = !quote?.flashSeq
+    // 美股：只在主行（一般盤價）變動時閃，零股、盤前盤後成交不閃
+    const usFlash = useMainPriceFlash(us ? usQuote?.price : undefined);
+    const flashSeq = us ? usFlash.seq : quote?.flashSeq;
+    const flashDir = us
+        ? usFlash.seq ? usFlash.dir : null
+        : !quote?.flashSeq
         ? null
         : quote.lastDir === -1
           ? ('down' as const)
@@ -160,6 +206,8 @@ const WatchRow = memo(function WatchRow({
     return (
         <div
             data-code={item.contract.code}
+            data-key={rowKey}
+            data-region={us ? 'US' : undefined}
             data-limit={atLimit ?? undefined}
             className={`${styles.row[selected ? 'selected' : 'normal']} ${
                 lit && limitStyle === 'tint' ? styles.limitTint[lit] : ''
@@ -175,14 +223,14 @@ const WatchRow = memo(function WatchRow({
             }}
             onDragStart={(e) => {
                 e.dataTransfer.effectAllowed = 'move';
-                onDragStart(item.contract.code);
+                onDragStart(rowKey);
             }}
             // 排序模式外不接任何拖放（外部拖進來的檔案/文字不該變 drop
             // target，更不該觸發 handleDrop）
             onDragOver={(e) => {
                 if (!arrange) return;
                 e.preventDefault();
-                onDragOver(item.contract.code);
+                onDragOver(rowKey);
             }}
             onDrop={(e) => {
                 if (!arrange) return;
@@ -195,7 +243,7 @@ const WatchRow = memo(function WatchRow({
         >
             {flashDir && (
                 <span
-                    key={quote?.flashSeq}
+                    key={flashSeq}
                     className={styles.flashOverlay[flashDir]}
                 />
             )}
@@ -206,8 +254,19 @@ const WatchRow = memo(function WatchRow({
             )}
             <span className={`${styles.code} ${styles.firstCol}`}>
                 {item.contract.code}
+                {us && (
+                    <span className={styles.usBadge} title='美股，以美元報價'>
+                        美股
+                    </span>
+                )}
+                {halt && (
+                    <span className={styles.usHalt} title={usHaltLabel(halt)}>
+                        停牌
+                    </span>
+                )}
             </span>
-            {spark && !blockWide && (
+            {spark && us && <span className={styles.sparkCell} />}
+            {spark && !us && !blockWide && (
                 <span className={styles.sparkCell}>
                     <Sparkline
                         contract={item.contract}
@@ -224,22 +283,60 @@ const WatchRow = memo(function WatchRow({
                 } ${blockWide ? styles.numCellWide : ''}`}
                 title={lit ? `${limitLabel} ${fmtPrice(close)}` : undefined}
             >
-                <span className={`${styles.price} ${panel.dirText[dir]}`}>
-                    {lit ? (
-                        <span className={styles.srOnly}>{limitLabel} </span>
-                    ) : null}
-                    {tick?.simtrade ? (
-                        <span className={styles.simBadge}>試搓</span>
-                    ) : null}
-                    {fmtPrice(close)}
-                </span>
-                <span className={`${styles.change} ${panel.dirText[dir]}`}>
-                    {fmtSigned(chg)} {fmtPct(pct)}
-                </span>
+                {us ? (
+                    usQuote ? (
+                        <>
+                            <span className={`${styles.price} ${panel.dirText[priceDir]}`}>
+                                {fmtUsPrice(usQuote.price)}
+                            </span>
+                            {usQuote.prevClose ? (
+                                // 前一日收盤、當天漲跌沒有意義：標「昨收」（同一格，列高不變）
+                                <span className={`${styles.change} ${styles.usPrevClose}`} title='前一交易日一般盤收盤'>
+                                    昨收
+                                </span>
+                            ) : (
+                                <span className={`${styles.change} ${panel.dirText[priceDir]}`}>
+                                    {fmtSigned(usQuote.chg, usPriceDecimals(usQuote.price))} {fmtPct(usQuote.pct)}
+                                </span>
+                            )}
+                        </>
+                    ) : (
+                        <>
+                            <span
+                                className={`${styles.price} ${styles.usReference}`}
+                                title={item.contract.reference_date
+                                    ? `前一日參考價（${item.contract.reference_date}）`
+                                    : '前一日參考價'}
+                            >
+                                {item.contract.us_reference
+                                    ? `參考 ${fmtUsPrice(item.contract.us_reference)}`
+                                    : '參考 —'}
+                            </span>
+                            <span className={styles.change}>USD</span>
+                        </>
+                    )
+                ) : (
+                    <>
+                        <span className={`${styles.price} ${panel.dirText[dir]}`}>
+                            {lit ? (
+                                <span className={styles.srOnly}>{limitLabel} </span>
+                            ) : null}
+                            {tick?.simtrade ? (
+                                <span className={styles.simBadge}>試搓</span>
+                            ) : null}
+                            {fmtPrice(close)}
+                        </span>
+                        <span className={`${styles.change} ${panel.dirText[dir]}`}>
+                            {fmtSigned(chg)} {fmtPct(pct)}
+                        </span>
+                    </>
+                )}
             </span>
             <span className={`${styles.name} ${styles.firstCol}`}>
                 {item.contract.name}
             </span>
+            {/* 美股一律保留副行高度：盤前／盤後出現或清掉時列高不變，清單不會跳 */}
+            {us && <UsExtRow ext={usView?.ext ?? null} />}
             {arrange ? (
                 <span className={styles.moveCol}>
                     <button
@@ -248,7 +345,7 @@ const WatchRow = memo(function WatchRow({
                         disabled={!canUp}
                         onClick={(e) => {
                             e.stopPropagation();
-                            onMove(item.contract.code, -1);
+                            onMove(rowKey, -1);
                         }}
                     >
                         <ChevronUp size={11} />
@@ -259,7 +356,7 @@ const WatchRow = memo(function WatchRow({
                         disabled={!canDown}
                         onClick={(e) => {
                             e.stopPropagation();
-                            onMove(item.contract.code, 1);
+                            onMove(rowKey, 1);
                         }}
                     >
                         <ChevronDown size={11} />
@@ -272,7 +369,7 @@ const WatchRow = memo(function WatchRow({
                     disabled={!canRemove}
                     onClick={(e) => {
                         e.stopPropagation();
-                        onRemove(item.contract.code);
+                        onRemove(rowKey);
                     }}
                 >
                     <X size={10} />
@@ -281,6 +378,37 @@ const WatchRow = memo(function WatchRow({
         </div>
     );
 });
+
+/** 價格變動時遞增（第一次拿到價格不算）；美股自選列用來只依主行價格閃爍 */
+function useMainPriceFlash(price: number | undefined): { seq: number; dir: 'up' | 'down' } {
+    const prev = useRef(price);
+    const [flash, setFlash] = useState<{ seq: number; dir: 'up' | 'down' }>({ seq: 0, dir: 'up' });
+    useEffect(() => {
+        const before = prev.current;
+        prev.current = price;
+        if (before === undefined || price === undefined || before === price) return;
+        setFlash((f) => ({ seq: f.seq + 1, dir: price > before ? 'up' : 'down' }));
+    }, [price]);
+    return flash;
+}
+
+/** 自選列的盤前／盤後副行（小字、同一套漲跌顏色；盤後結束轉灰） */
+function UsExtRow({ ext }: { ext: UsExtLine | null }) {
+    if (!ext) return <span className={styles.usExt} aria-hidden='true' data-us-ext='none'>{'\u00a0'}</span>;
+    const dir = ext.chg === undefined || ext.chg === 0 ? 'flat' : ext.chg > 0 ? 'up' : 'down';
+    const title = usExtTitle(ext, fmtUsPrice);
+    return (
+        <span
+            className={`${styles.usExt} ${ext.closed ? styles.usExtClosed : panel.dirText[dir]}`}
+            data-us-ext={ext.closed ? 'closed' : ext.session}
+            title={title}
+        >
+            <UsSessionIcon session={ext.session} size={11} title={title} className={styles.usExtIcon} />
+            <span className={styles.usExtPrice}>{fmtUsPrice(ext.price)}</span>
+            <span>{fmtSigned(ext.chg, usPriceDecimals(ext.price))} {fmtPct(ext.pct)}</span>
+        </span>
+    );
+}
 
 export function Watchlist({
     items,
@@ -304,6 +432,7 @@ export function Watchlist({
     onHoldReload,
 }: {
     items: WatchItem[];
+    /** 目前選取商品的連動 key（contractLinkKey：台股裸代碼、美股 `US:CODE`） */
     selectedCode: string | null;
     onSelect: (c: ContractInfo) => void;
     onAdd: (
@@ -311,8 +440,10 @@ export function Watchlist({
         type?: SecurityType,
         resolved?: ContractInfo,
     ) => Promise<unknown>;
-    onRemove: (code: string) => void;
-    onReorder: (fromCode: string, toCode: string) => void;
+    /** key：contractLinkKey */
+    onRemove: (key: string) => void;
+    /** key：contractLinkKey */
+    onReorder: (fromKey: string, toKey: string) => void;
     serverLists: ServerWatchlist[];
     activeListId: string;
     onSelectList: (id: string) => void;
@@ -501,7 +632,7 @@ export function Watchlist({
     const moveRow = useCallback(
         (code: string, dir: -1 | 1) => {
             const to = neighborCode(
-                items.map((i) => i.contract.code),
+                items.map((i) => contractLinkKey(i.contract)),
                 code,
                 dir,
             );
@@ -530,7 +661,9 @@ export function Watchlist({
         submitBusy.current = true;
         setBusy(true);
         try {
-            if (item) await onAdd(item.code, item.security_type, item.contract);
+            // 美股建議以 `US:CODE` 加入（不帶型別，避免以 region=TW 查詢）
+            if (item?.region === 'US') await onAdd(item.key ?? `US:${item.code}`, undefined, item.contract);
+            else if (item) await onAdd(item.code, item.security_type, item.contract);
             else await onAdd(code);
             if (search.isCurrent(submitVersion) && activeListRef.current === activeListId) setInput('');
         } catch {
@@ -760,9 +893,9 @@ export function Watchlist({
                     )}
                     {viewItems.map((item, idx) => (
                         <WatchRow
-                            key={item.contract.code}
+                            key={contractLinkKey(item.contract)}
                             item={item}
-                            selected={item.contract.code === selectedCode}
+                            selected={contractLinkKey(item.contract) === selectedCode}
                             spark={spark}
                             arrange={arrange && !loading && !loadError}
                             canUp={idx > 0 && !loading && !loadError}
@@ -770,7 +903,7 @@ export function Watchlist({
                             canRemove={!loading}
                             onMove={moveRow}
                             dropTarget={
-                                arrange && item.contract.code === dropCode
+                                arrange && contractLinkKey(item.contract) === dropCode
                             }
                             onSelect={onSelect}
                             onRemove={onRemove}
@@ -842,7 +975,7 @@ export function Watchlist({
                 <input
                     ref={inputRef}
                     className={styles.addInput}
-                    placeholder='股票、期貨或指數（如 台積電期）'
+                    placeholder='股票、期貨、指數或美股（如 台積電期、AAPL）'
                     role='combobox'
                     aria-autocomplete='list'
                     aria-expanded={suggestions.length > 0}
