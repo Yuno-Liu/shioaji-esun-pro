@@ -49,6 +49,8 @@ const m = vi.hoisted(() => {
         retryResume: vi.fn(),
         /** 今日額度查詢（摘要卡的額度列經 hooks/use-trading-limits 呼叫）；一律 mock，不靠錯誤邊界吞錯 */
         fetchTradingLimits: vi.fn(),
+        /** 永豐庫存明細（延遲載入的 tw-position-detail 經 lib/tw-account-detail 呼叫） */
+        fetchTwPositionDetail: vi.fn(),
     };
 });
 
@@ -154,6 +156,10 @@ vi.mock('../lib/mobile-store', () => ({
     // lib/trading-activity（環境切換閘門）讀寫的欄位
     setEnvSwitch: (v: unknown) => { m.ui = { ...m.ui, envSwitch: v }; },
     subscribeMobileUi: () => () => undefined,
+}));
+vi.mock('../../lib/tw-account-detail', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../lib/tw-account-detail')>()),
+    fetchTwPositionDetail: m.fetchTwPositionDetail,
 }));
 vi.mock('../../lib/shioaji', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../../lib/shioaji')>()),
@@ -589,7 +595,7 @@ describe('摘要、篩選、排序與分組', () => {
         expect(textOf(inRow('2330', 'position-yd'))).toBe('待確認');
     });
 
-    it('玉山股票列可展開庫存明細；永豐與期貨列沒有展開鍵', async () => {
+    it('玉山股票列可展開玉山庫存明細；永豐與期貨列沒有玉山的展開鍵', async () => {
         setPositions([stockPos(), stockPos({ id: 7, code: '2317', account: stockAcc2 }), futPos()]);
         await render();
         expect(rowOf('2330').findAll(n => n.props['data-testid'] === 'position-detail-toggle')).toHaveLength(0);
@@ -2063,5 +2069,123 @@ describe('多選市價出清（§7.7、§10 S10）', () => {
         await act(async () => { slide()!.props.onConfirm(); });
         expect(m.placeStockExitByShares).not.toHaveBeenCalled();
         await act(async () => { release(); });
+    });
+});
+
+describe('永豐庫存明細（tw-position-detail，延遲載入）', () => {
+    const lot = { market: 'S', date: '2026-11-03', code: '2330', quantity: 3500, unit: 'Share', price: 1052.5, last_price: 1085, dseq: 'AA1', direction: 'Buy', pnl: 113750, fee: 5250, cond: 'Cash', ex_dividends: 0, interest: 0, margintrading_amt: 0, collateral: 0 };
+    const futLot = { market: 'F', date: '2026-11-03', code: 'TXFL6', quantity: 2, entry_quantity: 2, price: 22800, last_price: 22950, dseq: 'BB1', direction: 'Buy', pnl: 30000, fee: 120 };
+    beforeEach(() => {
+        m.fetchTwPositionDetail.mockReset().mockImplementation(async (_a: unknown, market: string) => (market === 'S' ? [lot] : [futLot]));
+    });
+    const twToggles = (code: string) => rowOf(code).findAll(n => n.props['data-testid'] === 'position-tw-detail-toggle' && typeof n.type === 'string');
+    /** 展開後等延遲載入的明細模組與查詢完成 */
+    async function settle() {
+        for (let i = 0; i < 50 && all('tw-position-detail').length === 0; i++) {
+            await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+        }
+        await act(async () => { await Promise.resolve(); });
+    }
+
+    it('永豐股票與期貨列有入口；玉山列、負 id（本地推估）列、帳戶類別與市場不符、沒有帳戶的列沒有', async () => {
+        setPositions([
+            stockPos(),
+            futPos(),
+            stockPos({ id: 7, code: '2317', account: stockAcc2 }),
+            stockPos({ id: -1, code: '2303' }),
+            stockPos({ id: 3, code: '2454', account: futAcc }),
+            stockPos({ id: 4, code: '1101', account: undefined }),
+        ]);
+        await render();
+        expect(twToggles('2330')).toHaveLength(1);
+        expect(twToggles('TXFL6')).toHaveLength(1);
+        expect(twToggles('2317')).toHaveLength(0);
+        expect(inRow('2317', 'position-detail-toggle')).toBeTruthy(); // 玉山列維持原本的玉山明細
+        expect(twToggles('2303')).toHaveLength(0);
+        expect(twToggles('2454')).toHaveLength(0);
+        expect(twToggles('1101')).toHaveLength(0);
+        expect(rowOf('2330').findAll(n => n.props['data-testid'] === 'position-detail-toggle')).toHaveLength(0);
+        expect(m.fetchTwPositionDetail).not.toHaveBeenCalled();
+    });
+
+    it('展開才查（參數為帳戶、市場、id／代碼／方向／條件），收合不查；明細區沒有下單或平倉按鈕', async () => {
+        await render();
+        expect(m.fetchTwPositionDetail).not.toHaveBeenCalled();
+        expect(twToggles('2330')[0]!.props['aria-expanded']).toBe(false);
+        await click(twToggles('2330')[0]!);
+        await settle();
+        expect(twToggles('2330')[0]!.props['aria-expanded']).toBe(true);
+        expect(textOf(twToggles('2330')[0]!)).toBe('收合明細');
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledWith(stockAcc, 'S', { id: 1, code: '2330', direction: 'Buy', cond: 'Cash' });
+        const detail = inRow('2330', 'tw-position-detail');
+        expect(detail.findAll(n => n.props['data-testid'] === 'tw-position-lot' && typeof n.type === 'string')).toHaveLength(1);
+        expect(textOf(detail)).toContain('3張+500股');
+        expect(detail.findAll(n => n.type === 'button')).toHaveLength(0);
+        await click(twToggles('2330')[0]!);
+        expect(all('tw-position-detail')).toHaveLength(0);
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+
+        await click(twToggles('TXFL6')[0]!);
+        await settle();
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(2);
+        expect(m.fetchTwPositionDetail).toHaveBeenLastCalledWith(futAcc, 'F', { id: 2, code: 'TXFL6', direction: 'Buy', cond: undefined });
+        expect(textOf(inRow('TXFL6', 'tw-position-detail'))).toContain('2（2）口');
+    });
+
+    it('遮蔽金額：明細的數量、成交價、損益遮蔽', async () => {
+        m.privMoney = true;
+        await render();
+        await click(twToggles('2330')[0]!);
+        await settle();
+        const text = textOf(inRow('2330', 'tw-position-detail'));
+        expect(text).not.toContain('3張+500股');
+        expect(text).not.toContain('113,750');
+        expect(text).toContain('•••••');
+    });
+
+    it('持倉重新查詢（版本改變）：已展開的永豐明細收合、不自動重查；同版本重繪維持展開', async () => {
+        await render();
+        await click(twToggles('2330')[0]!);
+        await settle();
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+        // 同版本（只是現價跳動，持倉物件換新）：維持展開、不重查
+        setPositions([stockPos({ last_price: 1090 }), futPos()], { updatedAt: 1 });
+        await rerender();
+        expect(twToggles('2330')[0]!.props['aria-expanded']).toBe(true);
+        expect(all('tw-position-detail')).toHaveLength(1);
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+        // 持倉重新查詢：id 重新編號 → 收合
+        setPositions([stockPos({ id: 5 }), futPos({ id: 6 })], { updatedAt: 2 });
+        await rerender();
+        expect(twToggles('2330')[0]!.props['aria-expanded']).toBe(false);
+        expect(all('tw-position-detail')).toHaveLength(0);
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+        // 再展開才以新的 id 查
+        await click(twToggles('2330')[0]!);
+        await settle();
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(2);
+        expect(m.fetchTwPositionDetail).toHaveBeenLastCalledWith(stockAcc, 'S', { id: 5, code: '2330', direction: 'Buy', cond: 'Cash' });
+    });
+
+    it('同一列 id 不變但持倉重新查詢：仍收合（版本改變）', async () => {
+        await render();
+        await click(twToggles('2330')[0]!);
+        await settle();
+        setPositions([stockPos(), futPos()], { updatedAt: 3 });
+        await rerender();
+        expect(all('tw-position-detail')).toHaveLength(0);
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+    });
+
+    it('精簡檢視展開後也可開永豐明細', async () => {
+        await render();
+        await click(one('position-view-compact'));
+        const compact = view!.root.find(n => n.props['data-testid'] === 'position-compact-row' && n.props['data-code'] === '2330' && typeof n.type === 'string');
+        await click(compact.find(n => n.props['data-testid'] === 'position-compact-toggle' && typeof n.type === 'string'));
+        await click(twToggles('2330')[0]!);
+        await settle();
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+        expect(all('tw-position-detail')).toHaveLength(1);
     });
 });

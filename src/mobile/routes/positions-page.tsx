@@ -10,6 +10,10 @@
 //   今日額度列：帳戶篩選為單一證券帳戶時顯示該帳戶的額度，全部或期貨帳戶時沿用目前選取的證券帳戶。
 // - 持倉列：均價、現價、損益（估）、報酬率；股票另有昨餘、成本（均價×股數）、市值；損益條（up／down 色＋文字）。
 //   玉山股票列可展開庫存明細（position-esun-details）。
+//   永豐股票與期貨列（券商快照：id 為非負整數、帳戶類別與列的市場一致；twDetailOf）可展開券商庫存明細（tw-position-detail，
+//   retryableLazy 延遲載入的獨立 chunk，含 lib/tw-account-detail）：展開才掛載並查一次 fetchTwPositionDetail，收合不查、重試由使用者按。
+//   sidecar 的明細 id 每次持倉查詢重新編號：以 queries.positions.updatedAt 當版本，版本改變時已展開的永豐明細全部收合
+//   （不自動重查；使用者再展開才以新的 id 查）。玉山列沒有這個入口。
 // - 平倉：先開說明面板寫明行為，使用者按「繼續」才呼叫 src/lib；lib 內部會再出現一次確認面板
 //   （根層 order-confirm-sheet，手機已強制開啟 confirmManualOrders），確認只出現一次。
 //   · 股票：stockExitFor() 回傳原因時不送出；否則 placeStockExitByShares()（整張市價 IOC、零股以漲跌停價盤中零股限價）。
@@ -102,7 +106,7 @@ import {
 import { PositionSummaryCard } from '../components/position-summary';
 import { ResumeGateNote } from '../components/resume-gate-note';
 import { RouteBadge } from '../components/route-badge';
-import { ModuleErrorBoundary, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
+import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { batchSummaryText, runBatchExit, type BatchExitItem, type BatchItemState } from '../lib/batch-exit';
@@ -414,6 +418,23 @@ export interface RowPnlContext {
 
 const finiteNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
+/**
+ * 永豐台股庫存明細的查詢對象（比照桌面 twDetailOf）：只有券商快照的列（id 為非負整數；本地成交推估的新列是負 id）、
+ * 帳戶歸屬明確、帳戶類別（S／F）與列的市場一致；玉山帳戶沒有這項查詢（有自己的庫存明細）。不符回 null。
+ */
+export function twDetailOf(p: AccountedPosition): { account: Account; market: 'S' | 'F' } | null {
+    const account = p.account;
+    if (!account || (account.account_type !== 'S' && account.account_type !== 'F')) return null;
+    if (!Number.isInteger(p.id) || p.id < 0 || isEsunAccount(account)) return null;
+    const market = account.account_type;
+    if ((isStockPosition(p) ? 'S' : 'F') !== market) return null;
+    return { account, market };
+}
+
+// 永豐庫存明細：使用者展開時才載入的獨立 chunk；載入失敗就地顯示（可重試）
+const TwPositionDetailLazy = retryableLazy(() => import('../components/tw-position-detail').then(m => m.TwPositionDetail), 'TwPositionDetail');
+const resetTwPositionDetail = () => { TwPositionDetailLazy.reset(); };
+
 /** 玉山股票持倉對應的庫存明細（快照；對不上回 null） */
 function esunDetailOf(p: AccountedPosition) {
     if (!isStockPosition(p) || !isEsunAccount(p.account)) return null;
@@ -606,6 +627,7 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
     const long = p.direction === 'Buy';
     const stock = isStockPosition(p);
     const esun = stock && isEsunAccount(p.account);
+    const tw = esun ? null : twDetailOf(p);
     const plan = addOnPlanFor(p, contract);
     const addOnReason = typeof plan === 'string' ? plan : accountReason;
     const addOnNote = typeof plan === 'string' ? null : plan.note;
@@ -704,6 +726,18 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                         {expanded ? '收合明細' : '庫存明細'}
                     </button>
                 )}
+                {tw && (
+                    <button
+                        type='button'
+                        className={styles.action.detail}
+                        aria-expanded={expanded}
+                        onClick={onToggleDetail}
+                        data-testid='position-tw-detail-toggle'
+                    >
+                        <ChevronRight className={styles.detailChevron} aria-hidden='true' focusable='false' />
+                        {expanded ? '收合明細' : '庫存明細'}
+                    </button>
+                )}
                 <button type='button' className={styles.action.close} disabled={closeDisabled} onClick={onClose} data-testid='position-close'>平倉</button>
                 <button type='button' className={styles.action.addOn} disabled={addOnReason !== null} onClick={() => onAddOn(contract)} data-testid='position-add'>加碼</button>
                 <button type='button' className={styles.action.chart} onClick={() => navigate({ name: 'trade', code: p.code })} data-testid='position-chart'>
@@ -715,6 +749,17 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                 ? <p className={styles.rowNote} data-testid='position-add-note'>{addOnReason}</p>
                 : addOnNote && <p className={styles.rowNote} data-testid='position-add-note'>{addOnNote}</p>)}
             {esun && expanded && <PositionEsunDetails position={p} />}
+            {tw && expanded && (
+                <ModuleErrorBoundary onRetry={resetTwPositionDetail} fallback={props => <ModuleLoadError {...props} testId='tw-detail-load-error' />}>
+                    <Suspense fallback={<Skeleton label='庫存明細載入中…' rows={2} testId='tw-detail-chunk-loading' />}>
+                        <TwPositionDetailLazy
+                            account={tw.account}
+                            market={tw.market}
+                            row={{ id: p.id, code: p.code, direction: p.direction, cond: stock ? p.cond : undefined }}
+                        />
+                    </Suspense>
+                </ModuleErrorBoundary>
+            )}
         </>
     );
     return embedded
@@ -1144,6 +1189,17 @@ export function PositionsPage() {
         return next;
     });
 
+    // ---- 永豐庫存明細展開：記下展開時的持倉版本（查詢時間）；持倉重新查詢後 id 重新編號 → 版本不同即全部收合 ----
+    const twVersion = query.updatedAt ?? 0;
+    const [twOpen, setTwOpen] = useState<{ version: number; keys: ReadonlySet<string> }>(() => ({ version: twVersion, keys: new Set() }));
+    const twOpenKeys = twOpen.version === twVersion ? twOpen.keys : null;
+    const toggleTwDetail = (key: string) => setTwOpen(prev => {
+        const next = new Set(prev.version === twVersion ? prev.keys : []);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return { version: twVersion, keys: next };
+    });
+
     // ---- 「詳細｜精簡」檢視（預設詳細；localStorage 讀寫失敗時只在本次有效）----
     const [view, setView] = useState<PositionsView>(readPositionsView);
     const viewRef = useRef<HTMLDivElement | null>(null);
@@ -1451,14 +1507,15 @@ export function PositionsPage() {
     };
 
     // ---- 列的動作（memo 列用）：穩定的轉接函式，每次呼叫都轉給最新一次提交的處理函式 ----
-    const latestRowHandlers = useRef({ openClose, onAddOn, toggleDetail, toggleCompact, toggleSelect });
+    const latestRowHandlers = useRef({ openClose, onAddOn, toggleDetail, toggleTwDetail, toggleCompact, toggleSelect });
     useLayoutEffect(() => {
-        latestRowHandlers.current = { openClose, onAddOn, toggleDetail, toggleCompact, toggleSelect };
+        latestRowHandlers.current = { openClose, onAddOn, toggleDetail, toggleTwDetail, toggleCompact, toggleSelect };
     });
     const rowActions = useMemo(() => ({
         close: (p: AccountedPosition) => latestRowHandlers.current.openClose(p),
         addOn: (p: AccountedPosition, contract: ContractInfo | undefined) => latestRowHandlers.current.onAddOn(p, contract),
         toggleDetail: (key: string) => latestRowHandlers.current.toggleDetail(key),
+        toggleTwDetail: (key: string) => latestRowHandlers.current.toggleTwDetail(key),
         toggleCompact: (key: string) => latestRowHandlers.current.toggleCompact(key),
         select: (p: AccountedPosition) => latestRowHandlers.current.toggleSelect(p),
     }), []);
@@ -1630,6 +1687,8 @@ export function PositionsPage() {
                         <ul className={styles.list} aria-label={groupLabel(g.account, priv)}>
                             {g.rows.map(p => {
                                 const key = positionKey(p);
+                                // 永豐庫存明細與玉山庫存明細分開記錄展開狀態（永豐的隨持倉版本收合）
+                                const tw = twDetailOf(p) !== null;
                                 // 回呼只捕捉 p、key 與穩定的 rowActions／setPnlKey（memo 比較不看回呼，見 rowPropsEqual）
                                 const detail: Omit<RowProps, 'embeddedId'> = {
                                     p,
@@ -1639,11 +1698,11 @@ export function PositionsPage() {
                                     accountReason: accountReasonOf(p),
                                     maxAbsPnl,
                                     ydNotice,
-                                    expanded: expanded.has(key),
+                                    expanded: tw ? !!twOpenKeys?.has(key) : expanded.has(key),
                                     rp: pnlOf(p),
                                     onClose: () => rowActions.close(p),
                                     onAddOn: (contract) => rowActions.addOn(p, contract),
-                                    onToggleDetail: () => rowActions.toggleDetail(key),
+                                    onToggleDetail: tw ? () => rowActions.toggleTwDetail(key) : () => rowActions.toggleDetail(key),
                                     onOpenPnl: () => setPnlKey(key),
                                 };
                                 // 選取模式：每列勾選鍵（不可列入時停用並顯示原因）
