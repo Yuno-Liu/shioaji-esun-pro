@@ -1159,6 +1159,9 @@ describe('Portfolio & SSE Mapping', () => {
         expect(plList[0]?.code).toBe('2884');
         expect(plList[0]?.pnl).toBe(2000);
         expect(plList[0]?.date).toBe('20261022');
+        // make_per 已是百分比：同時放進 pnl_pct，上游已實現損益表才不會把 pr_ratio 再乘 100（8.33% → 833%）
+        expect(plList[0]?.pr_ratio).toBe(8.33);
+        expect(plList[0]?.pnl_pct).toBe(8.33);
 
         const plSummary = fromEsunTransactionsToProfitLossSummary(rawTx);
         expect(plSummary.profitloss_sum).toHaveLength(1);

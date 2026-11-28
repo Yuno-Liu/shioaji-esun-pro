@@ -454,6 +454,7 @@ export class MockEsunDriver implements IEsunTradeDriver {
                 dseq: '1',
                 price: 24.5,
                 pr_ratio: 10.2,
+                pnl_pct: 10.2,
                 cond: 'Cash',
                 seqno: '1',
             },

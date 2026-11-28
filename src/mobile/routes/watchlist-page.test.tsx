@@ -1434,4 +1434,27 @@ describe('WatchlistPage 載入、空清單與錯誤狀態', () => {
         await act(async () => { view!.root.find(n => n.props['data-testid'] === 'watch-retry' && n.type === 'button').props.onClick(); });
         expect(m.retryLoad).toHaveBeenCalledTimes(1);
     });
+
+    const usItem = (code: string) => ({ contract: { ...contract(code, code, 0), exchange: 'NASDAQ', region: 'US' } });
+    const usNote = () => view!.root.findAll(n => n.props['data-testid'] === 'watch-us-hidden' && typeof n.type === 'string');
+
+    it('美股成員：不顯示列、不訂閱，另顯示「另有 N 檔美股」；沒有美股時不顯示', async () => {
+        await render();
+        expect(usNote()).toHaveLength(0);
+        await act(async () => view!.unmount());
+
+        m.wl = { ...m.wl, items: [items[0]!, usItem('AAPL'), items[1]!, usItem('TSLA')] };
+        await render();
+        expect(view!.root.findAll(n => n.type === 'li' && n.props['data-code']).map(n => n.props['data-code'])).toEqual(['2330', '2317']);
+        expect(quoteCodes().has('AAPL')).toBe(false);
+        expect(usNote()).toHaveLength(1);
+        expect(text(usNote()[0]!)).toBe('另有 2 檔美股，請在桌面版查看');
+    });
+
+    it('清單只剩美股：空清單提示旁也顯示美股說明', async () => {
+        m.wl = { ...m.wl, items: [usItem('AAPL')] };
+        await render();
+        expect(view!.root.findAll(n => n.props['data-testid'] === 'watch-empty' && typeof n.type === 'string')).toHaveLength(1);
+        expect(text(usNote()[0]!)).toBe('另有 1 檔美股，請在桌面版查看');
+    });
 });

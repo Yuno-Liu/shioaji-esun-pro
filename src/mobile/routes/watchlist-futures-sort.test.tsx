@@ -233,6 +233,17 @@ describe('自己的清單排序', () => {
         expect(m.openTicket).not.toHaveBeenCalled();
     });
 
+    it('清單含美股：排序快照只送台股（美股由 WatchlistProvider 濾掉），列也不含美股', async () => {
+        localStorage.setItem('sj-mobile-watch-sort-v1', JSON.stringify({ a: { key: 'price', dir: 'desc' } }));
+        m.wl = { ...m.wl, items: [...(m.wl.items as unknown[]), { contract: contract('AAPL', 'Apple', { exchange: 'NASDAQ', region: 'US' }) }] };
+        resetWatchlistSegmentForTest();
+        await render();
+        expect(m.fetchSnapshots).toHaveBeenCalledTimes(1);
+        expect((m.fetchSnapshots.mock.calls[0]![0] as ContractBase[]).map(c => c.code)).toEqual(['2317', '2330', 'TXFR1', '0050']);
+        expect(rowCodes()).toEqual(['TXFR1', '2330', '0050', '2317']);
+        expect(textOf(all('watch-sort-basis')[0]!)).toMatch(/排序依據 \d\d:\d\d:\d\d/);
+    });
+
     it('開啟時已存股價排序：取 1 次快照；排序檢視的操作面板沒有上移／下移；編輯模式顯示伺服器順序、沒有排序鍵', async () => {
         localStorage.setItem('sj-mobile-watch-sort-v1', JSON.stringify({ a: { key: 'price', dir: 'desc' } }));
         resetWatchlistSegmentForTest();

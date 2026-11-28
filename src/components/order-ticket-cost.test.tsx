@@ -13,7 +13,7 @@ vi.mock('../lib/account-store', () => {
 });
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: vi.fn(), accountConfirmLabel: () => 'synthetic' }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: vi.fn(), getRiskSettings: () => ({ confirmManualOrders: true }) }));
-vi.mock('../lib/shioaji', () => ({ fetchInfo: () => new Promise(() => undefined), placeFuturesOrder: vi.fn(), placeStockOrder: vi.fn() }));
+vi.mock('../lib/shioaji', () => ({ fetchInfo: () => new Promise(() => undefined), isUsContract: () => false, placeFuturesOrder: vi.fn(), placeStockOrder: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/bracket', () => ({ ensureBracketHost: vi.fn(), registerBracket: vi.fn(), registrationFailureText: String, validateBracketRequest: () => null }));
 vi.mock('./bracket-status', () => ({ BracketStatusList: () => null }));

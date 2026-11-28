@@ -23,6 +23,10 @@ vi.mock('../lib/dock-events', () => ({ useOpenOrdersTabRequest: (cb: () => void)
 vi.mock('./bottom-dock-orders', () => ({ OrdersPane: (props: Record<string, unknown>) => { h.orders.push(props); return null; } }));
 vi.mock('./bottom-dock-positions', () => ({ PositionsPane: () => null }));
 vi.mock('./bottom-dock-account', () => ({ AccountPane: () => null }));
+// 上游美股（2026-11-29 同步）：dock 會載入 bottom-dock-us → lib/risk（模組頂層用到 window）；這裡不測美股
+vi.mock('./bottom-dock-us', () => ({ useUsDockSummary: () => ({ has: false, shown: false, positions: null, activeOrders: 0, totalOrders: 0, pnlUsd: null, pnlPartial: false, state: {} }) }));
+vi.mock('../lib/us/us-trading-state', () => ({ refreshUsPositions: vi.fn(), refreshUsTrades: vi.fn(), usAccounts: () => [] }));
+vi.mock('../lib/us/us-account-batch', () => ({ requestUsAccountRefresh: vi.fn() }));
 import { BottomDock } from './bottom-dock';
 
 const text = (n: ReactTestInstance): string => n.children.map(c => typeof c === 'string' ? c : text(c)).join('');

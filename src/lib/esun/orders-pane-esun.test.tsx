@@ -7,6 +7,9 @@ import type { Trade } from '../types/order';
 import type { Account } from '../types/portfolio';
 vi.mock('../shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn(), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn() }));
 vi.mock('../trade', () => ({ notify: vi.fn() }));
+// 上游美股（2026-11-29 同步）：委託表會載入 bottom-dock-us → lib/risk（模組頂層用到 window）；比照上游委託表測試以 mock 隔開
+vi.mock('../../components/bottom-dock-us', () => ({ usAccountGroupKey: () => '', UsOrderActions: () => null, usOrderPriceText: () => '', usOrderRowKey: () => '', usStatusBucket: () => 'dead', UsTag: () => null }));
+vi.mock('../us/us-trading-state', () => ({ usRemaining: () => '0' }));
 vi.mock('../../components/bottom-dock-shared', async original => ({ ...await original<object>(), useMeasuredWidth: () => ({ ref: () => undefined, width: 1400 }) }));
 import { OrdersPane } from '../../components/bottom-dock-orders';
 import { fromEsunOrderResult } from './order-mapping';

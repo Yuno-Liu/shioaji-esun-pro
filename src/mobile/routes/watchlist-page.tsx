@@ -23,7 +23,7 @@
 //   （固定清單時不顯示）；
 //   表頭「名稱｜排序鍵（watch-sort，延遲載入）｜指標切換鍵（watch-metric-toggle）｜編輯（watch-edit）」，都在表頭、不在列按鈕內（避免巢狀互動）；
 //   列 64px：名稱／代碼＋市場標記＋徽章（試撮、處置）｜成交價／「漲跌 漲跌幅」或總量（純文字、漲跌色）｜迷你走勢｜快速下單鍵。
-//   載入 Skeleton、空清單 EmptyState、錯誤 InlineNote。
+//   載入 Skeleton、空清單 EmptyState、錯誤 InlineNote。美股成員不顯示（WatchlistProvider 濾掉），以 watch-us-hidden 提示檔數。
 // - 清單增減（使用者要求「自選要增加可增加或減少的功能」）：
 //   - 新增清單：清單列最後的「＋」→ 名稱面板（components/watch-list-sheet.tsx；空白與重複名稱檢查）→ createList。
 //   - 編輯模式：目前清單「重新命名」（renameCurrentList；改名會換清單 id；失敗時面板與編輯模式保持）、
@@ -741,6 +741,12 @@ export function WatchlistPage() {
                 </div>
             )}
             {own && !showList && listLoading && !wl.loadError && <Skeleton label='自選清單載入中…' rows={6} testId='watch-loading' />}
+            {/* 手機版不支援美股：WatchlistProvider 已濾掉（伺服器清單不變），只提示檔數；清單只剩美股時也顯示，避免誤刪清單 */}
+            {own && !wl.loadError && wl.usHidden > 0 && (
+                <div className={styles.stateBlock}>
+                    <InlineNote tone='info' testId='watch-us-hidden'>{`另有 ${wl.usHidden} 檔美股，請在桌面版查看`}</InlineNote>
+                </div>
+            )}
 
             {showHeader && (
                 <div className={styles.listHeader} data-testid='watch-list-header'>

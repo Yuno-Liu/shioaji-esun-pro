@@ -465,6 +465,17 @@ describe('HeaderEnvMenu', () => {
         expect(mockSelectedStock).toBe(sinopacAccount);
     });
 
+    it('美股（複委託 H）帳戶不列在頂欄的帳號切換（H 可能和證券帳戶同券商同帳號）', async () => {
+        mockAccounts = [sinopacAccount, { ...sinopacAccount, account_type: 'H' }, sinopacFutures, esunAccount];
+        await render();
+        await openMenu();
+        const menu = find('header-env-menu');
+        const rows = menu.findAllByType('button').filter((el) => extractText(el).includes(sinopacAccount.account_id));
+        expect(rows).toHaveLength(1);
+        expect(extractText(rows[0]!)).toContain('證券');
+        expect(menu.findAllByType('button').some((el) => extractText(el).includes(sinopacFutures.account_id))).toBe(true);
+    });
+
     it('沒有玉山帳號時不捏造帳號，只提供連線 bridge', async () => {
         mockAccounts = [sinopacAccount];
         bridge = null;

@@ -122,6 +122,39 @@ class ApiLocationTest(unittest.TestCase):
         self.assertNotIn("proxy_set_header Host $http_host;", self.lines)
 
 
+class OpenApiLocationTest(unittest.TestCase):
+    """上游美股帳務以 sidecar 的 /openapi.json 判斷能力（2026-11-29 同步）；唯讀，檢查與 /api/ 相同。"""
+
+    def setUp(self) -> None:
+        self.lines = directives(location_block("/openapi.json", "="))
+
+    def test_proxies_to_sidecar_document_only(self) -> None:
+        self.assertIn("proxy_pass ${SHIOAJI_API_UPSTREAM}/openapi.json;", self.lines)
+        self.assertEqual(len([ln for ln in self.lines if ln.startswith("proxy_pass")]), 1)
+
+    def test_get_only_with_same_origin_checks_before_proxying(self) -> None:
+        text = "\n".join(self.lines)
+        proxy_at = text.index("proxy_pass ")
+        self.assertIn("limit_except GET {", self.lines)
+        self.assertIn("deny all;", self.lines)
+        self.assertLess(text.index("if ($shioaji_pro_cross_origin) {"), proxy_at)
+        self.assertLess(text.index("if ($shioaji_pro_cross_site) {"), proxy_at)
+        self.assertEqual(text.count("return 403;"), 2)
+
+    def test_loopback_host_and_no_credentials(self) -> None:
+        for line in (
+            "proxy_set_header Host 127.0.0.1;",
+            'proxy_set_header Origin "";',
+            'proxy_set_header Authorization "";',
+            'proxy_set_header Cookie "";',
+        ):
+            self.assertIn(line, self.lines)
+
+    def test_no_store_and_security_headers(self) -> None:
+        self.assertIn('add_header Cache-Control "no-store" always;', self.lines)
+        self.assertIn(SECURITY_INCLUDE, self.lines)
+
+
 class EsunLocationTest(unittest.TestCase):
     def test_bridge_keeps_original_host_and_origin(self) -> None:
         lines = directives(location_block("/esun/"))

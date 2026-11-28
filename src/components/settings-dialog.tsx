@@ -1,10 +1,12 @@
 import { canTrade } from '../lib/account-tradable';
 // src/components/settings-dialog.tsx — 統一設定面板：外觀／音效與隱私／
-// 帳號／風控／版面 五分類。原本散在 header 的主題/帳號/版面 popover 全數
+// 帳號／風控／行情／Agent／版面。原本散在 header 的主題/帳號/版面 popover 全數
 // 收斂到這裡；風控「規則」也在此（Kill Switch 留在 header，一鍵可達）。
 
 import {
+    Activity,
     Bot,
+    KeyRound,
     LayoutGrid,
     Palette,
     RefreshCw,
@@ -13,7 +15,7 @@ import {
     Volume2,
     X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AsyncStatus } from './async-status';
 import {
     ensureAccounts,
@@ -48,6 +50,10 @@ import {
     useRiskSettings,
 } from '../lib/risk';
 import { isTauri } from '../lib/runtime';
+import { loadDesktopSettings } from '../lib/desktop-credentials';
+import { onApplyGuideRequest, requestApplyGuide } from '../lib/apply-guide-reentry';
+import { setUsPnlSession, useUsPnlSession, type UsPnlSession } from '../lib/us/us-pnl-prefs';
+import { setUsTickDetail, useUsTickDetail, type UsTickDetail } from '../lib/us/us-tick-prefs';
 import { setSoundEnabled, soundEnabled } from '../lib/sounds';
 import {
     setThemeSettings,
@@ -108,14 +114,26 @@ type SettingsTab =
     | 'soundPrivacy'
     | 'accounts'
     | 'risk'
+    | 'quotes'
     | 'agent'
     | 'layout';
+
+const US_PNL_SESSION_OPTIONS: { key: UsPnlSession; label: string; title: string }[] = [
+    { key: 'all', label: '含盤前盤後', title: '盤前／盤中／盤後的成交都更新美股庫存損益（預設）' },
+    { key: 'regular', label: '只用一般盤', title: '只用一般盤（09:30–16:00 美東）成交計價；延長時段不更新' },
+];
+
+const US_TICK_DETAIL_OPTIONS: { key: UsTickDetail; label: string; desc: string }[] = [
+    { key: 'Tick', label: '一般成交（預設）', desc: '正規盤會更新最新價的成交，加上盤前、盤後、夜盤的整股成交。' },
+    { key: 'TickFull', label: '完整成交', desc: '另外包含碎股與特殊條件成交的每一筆，資料量較大。' },
+];
 
 const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { key: 'appearance', label: '外觀', icon: <Palette size={13} /> },
     { key: 'soundPrivacy', label: '音效與隱私', icon: <Volume2 size={13} /> },
     { key: 'accounts', label: '帳號', icon: <UserRound size={13} /> },
     { key: 'risk', label: '風控', icon: <ShieldAlert size={13} /> },
+    { key: 'quotes', label: '行情', icon: <Activity size={13} /> },
     { key: 'agent', label: 'Agent', icon: <Bot size={13} /> },
     { key: 'layout', label: '版面', icon: <LayoutGrid size={13} /> },
 ];
@@ -303,16 +321,49 @@ function SoundPrivacySection() {
     );
 }
 
+/**
+ * 還沒有正式帳號（桌面版）：在帳號清單旁提供「申請正式 API Key」的捷徑，打開 App 裡的申請導覽。
+ * 讀不到本機設定（網頁版、子視窗）時不顯示。
+ */
+export function useHasProductionProfile(): boolean | null {
+    const [value, setValue] = useState<boolean | null>(null);
+    useEffect(() => {
+        if (!isTauri) return;
+        let active = true;
+        loadDesktopSettings()
+            .then((settings) => { if (active) setValue(settings.profiles.some((p) => p.environment === 'production')); })
+            .catch(() => undefined);
+        return () => { active = false; };
+    }, []);
+    return value;
+}
+
+export function ProductionKeyShortcut() {
+    const hasProduction = useHasProductionProfile();
+    if (hasProduction !== false) return null;
+    return (
+        <div className={styles.prodShortcut}>
+            <span className={hud.emptyHint}>
+                目前只有模擬帳號。要用真實資金交易，先申請正式環境的 API Key 並下載 CA 憑證。
+            </span>
+            <button className={hud.updateBtn} onClick={() => requestApplyGuide('production')}>
+                <KeyRound size={13} />
+                申請正式 API Key
+            </button>
+        </div>
+    );
+}
+
 export function AccountsSection() {
-    const { accounts, selectedStock, selectedFutures, loaded, loadError } = useAccounts();
+    const { accounts, selectedStock, selectedFutures, selectedIntl, loaded, loadError } = useAccounts();
     const simulation = useServerInfo()?.simulation === true;
     const priv = usePrivacyMode();
     const [refreshing, setRefreshing] = useState(false);
     useEffect(ensureAccounts, []);
-    const unsignedTypes = (['S', 'F'] as const).filter((t) =>
+    const unsignedTypes = (['S', 'F', 'H'] as const).filter((t) =>
         accounts.some((a) => a.account_type === t && !a.signed),
     );
-    const groups: { label: string; type: 'S' | 'F'; selected: string }[] = [
+    const groups: { label: string; type: 'S' | 'F' | 'H'; selected: string }[] = [
         {
             label: '證券帳戶',
             type: 'S',
@@ -325,6 +376,14 @@ export function AccountsSection() {
             type: 'F',
             selected: selectedFutures
                 ? `${selectedFutures.broker_id}-${selectedFutures.account_id}`
+                : '',
+        },
+        {
+            // 複委託（美股）：只用在美股下單面板與美股委託
+            label: '複委託帳戶（美股）',
+            type: 'H',
+            selected: selectedIntl
+                ? `${selectedIntl.broker_id}-${selectedIntl.account_id}`
                 : '',
         },
     ];
@@ -410,6 +469,7 @@ export function AccountsSection() {
                     </>
                 )}
             </span>
+            <ProductionKeyShortcut />
             <button
                 className={hud.updateBtn}
                 disabled={refreshing}
@@ -434,6 +494,7 @@ export function AccountsSection() {
 function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
+    const usPnlSession = useUsPnlSession();
     const dailyPnl = getDailyPnl();
     // 金額遮蔽也要蓋住這裡的損益估算 — 隱私開關不該在設定 dialog 裡漏底
     const privMoney = usePrivacyMoney();
@@ -485,6 +546,8 @@ function RiskSection() {
                 （持倉未實現＋期貨平倉）
                 <br />
                 停損/停利觸價單不受風控封鎖。
+                <br />
+                美股（複委託）只受 Kill Switch 封鎖，單筆上限與日虧上限只算台股／期貨。
                 <br />
                 Kill Switch（鎖定下單）在畫面右上角「風控」鈕，一鍵鎖定/解鎖。
             </span>
@@ -543,6 +606,28 @@ function RiskSection() {
             <span className={hud.emptyHint}>
                 {'預設關閉，避免游標掃過圖表時改寫已填好的委託價；關閉時仍可點擊 K 線圖或五檔帶價。'}
             </span>
+            <span className={hud.settingLabel} id='us-pnl-session-label'>美股損益計價 US P&amp;L Price</span>
+            <div
+                className={hud.settingGroup}
+                role='group'
+                aria-labelledby='us-pnl-session-label'
+            >
+                {US_PNL_SESSION_OPTIONS.map((o) => (
+                    <button
+                        key={o.key}
+                        className={hud.opt[usPnlSession === o.key ? 'on' : 'off']}
+                        title={o.title}
+                        aria-pressed={usPnlSession === o.key}
+                        onClick={() => setUsPnlSession(o.key)}
+                    >
+                        {o.label}
+                    </button>
+                ))}
+            </div>
+            <span className={hud.emptyHint}>
+                美股庫存的現價與未實現損益隨即時成交更新。預設含盤前／盤後成交；選「只用一般盤」時忽略延長時段，
+                以今天最後一筆一般盤成交計價，今天還沒有一般盤成交時用前一個一般盤收盤。
+            </span>
             <span className={hud.settingLabel}>快捷鍵 Hotkeys</span>
             <div className={hud.switchRow}>
                 <span
@@ -568,6 +653,34 @@ function RiskSection() {
             <span className={hud.emptyHint}>
                 預設關閉，避免誤觸；開啟後在非輸入狀態下 0.6 秒內連按兩次
                 Esc 會撤銷全部未成交委託（第一下會先跳提示）。
+            </span>
+        </>
+    );
+}
+
+export function QuotesSection() {
+    const detail = useUsTickDetail();
+    return (
+        <>
+            <span className={hud.settingLabel} id='us-tick-detail-label'>美股成交資料</span>
+            <div className={styles.radioList} role='radiogroup' aria-labelledby='us-tick-detail-label'>
+                {US_TICK_DETAIL_OPTIONS.map((o) => (
+                    <button
+                        key={o.key}
+                        type='button'
+                        role='radio'
+                        aria-checked={detail === o.key}
+                        className={styles.radioItem[detail === o.key ? 'on' : 'off']}
+                        onClick={() => setUsTickDetail(o.key)}
+                    >
+                        <span className={styles.radioDot[detail === o.key ? 'on' : 'off']} aria-hidden />
+                        <span className={styles.radioTitle}>{o.label}</span>
+                        <span className={styles.radioDesc}>{o.desc}</span>
+                    </button>
+                ))}
+            </div>
+            <span className={hud.emptyHint}>
+                切換後立即套用到目前訂閱中的美股，不必重新啟動；成交明細面板標題列的漏斗鈕是同一個設定（亮著＝一般成交）。
             </span>
         </>
     );
@@ -695,6 +808,10 @@ export function SettingsDialog({
     onClose: () => void;
 }) {
     const [tab, setTab] = useState<SettingsTab>('appearance');
+    // 打開申請導覽時讓出畫面（導覽面板在主畫面左側）
+    const closeRef = useRef(onClose);
+    closeRef.current = onClose;
+    useEffect(() => onApplyGuideRequest(() => closeRef.current()), []);
 
     useEffect(() => {
         if (!open) return;
@@ -747,6 +864,7 @@ export function SettingsDialog({
                         {tab === 'accounts' && <AccountsSection />}
                         {tab === 'risk' && <RiskSection />}
                         {tab === 'risk' && <TradingCostSection />}
+                        {tab === 'quotes' && <QuotesSection />}
                         {tab === 'agent' && <AgentSection />}
                         {tab === 'layout' && (
                             <LayoutSection {...layoutProps} onClose={onClose} />

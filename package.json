@@ -7,7 +7,7 @@
     "scripts": {
         "dev": "vite",
         "desktop:dev": "tauri dev --config src-tauri/tauri.dev.conf.json",
-        "desktop:qa": "tauri build --debug --config src-tauri/tauri.dev.conf.json",
+        "desktop:qa": "tauri build --config src-tauri/tauri.dev.conf.json --config scripts/tauri.qa.conf.json",
         "build": "tsc -b && vite build",
         "test": "vitest run",
         "preview": "vite preview",
@@ -52,6 +52,7 @@
         "@types/react-test-renderer": "19.1.0",
         "@vanilla-extract/vite-plugin": "^5.2.2",
         "@vitejs/plugin-react": "^6.0.1",
+        "happy-dom": "^20.14.6",
         "react-test-renderer": "19.2.7",
         "typescript": "~5.9.3",
         "vite": "^8.0.1",
