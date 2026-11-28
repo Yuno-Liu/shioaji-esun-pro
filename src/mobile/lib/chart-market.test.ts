@@ -68,10 +68,11 @@ describe('美股：查詢區間（紐約日期，1 分 K 天數）', () => {
     // 2026-11-27 10:00 美東（EST）＝ 15:00Z
     const now = Date.UTC(2026, 10, 27, 15, 0, 0);
 
-    it('走勢 4、1 分 4、5 分 7、15 分 14、60 分 30（1 個請求）、日 90（3 段）', () => {
-        expect(US_CHART_DAYS).toEqual({ line: 4, '1m': 4, '5m': 7, '15m': 14, '60m': 30, '1D': 90 });
-        expect(usChartQueryRange('line', now)).toEqual({ start: '2026-11-24', end: '2026-11-27' });
-        expect(usChartQueryRange('1m', now)).toEqual({ start: '2026-11-24', end: '2026-11-27' });
+    it('走勢 5、1 分 5（今天−4，與台股走勢、桌面美股 1 分 K 相同）、5 分 7、15 分 14、60 分 30（1 個請求）、日 90（3 段）', () => {
+        expect(US_CHART_DAYS).toEqual({ line: 5, '1m': 5, '5m': 7, '15m': 14, '60m': 30, '1D': 90 });
+        expect(usChartQueryRange('line', now)).toEqual({ start: '2026-11-23', end: '2026-11-27' });
+        expect(usChartQueryRange('1m', now)).toEqual({ start: '2026-11-23', end: '2026-11-27' });
+        expect(splitDateRange('2026-11-23', '2026-11-27')).toHaveLength(1);
         expect(usChartQueryRange('5m', now)).toEqual({ start: '2026-11-21', end: '2026-11-27' });
         expect(usChartQueryRange('15m', now)).toEqual({ start: '2026-11-14', end: '2026-11-27' });
         const h60 = usChartQueryRange('60m', now);
@@ -86,6 +87,16 @@ describe('美股：查詢區間（紐約日期，1 分 K 天數）', () => {
         const late = Date.UTC(2026, 10, 28, 3, 0, 0);
         expect(nyDateOffset(0, late)).toBe('2026-11-27');
         expect(usChartQueryRange('1m', late).end).toBe('2026-11-27');
+    });
+
+    it('週一休市後週二開盤前，走勢與 1 分 K 的區間含上週五', () => {
+        // 2026-09-07（一）勞動節休市；09-08（二）08:00 美東（EDT，UTC−4）＝ 12:00Z
+        const tue = Date.UTC(2026, 8, 8, 12, 0, 0);
+        expect(usChartQueryRange('line', tue)).toEqual({ start: '2026-09-04', end: '2026-09-08' });
+        expect(usChartQueryRange('1m', tue)).toEqual({ start: '2026-09-04', end: '2026-09-08' });
+        // 2026-12-25（五）聖誕節休市；12-28（一）05:00 美東（EST）＝ 10:00Z：區間含 12-24（四）
+        const mon = Date.UTC(2026, 11, 28, 10, 0, 0);
+        expect(usChartQueryRange('line', mon)).toEqual({ start: '2026-12-24', end: '2026-12-28' });
     });
 
     it('日 K 固定一般盤', () => {

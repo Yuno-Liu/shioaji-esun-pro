@@ -22,8 +22,11 @@ import { kbarsToCandles, wallClockToUtc } from '../../lib/utils/kbars';
 import { liveBarTime } from './chart-model';
 import { chartQueryRange, type ChartPeriod } from './chart-ranges';
 
-/** 美股各週期查詢的 1 分 K 天數（含今天，紐約日期）；60 分＝30 天（1 個請求），日 K＝90 天（3 段依序，由 1 分 K 聚合） */
-export const US_CHART_DAYS: Readonly<Record<ChartPeriod, number>> = { line: 4, '1m': 4, '5m': 7, '15m': 14, '60m': 30, '1D': 90 };
+/**
+ * 美股各週期查詢的 1 分 K 天數（含今天，紐約日期）；60 分＝30 天（1 個請求），日 K＝90 天（3 段依序，由 1 分 K 聚合）。
+ * 走勢與 1 分 K 從今天−4 起（與台股走勢、桌面美股 1 分 K 相同）：週末接連假的下一個交易日開盤前，也看得到上一個交易日。
+ */
+export const US_CHART_DAYS: Readonly<Record<ChartPeriod, number>> = { line: 5, '1m': 5, '5m': 7, '15m': 14, '60m': 30, '1D': 90 };
 
 /** 一筆要畫進圖的成交（牆鐘編碼秒數） */
 export interface ChartTradeEvent {
