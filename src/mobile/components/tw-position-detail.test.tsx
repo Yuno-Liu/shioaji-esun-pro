@@ -1,7 +1,7 @@
 // 永豐台股庫存明細（手機持倉展開區）：掛載才查一次、參數；股票與期貨欄位、有值才顯示的欄位；
 // 舊 SDK（unit 不是 Share）張數說明；模擬環境空資料說明；不符提示＋重試；暫時性錯誤中性樣式、其他錯誤；遮蔽金額。
 // 測試資料全部合成：帳號、委託書號、金額皆為虛構。
-import { createElement } from 'react';
+import { createElement, StrictMode } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -72,6 +72,15 @@ describe('TwPositionDetail', () => {
         // 重繪不重查
         await act(async () => { view!.update(createElement(TwPositionDetail, { account: S, market: 'S', row: { id: 4, code: '2330', direction: 'Buy', cond: 'Cash' } })); });
         expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+    });
+
+    it('StrictMode（開發模式重跑 effect）也只查一次', async () => {
+        m.fetchTwPositionDetail.mockResolvedValue([stockLot()]);
+        await act(async () => {
+            view = create(createElement(StrictMode, null, createElement(TwPositionDetail, { account: S, market: 'S', row: { id: 4, code: '2330', direction: 'Buy', cond: 'Cash' } })));
+        });
+        expect(m.fetchTwPositionDetail).toHaveBeenCalledTimes(1);
+        expect(all('tw-position-lot')).toHaveLength(1);
     });
 
     it('股票欄位：成交日、條件、股數（張＋股）、成交價、現價、損益、手續費；融資等只在有值時顯示', async () => {

@@ -8,7 +8,7 @@
 //   分類：暫時性／未開放（503、6044、AS400）中性樣式＋重試，其他為錯誤樣式＋重試；模擬環境不分類。原始錯誤訊息一律顯示。
 // 只讀：沒有任何下單、改單、刪單或平倉入口（規格 S1）。
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useServerInfo } from '../../lib/server-info-store';
 import { classifyAccountQueryError, type AccountQueryErrorKind } from '../../lib/trading-limits-error';
 import { TW_PNL_DETAIL_MISMATCH, TW_POSITION_DETAIL_MISMATCH, type TwMarket } from '../../lib/tw-account-detail';
@@ -46,14 +46,19 @@ export interface TwDetailQuery<T> {
     retry: () => void;
 }
 
-/** 掛載時查一次；retry() 由使用者觸發才再查。卸載後的回應丟棄。 */
+/**
+ * 掛載時查一次；retry() 由使用者觸發才再查。卸載後的回應丟棄。
+ * 同一次嘗試的請求記在 ref：StrictMode（開發模式）重跑 effect 時沿用同一個 promise，不重複送出查詢。
+ */
 export function useTwDetailQuery<T>(load: () => Promise<T[]>): TwDetailQuery<T> {
     const [attempt, setAttempt] = useState(0);
     const [state, setState] = useState<{ data: T[] | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
+    const inflight = useRef<{ attempt: number; promise: Promise<T[]> } | null>(null);
     useEffect(() => {
         let alive = true;
         setState(s => ({ ...s, error: null, loading: true }));
-        load().then(
+        if (inflight.current?.attempt !== attempt) inflight.current = { attempt, promise: load() };
+        inflight.current.promise.then(
             data => { if (alive) setState({ data: Array.isArray(data) ? data : [], error: null, loading: false }); },
             (e: unknown) => { if (alive) setState({ data: null, error: errorText(e), loading: false }); },
         );
