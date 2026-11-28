@@ -1519,6 +1519,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 - **首屏目標調整為 ≤300 KiB**（2026-11-29，使用者決定，上游同步 v0.1.58–v0.1.61）：目標由 ≤223 KiB 放寬為 **≤300 KiB（307,200 bytes）**，仍低於規格 §9.4 的 400 KB。同步後首屏 **248,110 bytes（24 個 JS）**，同步前線上版為 226,592 bytes（14 個 JS），增加 21,518 bytes。
   - 增加的部分全在上游共用程式，手機自有程式沒有變。上游把美股（複委託）接進共用模組：首屏相依圖多了 16 個模組（`src/lib/us/` 的 `us-quotes`、`us-history`、`us-session-view`、`us-contracts`、`decimal`、`us-stream-names`、`us-api`、`us-tick-wire`、`us-tick`、`us-tick-prefs`、`us-account-events`，以及 `use-us-market-clock`、`trading-limits-error`、`warrant-preload`、`profit-loss-cache-lock`、`contract-key`），既有模組也變大（`stream.ts`、`shioaji.ts`、`use-watchlist.ts`、`trading-state.ts`）。
   - 引用鏈都經過手機首屏必須的模組：`stream.ts`、`shioaji.ts`、`contracts-cache.ts`、`utils/ticksize.ts`，以及自選頁的 `hooks/use-watchlist.ts`（它帶入 `us-history`、`use-us-market-clock`、`us-session-view`）。要拿掉就得修改上游檔案（手機規格 R2），所以不壓、改放寬目標。
+  - 手機隱藏自選清單的美股成員並顯示檔數提示後（同一次同步）：**248,325 bytes**（+215）。
   - JS 檔數由 14 變 24：打包器把 `account-store`、`trade`、`use-watchlist`、`flash-account` 等從 `src` chunk 拆成獨立 chunk，內容仍在首屏。
 
 ---
@@ -1729,12 +1730,12 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
       - 回前景重連沒有實機測試：實測是在 headless Chrome 改寫 `visibilityState` 並發出 `visibilitychange` 模擬，iOS Safari 背景凍結後的行為未確認。
       - `wsOpen` 在前端只用假伺服器測過，bridge 端是單元測試；對真實玉山連線的整體行為要等部署後觀察。
     - 已知限制：
-      - 預設下單帳戶被頂替時只提示、不還原。自動還原要改上游共用的 `account-store.ts`，而且會在使用者沒有操作時改變下單帳戶，審查後沒有採用；要不要做由使用者決定。
+      - 預設下單帳戶被頂替時只提示、不還原。自動還原要改上游共用的 `account-store.ts`，而且會在使用者沒有操作時改變下單帳戶，審查後沒有採用；使用者決定維持只提示（2026-11-13）。
       - bridge 沒有「剛斷線」的事件：連線由開變斷後，要等下一次重連嘗試失敗、而且補查完成才會通知前端（握手逾時最長 20 秒、退避最長約 72 秒、查詢排隊最長 12 秒）；下一次嘗試就連上的話不會通知。這段時間排定的持倉重讀仍可能發生並解除待對帳；之後收到 `wsOpen: false` 會再提出。
-      - 斷線期間的「回報連線中斷」不是常駐提示：任何持倉權威讀取（手動更新、App 回到前景時的自動讀取）都會解除當下的提示，bridge 下一次補查（約 1 分鐘內）再提出。要改成整段斷線期間常駐，就得連手動更新也不解除，而且玉山環境切換會在整段斷線期間被擋，這一輪沒有做；要不要做由使用者決定。
+      - 斷線期間的「回報連線中斷」不是常駐提示：任何持倉權威讀取（手動更新、App 回到前景時的自動讀取）都會解除當下的提示，bridge 下一次補查（約 1 分鐘內）再提出。要改成整段斷線期間常駐，就得連手動更新也不解除，而且玉山環境切換會在整段斷線期間被擋，這一輪沒有做；使用者決定維持現狀（2026-11-13）。
       - 連線卡片的狀態（`/esun/health` 的 `wsConnected`，握手期間算已連線）與「回報連線中斷」可能短暫不一致。
       - 「已重新連上」與「回報連線中斷」兩則訊息可能同時列在待對帳說明裡（上游 `trading-state.ts` 以訊息為鍵，不在 fork 修改）。
-    - 未做：載入與重連時的重複請求（單人使用影響小，沒有列入這一輪）。
+    - 未做：載入與重連時的重複請求（單人使用影響小，沒有列入這一輪；使用者決定暫不處理，實際遇到限流再評估，2026-11-13）。
 
 ## 17. 第二輪候選與不做清單
 

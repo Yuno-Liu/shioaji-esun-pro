@@ -95,6 +95,52 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 ## 同步紀錄
 
+### 2026-11-29（上游 207 個提交，Sinotrade v0.1.58～v0.1.61：美股看盤與下單、台股庫存明細與沖銷明細、Shioaji 1.7.11 → 1.8.0）
+
+10 個衝突檔，解法已由 rerere 記錄，細節見合併提交 4cd1fd55。原則照舊：上游修改完整保留，再補回 fork 的玉山掛鉤。
+
+- **上游內容**：
+  - 美股（複委託 `H` 帳戶）：自選、報價板、K 線、成交明細、下單面板、閃電下單、持倉與今日已實現損益（USD，不和台幣相加）。程式在 `src/lib/us/**`、`us-ticket-body.tsx`、`flash-order-us.tsx`。
+  - 台股帳務：持倉列可展開庫存明細、已實現損益可展開沖銷明細（sidecar 的 `position_detail`、`profit_loss_detail`）、30 日已實現損益表；股票數量改以 `unit: 'Share'` 查詢並顯示股數。
+  - 交易額度只在交易日 08:30–15:00 查詢；券商暫時查不到資料時顯示灰字與重試，不列為錯誤。
+  - API Key 申請導覽、憑證下載導覽：只有桌面 App（Tauri）有，Docker 網頁版與手機版沒有。
+- **衝突解法**：
+  - `src/lib/shioaji.ts`：`accountQueryPost` 採上游簽章（`guard`、`query`），保留 `esunAccountQuery` 分派。
+  - `src/lib/account-store.ts`：上游的 `selectedIntl`（H）與 fork 的 `selectedAccount`（頂欄作用中帳戶）並存。作用中帳戶不含 H：H 可能和證券帳戶同券商同帳號，帳戶鍵會撞在一起；`selectAccount(H)` 只換 `selectedIntl`。
+  - `src/components/bottom-dock-account.tsx`：採上游的查詢時段、錯誤分類與沖銷明細。交易額度與預收仍只查永豐帳戶，報表錯誤併入玉山概覽。今日已實現損益的玉山列不展開上游的沖銷明細，維持玉山交易成本明細。
+  - `src/components/bottom-dock-positions.tsx`：上游的庫存明細與玉山庫存明細並存；玉山列不顯示上游的展開鈕。
+  - `src/components/pnl-panel.tsx`：採上游的 30 日已實現損益表；玉山帳戶經 `esunAccountQuery` 取完整的列，保留 fork 的「範圍跟隨頂欄帳號」。
+  - `src/components/order-ticket.tsx`：上游拆成 `OrderTicket`（美股分流）與 `TwOrderTicket`；fork 的信用提醒與信用交易修正都在 `TwOrderTicket` 內。
+  - `src/components/settings-dialog.tsx`、`vite.config.ts` 與兩個測試檔：兩邊都保留。
+- **玉山跟上的調整**（fork 檔案，另有 `shioaji.ts` 兩處各 2 行的掛鉤）：
+  - **數量單位**：玉山已實現損益列的數量原本是張。`esunAccountQuery` 的 `profit_loss` 在 `unit: 'Share'` 時換算回股數；不帶 unit 的呼叫端（手機已實現損益卡）仍是張。
+  - **報酬率**：玉山的 `make_per` 已是百分比。上游新的損益表在沒有 `pnl_pct` 時會把 `pr_ratio`（上游為分數）乘 100，+5.71% 會顯示成 +571%。玉山列補上 `pnl_pct`。
+  - **逐筆明細**：玉山沒有對應 `position_detail`、`profit_loss_detail` 的查詢。`fetchPositionDetail`、`fetchProfitLossDetailOf` 對玉山帳戶直接拒絕（`esunDetailUnsupported`）。原本沖銷明細會先重查一次當日損益才被拒絕，佔用 bridge 每分鐘的查詢額度，還會改寫帳務分頁用的成交明細 store。30 日損益表的玉山列仍有展開箭頭，展開後顯示「玉山證券帳戶不提供這項逐筆明細」，不發請求。
+  - **頂欄帳號切換**（`header-env-menu.tsx`）只列證券與期貨帳戶，不列 H。
+- **交易正確性審查**（deep-reviewer，只讀）：沒有找到會把玉山委託或查詢送到永豐 sidecar 的路徑，也沒有把美股合約送成台股單或送到玉山的路徑。
+  - `placeStockOrder`、`placeFuturesOrder` 開頭的美股拒絕在玉山分派之前；fork 的下單路徑（手機、觸價、括號、平倉）都收斂到這兩個函式。
+  - 美股流程只取 `H` 帳戶（`us-api.ts` 的 `requireH`），玉山帳戶固定是 `S`，不會被挑到。
+  - 上方「fork 修正的上游信用交易缺陷」表逐列核對，全部保留。
+- **手機版**：
+  - 自選清單存在伺服器，桌面與手機共用。桌面把美股加進清單後，手機原本會整張清單排序失敗、移除與調整順序無效。手機現在隱藏美股成員，並顯示「另有 N 檔美股，請在桌面版查看」（`src/mobile/lib/watchlist-context.tsx`）；伺服器上的清單不變。
+  - 手機沒有支援美股：搜尋不會出現美股，下單面板拿不到美股合約，`H` 帳戶不會出現在帳戶切換、持倉、委託與帳務。
+  - 首屏 JS 226,592 → 248,110 bytes（+21,518）；加上隱藏美股成員的提示後為 248,325 bytes。增加的部分是上游美股模組，經 `stream.ts`、`shioaji.ts`、`contracts-cache.ts`、`utils/ticksize.ts`、`hooks/use-watchlist.ts` 靜態帶入，不改上游檔案無法拿掉。使用者決定把首屏目標放寬為 ≤300 KiB（307,200 bytes），見 mobile-design.md §13。
+- **Docker 部署**：
+  - `SHIOAJI_VERSION` 為 v1.8.0，sidecar 映像要重建（`shioaji --version` 為 1.8.0）。這次沒有改 `server/`，玉山 bridge 不必重建。
+  - nginx 新增 `location = /openapi.json`，唯讀代理到永豐 sidecar：上游美股帳務以這份文件判斷 sidecar 是否支援美股庫存。沒有這個路徑時請求會落到 `index.html`，有 `H` 帳戶的人會看到「暫時無法確認美股庫存功能」。只允許 GET，同源檢查與標頭處理和 `/api/` 相同；以臨時容器實測，GET 轉給 sidecar，POST 與跨來源請求回 403。
+- **已知、未修**：
+  - **美股列在 Dock 預設看不到**：fork 的 Dock 範圍預設跟隨頂欄帳號，上游只在「全部帳戶」顯示美股的持倉、委託與帳務。有 `H` 帳戶的人要先把範圍改成「全部帳戶」。目前這個部署的永豐帳號沒有 `H` 帳戶。
+  - **手機的交易額度**：正式環境在 08:30–15:00 以外查交易額度，券商回錯誤，手機帳戶頁顯示紅字查詢失敗。上游的時段閘門只加在桌面元件，手機沒有。這不是這次合併造成的。
+  - **權證合約預載**：第一次查證券委託前，上游會先等永豐的權證合約表載入，最長 15 秒；玉山帳戶的委託查詢也會等。只影響 sidecar 剛重啟後的第一次查詢。
+  - 2026-11-11 列的四項已知問題（桌面背景引擎、現沖回補欄、玉山預約單、K 線停損與融券空單）沒有變。
+- **檢查**：
+  - `tsc -b` 通過。
+  - vitest 全套通過。合併後有 11 個測試檔、22 項失敗，都是測試的 mock 沒跟上上游新增的美股模組、額度查詢時段與 Web Locks 的呼叫方式，修正後全數通過。
+  - `python -m unittest server.test_esun_trade_server` 與 `deploy` 測試通過；`docker compose config -q` 通過。
+  - web 與 sidecar 映像建置成功。
+  - 瀏覽器假資料冒煙測試：手機 10 個頁面（390 寬字級 1、360 寬字級 1.3）與桌面首頁都沒有例外、沒有水平溢出；帳戶清單含 `H`、自選含美股時也一樣。
+  - README 沒有變動。
+
 ### 2026-11-11（上游 19 個提交，Sinotrade #396 權證觸價與自動停損停利、#399 觸價單帶信用條件、#400 閃電委託合計與買／賣全刪、v0.1.57）
 
 3 個衝突檔，解法已由 rerere 記錄，細節見合併提交。原則照舊：上游修改完整保留，再補回 fork 的玉山掛鉤與信用交易修正。
