@@ -1201,6 +1201,9 @@ export function fromEsunTransactionsToProfitLoss(
             dseq: String(item.dseq ?? item.order_no ?? `${idx + 1}`),
             price,
             pr_ratio: prRatio,
+            // make_per 已是百分比（5.71 代表 5.71%）。上游 SDK 1.8 的 pr_ratio 是分數、pnl_pct 才是百分比，
+            // 上游已實現損益表優先讀 pnl_pct；不給的話會把 pr_ratio 再乘 100
+            pnl_pct: prRatio,
             cond,
             seqno: String(item.order_no ?? `${idx + 1}`),
         };

@@ -89,8 +89,10 @@ import {
     fetchAccountBalance,
     fetchAccounts,
     fetchCaExpire,
+    fetchPositionDetail,
     fetchPositions,
     fetchProfitLoss,
+    fetchProfitLossDetailOf,
     fetchProfitLossSummary,
     fetchSettlements,
     fetchStockReserveSummary,
@@ -426,6 +428,16 @@ describe('Dual-Broker Integration & Dispatch', () => {
             expect((await fetchTradingLimits(esunStockAccount)).trading_available).toBe(800000);
             expect((await fetchStockReserveSummary(esunStockAccount)).stocks).toEqual([]);
             expect(fetchMock).not.toHaveBeenCalled();
+        });
+
+        it('refuses upstream lot and close-out details for E.SUN without querying the bridge or the sidecar', async () => {
+            const profitLoss = vi.spyOn(esunTradeService, 'fetchProfitLoss');
+            await expect(fetchPositionDetail('S', esunStockAccount, 1, 'Share')).rejects.toThrow('玉山證券帳戶不提供這項逐筆明細');
+            // 沖銷明細原本會先重查一次當日損益（佔 bridge 查詢額度、改寫成交明細 store）：玉山帳戶在那之前就拒絕
+            await expect(fetchProfitLossDetailOf('S', esunStockAccount, '2026-05-01', rows => rows[0])).rejects.toThrow('玉山證券帳戶不提供這項逐筆明細');
+            expect(profitLoss).not.toHaveBeenCalled();
+            expect(fetchMock).not.toHaveBeenCalled();
+            profitLoss.mockRestore();
         });
 
         it('reports E.SUN trade cache health only after an authoritative read on this session', async () => {

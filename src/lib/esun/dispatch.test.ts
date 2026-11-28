@@ -33,6 +33,7 @@ import {
     ESUN_UNREFRESHED_CACHE_MESSAGE,
     ESUN_WS_DOWN_MESSAGE,
     ESUN_WS_RECONNECTED_MESSAGE,
+    ESUN_DETAIL_UNSUPPORTED,
     esunAccountQuery,
     esunAggregateRepairMessage,
     esunCacheConflictMessage,
@@ -41,6 +42,7 @@ import {
     esunConfirmGuard,
     esunConfirmSimulation,
     esunCoveredDealMessage,
+    esunDetailUnsupported,
     esunProfitLossRows,
     esunQuantityConflictMessage,
     esunUnitUnknownMessage,
@@ -93,6 +95,28 @@ describe('P&L panel routing (D2-07 / C-10)', () => {
         const esun = esunTradeService.getAccounts()[0]!;
         await expect(esunProfitLossRows(esun, '2026-09-24', '2026-10-24')).resolves.toEqual([{ date: '20261022', pnl: 2500 }]);
         expect(esunProfitLossRows({ ...esun, broker_id: '9A95' }, '2026-09-24', '2026-10-24')).toBeNull();
+    });
+
+    it('returns shares when the caller asks for unit=Share, lots otherwise (upstream panels show shares)', async () => {
+        esunTradeService.setDriver(new MockEsunDriver());
+        await esunTradeService.switchEnvironment('SIMULATION');
+        const esun = esunTradeService.getAccounts()[0]!;
+        const range = { begin_date: '2026-09-24', end_date: '2026-10-24' };
+        const lots = await esunAccountQuery<{ quantity: number; pnl: number }[]>('/api/v1/portfolio/profit_loss', esun, range);
+        const shares = await esunAccountQuery<{ quantity: number; pnl: number }[]>('/api/v1/portfolio/profit_loss', esun, { ...range, unit: 'Share' });
+        expect(lots!.length).toBeGreaterThan(0);
+        expect(shares!.map(r => r.quantity)).toEqual(lots!.map(r => r.quantity * 1000));
+        expect(shares!.map(r => r.pnl)).toEqual(lots!.map(r => r.pnl));
+        // 換算產生新物件，不改寫不帶 unit 的那一份
+        const again = await esunAccountQuery<{ quantity: number }[]>('/api/v1/portfolio/profit_loss', esun, range);
+        expect(again!.map(r => r.quantity)).toEqual(lots!.map(r => r.quantity));
+    });
+
+    it('refuses upstream lot and close-out details for E.SUN accounts only', async () => {
+        await expect(esunDetailUnsupported({ broker_id: '8840' })).rejects.toThrow(ESUN_DETAIL_UNSUPPORTED);
+        await expect(esunDetailUnsupported({ broker_id: '8840-SIM' })).rejects.toThrow(ESUN_DETAIL_UNSUPPORTED);
+        expect(esunDetailUnsupported({ broker_id: '9A95' })).toBeNull();
+        expect(esunDetailUnsupported(undefined)).toBeNull();
     });
 });
 

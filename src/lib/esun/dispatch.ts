@@ -384,6 +384,17 @@ export function esunAccountQuery<T>(path: string, account: Account, extra: Recor
     }
 }
 
+export const ESUN_DETAIL_UNSUPPORTED = '玉山證券帳戶不提供這項逐筆明細';
+
+/**
+ * 上游的台股庫存明細／沖銷明細（sidecar 的 position_detail、profit_loss_detail）玉山沒有對應查詢。
+ * 玉山帳戶直接拒絕：不打 bridge（沖銷明細會先重查一次當日損益，佔用每分鐘查詢額度），
+ * 也不改寫成交明細 store（帳務分頁的玉山交易成本明細以列序對位）。非玉山帳戶回 null。
+ */
+export function esunDetailUnsupported(account: Pick<Account, 'broker_id'> | null | undefined): Promise<never> | null {
+    return isEsunAccount(account) ? Promise.reject(new Error(ESUN_DETAIL_UNSUPPORTED)) : null;
+}
+
 /** 損益面板（30 日已實現損益）的玉山查詢；非玉山帳戶回 null */
 export function esunProfitLossRows(account: Account, beginDate: string, endDate: string): Promise<{ date: string; pnl: number }[]> | null {
     if (!isEsunAccount(account)) return null;

@@ -1,4 +1,4 @@
-import { cancelEsunOrder, esunAccountQuery, esunCaExpire, fetchAccountsWithEsun, placeEsunStockOrder, subscribeEsunTradeEvents, updateEsunOrderPrice, updateEsunOrderQty } from './esun/dispatch';
+import { cancelEsunOrder, esunAccountQuery, esunCaExpire, esunDetailUnsupported, fetchAccountsWithEsun, placeEsunStockOrder, subscribeEsunTradeEvents, updateEsunOrderPrice, updateEsunOrderQty } from './esun/dispatch';
 import { isEsunAccount } from './esun/order-mapping';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
@@ -1396,6 +1396,8 @@ export function fetchPositionDetail(
     detailId: number,
     unit?: 'Share',
 ) {
+    const esun = esunDetailUnsupported(account); // fork：玉山沒有這項查詢
+    if (esun) return esun;
     return accountQueryPost<unknown>('/api/v1/portfolio/position_detail', accountType, account,
         unit ? { detail_id: detailId, unit } : { detail_id: detailId });
 }
@@ -1486,6 +1488,8 @@ export function fetchProfitLossDetailOf(
     day: string,
     pick: (rows: ProfitLoss[]) => ProfitLoss | undefined,
 ): Promise<{ row: ProfitLoss; detail: unknown } | null> {
+    const esun = esunDetailUnsupported(account); // fork：玉山沒有這項查詢，也不先重查當日損益
+    if (esun) return esun;
     const unit = accountType === 'S' ? 'Share' : 'Common';
     return withProfitLossCache(profitLossCacheKey(account, accountType), async () => {
         const row = pick(await rawProfitLoss(accountType, account, day, day, accountType === 'S' ? 'Share' : undefined));

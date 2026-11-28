@@ -232,6 +232,9 @@ describe('unified active account & broker account replacement', () => {
         // 重新載入後，存檔的作用中帳戶鍵也不會對到 H
         await mod.loadAccountsShared();
         expect(mod.getActiveAccount()).toBe(s);
+        // 沒有選取時的後備也跳過 H
+        expect(mod.getActiveAccount({ accounts: [h, s] })).toBe(s);
+        expect(mod.getActiveAccount({ accounts: [h] })).toBeNull();
     });
 });
 

@@ -610,7 +610,8 @@ export function HeaderEnvMenu({
                                 <span className={styles.sectionTitle}>帳號切換（依證券／期貨分別生效）</span>
                             </div>
                             <div className={styles.accountList}>
-                                {accounts.map((acc) => {
+                                {/* 只列台股證券／期貨帳戶：美股（複委託 H）在美股下單面板選，不是頂欄的作用中帳戶 */}
+                                {accounts.filter((acc) => acc.account_type === 'S' || acc.account_type === 'F').map((acc) => {
                                     const isEsun = isEsunAccount(acc);
                                     const selected = acc.account_type === 'F' ? selectedFutures : selectedStock;
                                     const isSelected = sameAccount(selected, acc);

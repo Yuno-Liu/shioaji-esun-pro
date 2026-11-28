@@ -96,6 +96,11 @@ it('only E.SUN stock rows get the expand button; Sinopac rows keep the yesterday
     expect(textOf(sinoCells[5]!)).toBe('待確認');
     expect(sinoCells[5]!.props.title).toBe(mocks.notice);
     expect(view!.root.findAllByType('tr')).toHaveLength(4);
+    // 上游的庫存明細展開鈕（sidecar position_detail）只給永豐列；玉山列只有玉山庫存明細
+    const upstream = (code: string) => rowOf(code).findAll(n => n.type === 'button' && n.props['aria-label'] === '展開庫存明細');
+    expect(upstream('9901')).toHaveLength(0);
+    expect(upstream('9902')).toHaveLength(1);
+    expect(upstream('TMF')).toHaveLength(1);
 });
 
 it('expands an E.SUN row into the broker snapshot with break-even, cost derivation and lots', async () => {

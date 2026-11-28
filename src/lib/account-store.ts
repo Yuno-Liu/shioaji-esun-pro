@@ -39,7 +39,7 @@ const listeners = new Set<() => void>();
 
 export function getActiveAccount(state?: Partial<AccountState> | null): Account | null {
     const s = state ?? getAccountState();
-    return s?.selectedAccount ?? s?.selectedStock ?? s?.selectedFutures ?? s?.accounts?.[0] ?? null;
+    return s?.selectedAccount ?? s?.selectedStock ?? s?.selectedFutures ?? s?.accounts?.find((a) => a.account_type !== 'H') ?? null;
 }
 
 function emit() {

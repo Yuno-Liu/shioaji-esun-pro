@@ -240,7 +240,9 @@ function seedTransactions(accountId: string) {
     // 與 fetchProfitLoss 的預設區間相同：begin／end 皆為 todayStr()
     setEsunTransactionDetails({ broker_id: '8840', account_id: accountId }, today, today, [detail]);
     fixture.pnl.mockImplementation(async (_m: string, a: { account_id: string }) => a.account_id === accountId
-        ? [{ id: 1, code: '2330', quantity: 1, pnl: 9445, date: ymd, dseq: '', price: 612.5, pr_ratio: 1.57, cond: 'Cash', seqno: '' }] : []);
+        ? [{ id: 1, code: '2330', quantity: 1000, pnl: 9445, date: ymd, dseq: '', price: 612.5, pr_ratio: 1.57, pnl_pct: 1.57, cond: 'Cash', seqno: '' }]
+        // 永豐列（unit=Share：股數）
+        : a.account_id === 'SA9' ? [{ id: 7, code: '2317', quantity: 1500, pnl: 300, date: ymd, dseq: 'D7', price: 200, pr_ratio: 0.001, pnl_pct: 0.1, cond: 'Cash', seqno: 'S7' }] : []);
     fixture.summary.mockResolvedValue({ total: { pnl: 9445 }, profitloss_sum: [] });
 }
 
@@ -266,6 +268,31 @@ it('已實現損益玉山列展開後顯示交易成本與逐筆成交，區塊�
         '成交日期 時間', ' 10:15:30', '委託書號', 'Z9001', '淨收付', '+609,791']) {
         expect(out).toContain(text);
     }
+});
+
+it('今日已實現損益：玉山列不展開 sidecar 沖銷明細、數量以股數顯示；永豐列照上游可展開', async () => {
+    setup();
+    fixture.accounts = [account('8840', 'EA4'), account('9A95', 'SA9')];
+    vi.spyOn(esunTradeService, 'fetchAccountOverview').mockResolvedValue(overview());
+    seedTransactions('EA4');
+    await mount();
+    const toggle = view!.root.findAll(n => n.type === 'button' && n.props.title === '展開明細')[0]!;
+    await act(async () => { toggle.props.onClick(); });
+    // 股票查詢帶 unit=Share（玉山 dispatch 會把張換算回股數）
+    expect(fixture.pnl.mock.calls.length).toBeGreaterThan(0);
+    expect(fixture.pnl.mock.calls.every(c => c[4] === 'Share')).toBe(true);
+    // 只有永豐列可以點開上游的沖銷明細
+    const clickable = view!.root.findAll(n => n.props.title === '展開沖銷明細');
+    expect(clickable).toHaveLength(1);
+    expect(clickable[0]!.props.role).toBe('button');
+    const instText = (node: unknown): string => (typeof node === 'string' ? node : ((node as { children?: unknown[] }).children ?? []).map(instText).join(''));
+    const sinopacRow = instText(clickable[0]);
+    expect(sinopacRow).toContain('2317');
+    expect(sinopacRow).not.toContain('2330');
+    const out = json();
+    expect(out).toContain('1張+500股');
+    // 玉山列仍有自己的交易成本明細
+    expect(view!.root.findAll(n => n.type === 'button' && n.props.title === '展開交易成本明細')).toHaveLength(1);
 });
 
 it('隱私模式遮蔽玉山概覽金額、成本明細與委託書號', async () => {
