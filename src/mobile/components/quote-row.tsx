@@ -149,12 +149,13 @@ export const PUNISH_LABEL = '處置';
 // ---------------------------------------------------------------------------
 // 市場標記（列第二行代碼後）
 
-export type MarketTag = '市' | '櫃' | '興' | '期' | '權' | '指';
+export type MarketTag = '市' | '櫃' | '興' | '期' | '權' | '指' | '美';
 
-const MARKET_FULL: Readonly<Record<MarketTag, string>> = { 市: '上市', 櫃: '上櫃', 興: '興櫃', 期: '期貨', 權: '選擇權', 指: '指數' };
+const MARKET_FULL: Readonly<Record<MarketTag, string>> = { 市: '上市', 櫃: '上櫃', 興: '興櫃', 期: '期貨', 權: '選擇權', 指: '指數', 美: '美股' };
 
-/** 上市→市、上櫃→櫃、興櫃→興、期貨→期、選擇權→權、指數→指（依 security_type，股票與權證依 exchange）；無法判斷時 null */
-export function marketTag(c: Pick<ContractInfo, 'security_type' | 'exchange'>): MarketTag | null {
+/** 上市→市、上櫃→櫃、興櫃→興、期貨→期、選擇權→權、指數→指（依 security_type，股票與權證依 exchange）、美股→美；無法判斷時 null */
+export function marketTag(c: Pick<ContractInfo, 'security_type' | 'exchange'> & { region?: string | null }): MarketTag | null {
+    if (c.region === 'US') return '美';
     switch (c.security_type) {
         case 'IND': return '指';
         case 'FUT': return '期';
@@ -164,9 +165,12 @@ export function marketTag(c: Pick<ContractInfo, 'security_type' | 'exchange'>): 
     }
 }
 
-/** 指數與組合商品不能下單（操作面板「買進…／賣出…」、快速下單鍵都不提供；迷你走勢顯示空白佔位） */
-export function tradableContract(c: Pick<ContractInfo, 'security_type'> & { combo?: unknown }): boolean {
-    return c.security_type !== 'IND' && !c.combo;
+/**
+ * 指數、組合商品與美股不能下單（操作面板「買進…／賣出…」、快速下單鍵都不提供；迷你走勢顯示空白佔位）。
+ * 美股：手機版只提供看盤（手機規格 S1）。
+ */
+export function tradableContract(c: Pick<ContractInfo, 'security_type'> & { combo?: unknown; region?: string | null }): boolean {
+    return c.security_type !== 'IND' && !c.combo && c.region !== 'US';
 }
 
 // ---------------------------------------------------------------------------

@@ -23,17 +23,18 @@ afterEach(() => {
 });
 
 describe('openTicket 美股總閘', () => {
-    it('openTicket({ code: "US:AAPL" })：ticket 仍為 null、發一則說明通知', () => {
+    it('openTicket({ code: "US:AAPL" })：ticket 仍為 null、發一則說明通知', async () => {
         openTicket({ code: 'US:AAPL', action: 'Buy', price: 190, source: 'button' });
         expect(getMobileUi().ticket).toBeNull();
-        expect(m.notify).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(m.notify).toHaveBeenCalledTimes(1));
         expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'info', body: US_NO_TRADE_TEXT });
         expect(US_NO_TRADE_TEXT).toBe('美股僅供看盤，手機版不提供美股下單');
     });
 
-    it('台股照舊開啟面板', () => {
+    it('台股照舊開啟面板', async () => {
         openTicket({ code: '2330', action: 'Sell', price: 1000, source: 'depth' });
         expect(getMobileUi().ticket).toMatchObject({ code: '2330', action: 'Sell', price: 1000, source: 'depth' });
+        await new Promise(r => setTimeout(r, 0));
         expect(m.notify).not.toHaveBeenCalled();
     });
 });

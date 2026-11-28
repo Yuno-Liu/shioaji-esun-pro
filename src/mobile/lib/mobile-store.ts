@@ -6,7 +6,6 @@
 
 import { useSyncExternalStore } from 'react';
 import type { Action, StockOrderCond } from '../../lib/types/order';
-import { notify } from '../../lib/trade';
 import type { MobileTab } from './hash-router';
 import { isUsKey, normalizeProductKey } from './product-key';
 
@@ -138,7 +137,10 @@ export function openTicket(req: {
     daytradeShort?: boolean;
 }): void {
     if (isUsKey(req.code)) {
-        notify({ kind: 'info', title: '不提供美股下單', body: US_NO_TRADE_TEXT });
+        // lib/trade 已在主 chunk；不靜態 import：這個 store 被大量單元測試直接載入，lib/trade 載入時會碰 window
+        void import('../../lib/trade')
+            .then(({ notify }) => notify({ kind: 'info', title: '不提供美股下單', body: US_NO_TRADE_TEXT }))
+            .catch(() => undefined);
         return;
     }
     const ticket: TicketRequest = {

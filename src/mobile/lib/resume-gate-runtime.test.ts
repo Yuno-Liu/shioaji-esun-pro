@@ -764,3 +764,26 @@ describe('預設依賴接到 src/lib（vi.mock）', () => {
         expect(getResumeGate().message).toContain('S 持倉查詢失敗');
     });
 });
+
+describe('目前商品是美股', () => {
+    it('不呼叫 fetchSnapshots，改在背景更新美股快照（失敗也不影響）；snapshotSettled === ok、最後 ready', async () => {
+        const us = { code: 'AAPL', security_type: 'STK', exchange: 'NASDAQ', region: 'US' } as ContractBase;
+        const fetchUsSnapshot = vi.fn(async (_c: ContractBase): Promise<unknown> => { throw new Error('503'); });
+        const h = harness({
+            getCurrentCode: vi.fn((): string | null => 'US:AAPL'),
+            getCachedContract: vi.fn((code: string) => (code === 'US:AAPL' ? us : undefined)),
+            fetchUsSnapshot,
+        });
+        stop = h.start();
+        h.away(10_000);
+        h.settle();
+        h.emit(h.tick);
+        expect(getResumeGate().checks?.snapshotSettled).toBe('ok');
+        await flush();
+        expect(h.deps.fetchSnapshots).not.toHaveBeenCalled();
+        expect(fetchUsSnapshot).toHaveBeenCalledTimes(1);
+        expect(fetchUsSnapshot).toHaveBeenCalledWith(us);
+        expect(getResumeGate().state).toBe('ready');
+        expect(getResumeGate().message).toBeNull();
+    });
+});

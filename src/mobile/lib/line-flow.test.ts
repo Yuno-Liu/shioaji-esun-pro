@@ -274,3 +274,10 @@ describe('line-flow 快取與即時累加', () => {
         h.release();
     });
 });
+
+describe('lineFlowSupported：美股', () => {
+    it('region US 不提供（逐筆來源只查台股）', () => {
+        expect(lineFlowSupported({ security_type: 'STK', code: 'AAPL', region: 'US' })).toBe(false);
+        expect(lineFlowSupported({ security_type: 'STK', code: '2330', region: 'TW' })).toBe(true);
+    });
+});
