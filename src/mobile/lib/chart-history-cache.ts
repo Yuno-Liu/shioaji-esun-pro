@@ -11,18 +11,22 @@
 //   - 最多保留 MAX_HISTORY_GROUPS 組（最近使用者優先）。
 // 記憶體上限：MAX_HISTORY_GROUPS ×（1 份成功回應＋最多 1 份進行中），日 K 股票最壞約 8 × 2 × 2 MB ≈ 32 MB，
 // 實際通常只有目前與最近幾個 (商品, 週期) 各一份；不再隨 revision 次數成長。
+// 美股（region US）：不呼叫 fetchKbars（台股 kbars 含美股就丟錯），改走 fetchUsKbars（只有 1 分 K、一次 30 天自動分段）
+// → usCandlesToKbars（紐約牆鐘、台股 kbars 欄位形狀）；分組另加 region 與 usExtended（含盤前盤後與一般盤分開快取）。
+// 美股歷史不支援時 fetchUsKbars 丟 UsHistoryUnavailable（呼叫端以 isUsHistoryUnavailable 顯示專屬狀態）。
 
+import { usCandlesToKbars, type ChartKBars } from '../../lib/chart-history';
 import { getApiBase } from '../../lib/runtime';
 import { fetchKbars } from '../../lib/shioaji';
 import type { ContractBase } from '../../lib/types/contract';
-import type { KBars } from '../../lib/types/market';
+import { fetchUsKbars } from '../../lib/us/us-history';
 
 /** 最多保留幾組 (商品, 起訖) 的歷史 */
 export const MAX_HISTORY_GROUPS = 8;
 
 interface Slot {
     revision: number;
-    promise: Promise<KBars>;
+    promise: Promise<ChartKBars>;
 }
 
 interface Group {
@@ -34,14 +38,16 @@ interface Group {
 
 const groups = new Map<string, Group>();
 
-function groupKey(contract: ContractBase, start: string, end: string): string {
+function groupKey(contract: ContractBase, start: string, end: string, usExtended: boolean): string {
     let base = '';
     try {
         base = getApiBase();
     } catch {
         // 取不到 API 位址時 fetchKbars 本身也會失敗；分組不受影響
     }
-    return JSON.stringify([base, contract.security_type, contract.exchange, contract.code, start, end]);
+    const key: unknown[] = [base, contract.security_type, contract.exchange, contract.code, start, end];
+    if (contract.region === 'US') key.push('US', usExtended);
+    return JSON.stringify(key);
 }
 
 function touch(key: string, g: Group) {
@@ -52,10 +58,17 @@ function touch(key: string, g: Group) {
 
 /**
  * 與 fetchChartHistory() 相同的呼叫方式；同一組只保留最新一份成功的回應。
- * revision 相同或較舊、且已有成功回應時不再發出查詢。
+ * revision 相同或較舊、且已有成功回應時不再發出查詢。usExtended：美股含盤前盤後（台股忽略）。
  */
-export function fetchMobileChartHistory(contract: ContractBase, start: string, end: string, opts: { timeoutMs?: number; revision: number }): Promise<KBars> {
-    const key = groupKey(contract, start, end);
+export function fetchMobileChartHistory(
+    contract: ContractBase,
+    start: string,
+    end: string,
+    opts: { timeoutMs?: number; revision: number; usExtended?: boolean },
+): Promise<ChartKBars> {
+    const us = contract.region === 'US';
+    const usExtended = us && opts.usExtended === true;
+    const key = groupKey(contract, start, end, usExtended);
     const g = groups.get(key) ?? { settled: null, pending: new Map<number, Slot>() };
     touch(key, g);
     const { revision } = opts;
@@ -63,7 +76,9 @@ export function fetchMobileChartHistory(contract: ContractBase, start: string, e
     const inflight = g.pending.get(revision);
     if (inflight) return inflight.promise;
 
-    const promise = fetchKbars(contract, start, end, { timeoutMs: opts.timeoutMs });
+    const promise: Promise<ChartKBars> = us
+        ? fetchUsKbars(contract, start, end, { timeoutMs: opts.timeoutMs, extended: usExtended }).then(usCandlesToKbars)
+        : fetchKbars(contract, start, end, { timeoutMs: opts.timeoutMs });
     const slot: Slot = { revision, promise };
     g.pending.set(revision, slot);
     promise.then(
