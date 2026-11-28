@@ -7,20 +7,25 @@
 // 版面：標頭「AAPL 名稱」（切換商品鍵，同台股）、交易所、☆（加入／移除自選，由交易頁以 star 傳入，用連動鍵）；
 //   主價列：一般盤價（usRowView：主價取一般盤，不取 tick.close）＋漲跌／漲跌幅，或「昨收」「參考價」；
 //   第二行：延長時段（盤前／盤後／夜盤 價 漲跌幅；盤後結束轉灰）、暫停交易、延遲／過時徽章。
-//   快照用上游 useUsSnapshot（fetchUsSnapshotShared：15 秒共用，美東時段界線換時段時重抓），即時行情 useQuote('US:CODE')。
+//   快照用上游 useUsSnapshot（fetchUsSnapshotShared：15 秒共用，美東時段界線換時段時重抓），回前景（resumeSeq 改變）再強制重抓一次；
+//   即時行情 useQuote('US:CODE')，合約就緒後才訂閱。
 // 插槽：chart、panel（第 2、3 期填入 K 線與明細），本期各顯示一行說明。
+// 合約：快取沒有時只查這一檔的商品資訊（loadUsInfo），不下載整份美股清單（設計 §3：清單只在搜尋輸入英文字母時載入）。
 // 路由不改寫（US:AAPL 不會變成 AAPL）；合約載入後記入最近查看（US:AAPL）。合約載入失敗：「找不到商品或載入失敗」＋重試。
 
 import { ChevronDown } from 'lucide-react';
-import { useEffect, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
 import { useQuote } from '../../hooks/use-stream';
 import { useUsMarketClock } from '../../hooks/use-us-market-clock';
-import { useUsSnapshot } from '../../hooks/use-us-snapshot';
-import { ensureContract, useContract } from '../../lib/contracts-cache';
+import { isNewerSnapshot, usSnapshotHasData, useUsSnapshot } from '../../hooks/use-us-snapshot';
+import { getCachedContract, primeContract, useContract } from '../../lib/contracts-cache';
 import type { ContractInfo } from '../../lib/types/contract';
+import { getUsContractRecord, loadUsInfo, toUsContractInfo } from '../../lib/us/us-contracts';
+import { fetchUsSnapshotShared, type UsSnapshot } from '../../lib/us/us-history';
 import { getUsTickMeta } from '../../lib/us/us-quotes';
 import { fmtPct } from '../../lib/utils/format';
 import { US_FRESHNESS_LABEL, US_SUSPENDED_LABEL, usExtText } from '../components/us-row-meta';
+import { useResumeGate } from '../hooks/use-resume-gate';
 import { setCurrentCode } from '../lib/mobile-store';
 import { displayCode } from '../lib/product-key';
 import { recordRecentCode } from '../lib/recent-codes';
@@ -50,12 +55,53 @@ export interface UsTradeViewProps {
     panel?: ReactNode;
 }
 
+/**
+ * 合約不在快取時只查這一檔的商品資訊（loadUsInfo，今天查過用快取）組出合約並放進快取。
+ * 不用 ensureContract：上游 resolveUsContract 會先 ensureUsContracts() 下載整份美股清單（約 1.15 MB、沒有逾時）。
+ * 商品資訊失敗時，若清單已在別處載入（getUsContractRecord 只讀已就緒的清單、不發請求）就以清單的交易所墊底，同上游。
+ */
+async function loadUsContract(code: string): Promise<ContractInfo> {
+    const c = displayCode(code);
+    const record = getUsContractRecord(c);
+    let info: Awaited<ReturnType<typeof loadUsInfo>> | undefined;
+    try {
+        info = await loadUsInfo(c);
+    } catch (error) {
+        if (!record) throw error;
+    }
+    const contract = toUsContractInfo(c, info, record);
+    if (!contract.exchange) throw new Error(`查不到美股 ${c} 的交易所`);
+    primeContract(contract);
+    return contract;
+}
+
 function UsQuoteHeader({ code, contract }: { code: string; contract: ContractInfo | undefined }) {
-    const quote = useQuote(code, { narrow: true });
+    // 合約就緒才訂閱：useQuote 的 effect 只依 code 重跑，合約較晚出現（重試成功、自選清單放進快取）時
+    // 由 null → code 觸發訂閱；也避免它在合約載入前自己呼叫 ensureContract（會下載整份美股清單）
+    const quote = useQuote(contract ? code : null, { narrow: true });
     // 合約載入前不抓（enabled false）；載入後以合約的代碼與交易所抓
     const snap = useUsSnapshot(contract ?? { code: displayCode(code), exchange: null }, !!contract);
+    // 回前景（ResumeGate 的 resumeSeq 改變）：useUsSnapshot 只在商品或美東時段改變時重抓，這裡強制重抓一次並與它取較新者
+    const resumeSeq = useResumeGate().resumeSeq;
+    const resumeSeqRef = useRef(resumeSeq);
+    const contractRef = useRef(contract);
+    contractRef.current = contract;
+    const [resumed, setResumed] = useState<UsSnapshot | null>(null);
+    useEffect(() => {
+        if (resumeSeq === resumeSeqRef.current) return;
+        resumeSeqRef.current = resumeSeq;
+        const c = contractRef.current;
+        if (!c) return;
+        let cancelled = false;
+        fetchUsSnapshotShared(c, Date.now(), { force: true })
+            // 晚回來的舊快照不蓋掉較新的那筆（同 useUsSnapshot）
+            .then(row => { if (!cancelled && row && usSnapshotHasData(row)) setResumed(prev => (prev && !isNewerSnapshot(row, prev) ? prev : row)); })
+            .catch(() => { /* 背景更新：失敗維持原本的顯示 */ });
+        return () => { cancelled = true; };
+    }, [resumeSeq]);
+    const latest = resumed && (!snap || isNewerSnapshot(resumed, snap)) ? resumed : snap;
     const clock = useUsMarketClock();
-    const v = usRowView(contract ?? {}, quote?.tick, snap ?? undefined, clock);
+    const v = usRowView(contract ?? {}, quote?.tick, latest ?? undefined, clock);
     const fmt = v.fmt!;
     const freshness = getUsTickMeta(code)?.freshness;
     const fresh = freshness ? US_FRESHNESS_LABEL[freshness] : undefined;
@@ -94,9 +140,10 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
     const [loadError, setLoadError] = useState(false);
     const [retry, setRetry] = useState(0);
     useEffect(() => {
-        let active = true;
         setLoadError(false);
-        ensureContract(code).catch(() => { if (active) setLoadError(true); });
+        if (getCachedContract(code)) return;
+        let active = true;
+        loadUsContract(code).catch(() => { if (active) setLoadError(true); });
         return () => { active = false; };
     }, [code, retry]);
 

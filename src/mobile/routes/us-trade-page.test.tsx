@@ -12,6 +12,9 @@ const m = vi.hoisted(() => ({
     useQuote: vi.fn(),
     useContract: vi.fn(),
     ensureContract: vi.fn(),
+    primeContract: vi.fn(),
+    loadUsInfo: vi.fn(),
+    ensureUsContracts: vi.fn(),
     openTicket: vi.fn(),
     setCurrentCode: vi.fn(),
     navigate: vi.fn(),
@@ -28,7 +31,18 @@ const m = vi.hoisted(() => ({
     },
 }));
 vi.mock('../../hooks/use-stream', () => ({ useQuote: m.useQuote }));
-vi.mock('../../lib/contracts-cache', () => ({ useContract: m.useContract, ensureContract: m.ensureContract }));
+vi.mock('../../lib/contracts-cache', () => ({
+    useContract: m.useContract,
+    ensureContract: m.ensureContract,
+    getCachedContract: (code: string) => m.useContract(code),
+    primeContract: m.primeContract,
+}));
+vi.mock('../../lib/us/us-contracts', async importOriginal => ({
+    ...(await importOriginal<typeof import('../../lib/us/us-contracts')>()),
+    loadUsInfo: m.loadUsInfo,
+    ensureUsContracts: m.ensureUsContracts,
+    getUsContractRecord: () => undefined,
+}));
 vi.mock('../lib/mobile-store', async importOriginal => ({
     ...(await importOriginal<typeof import('../lib/mobile-store')>()),
     openTicket: m.openTicket,
@@ -55,6 +69,8 @@ vi.mock('../components/trade-chart', () => ({ TradeChart: () => null }));
 vi.mock('../components/tick-list', () => ({ TickList: () => null }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: [], positions: [] }) }));
 
+import { TradeSwitchSheet } from '../components/trade-switch-sheet';
+import { UNSUPPORTED_PRODUCT_TEXT } from '../lib/mobile-store';
 import { RECENT_CODES_KEY } from '../lib/recent-codes';
 import { TradePage } from './trade-page';
 import { US_TRADE_NOTICE } from './us-trade-view';
@@ -98,11 +114,15 @@ beforeEach(() => {
     });
     m.useContract.mockReset().mockImplementation((code: string | null) => (code === 'US:AAPL' ? apple : undefined));
     m.ensureContract.mockReset().mockResolvedValue(apple);
+    m.primeContract.mockReset();
+    m.loadUsInfo.mockReset().mockRejectedValue(new Error('not mocked'));
+    m.ensureUsContracts.mockReset().mockResolvedValue(undefined);
     m.fetchSnapshots.mockReset().mockResolvedValue([]);
     m.fetchUsSnapshotShared.mockReset().mockResolvedValue(null);
     m.openTicket.mockReset();
     m.setCurrentCode.mockReset();
     m.navigate.mockReset();
+    m.notify.mockReset();
     Object.values(m.send).forEach(f => f.mockReset());
 });
 afterEach(async () => {
@@ -119,7 +139,9 @@ describe('美股交易頁', () => {
         expect(view!.root.findAll(n => n.props['data-region'] === 'US' && typeof n.type === 'string')).toHaveLength(1);
         expect(m.navigate).not.toHaveBeenCalled();
         expect(m.fetchSnapshots).not.toHaveBeenCalled();
-        expect(m.ensureContract).toHaveBeenCalledWith('US:AAPL');
+        // 合約已在快取：不再查商品資訊，也不下載整份美股清單
+        expect(m.loadUsInfo).not.toHaveBeenCalled();
+        expect(m.ensureUsContracts).not.toHaveBeenCalled();
         expect(m.useQuote).toHaveBeenCalledWith('US:AAPL', { narrow: true });
         for (const id of ['trade-buy', 'trade-sell', 'trade-summary', 'trade-working-link', 'trade-info', 'trade-stats']) expect(all(id), id).toHaveLength(0);
         expect(textOf(all('us-trade-notice')[0]!)).toContain(US_TRADE_NOTICE);
@@ -146,13 +168,30 @@ describe('美股交易頁', () => {
 
     it('合約載入失敗：「找不到商品或載入失敗」＋重試', async () => {
         m.useContract.mockReturnValue(undefined);
-        m.ensureContract.mockRejectedValue(new Error('404'));
+        m.loadUsInfo.mockRejectedValue(new Error('404'));
         await render('US:ZZZZ');
         await settleUntil(() => all('us-trade-retry').length > 0);
         expect(textOf(view!.root.findAll(n => n.props['data-testid'] === 'us-trade-chart-slot')[0]!)).toContain('找不到商品或載入失敗：ZZZZ');
         await act(async () => { all('us-trade-retry')[0]!.props.onClick(); });
-        expect(m.ensureContract).toHaveBeenCalledTimes(2);
+        expect(m.loadUsInfo).toHaveBeenCalledTimes(2);
+        expect(m.loadUsInfo).toHaveBeenLastCalledWith('ZZZZ');
+        expect(m.ensureUsContracts).not.toHaveBeenCalled();
         expect(data.get(RECENT_CODES_KEY)).toBeUndefined();
+    });
+
+    it('切換面板選到白名單外的鍵（US:AMPX+）：不導覽（不會開到上一次的商品）、收起面板、發通知；合法的鍵照常導覽', async () => {
+        await render('US:AAPL');
+        await act(async () => { all('trade-switch')[0]!.props.onClick(); });
+        const sheet = () => view!.root.findByType(TradeSwitchSheet);
+        expect(sheet().props.open).toBe(true);
+        await act(async () => { sheet().props.onSelect('US:AMPX+'); });
+        expect(m.navigate).not.toHaveBeenCalled();
+        expect(sheet().props.open).toBe(false);
+        await settleUntil(() => m.notify.mock.calls.length > 0, 2000);
+        expect(m.notify).toHaveBeenCalledTimes(1);
+        expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'info', body: UNSUPPORTED_PRODUCT_TEXT });
+        await act(async () => { sheet().props.onSelect('US:TSLA'); });
+        expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: 'US:TSLA' }, { replace: true });
     });
 
     it('台股路由照舊走台股頁（有買進／賣出）', async () => {
