@@ -73,3 +73,27 @@ describe('formatRoute', () => {
         expect(isValidProductCode('23 30')).toBe(false);
     });
 });
+
+describe('美股商品鍵（US:CODE）', () => {
+    it('#/trade/US:AAPL 與 #/trade/US%3Aaapl 都解析成 US:AAPL', () => {
+        expect(parseHash('#/trade/US:AAPL')).toEqual({ name: 'trade', code: 'US:AAPL' });
+        expect(parseHash('#/trade/US%3Aaapl')).toEqual({ name: 'trade', code: 'US:AAPL' });
+        expect(parseHash('#/trade/us:brk.b')).toEqual({ name: 'trade', code: 'US:BRK.B' });
+    });
+
+    it('不合法的美股鍵得到 null', () => {
+        for (const hash of ['#/trade/US:', '#/trade/US%3A', '#/trade/US:../x', '#/trade/US%3A..%2Fx', `#/trade/US:${'A'.repeat(17)}`, '#/trade/US:AMPX%2B', '#/trade/US:1A']) {
+            expect(parseHash(hash)).toEqual({ name: 'trade', code: null });
+        }
+    });
+
+    it('formatRoute 輸出 #/trade/US:AAPL 並來回一致；非正規寫法改寫', () => {
+        expect(formatRoute({ name: 'trade', code: 'US:AAPL' })).toBe('#/trade/US:AAPL');
+        expect(formatRoute(parseHash('#/trade/US:AAPL'))).toBe('#/trade/US:AAPL');
+        expect(formatRoute(parseHash('#/trade/US:BRK.B'))).toBe('#/trade/US:BRK.B');
+        expect(isCanonicalHash('#/trade/US:AAPL')).toBe(true);
+        expect(isCanonicalHash('#/trade/US%3AAAPL')).toBe(false);
+        expect(formatRoute({ name: 'trade', code: 'US:../x' })).toBe('#/trade');
+        expect(sameRoute(parseHash('#/trade/US%3Aaapl'), { name: 'trade', code: 'US:AAPL' })).toBe(true);
+    });
+});

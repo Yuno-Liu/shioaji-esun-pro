@@ -84,4 +84,12 @@ describe('recent-codes', () => {
         expect(loadRecentCodes()).toEqual([]);
         expect(() => recordRecentCode({ code: '2330', name: '台積電' })).not.toThrow();
     });
+
+    it('美股鍵：記為 US:AAPL、讀取時正規化大寫、不合法的美股鍵略過', () => {
+        recordRecentCode({ code: '2330', name: '台積電' });
+        const list = recordRecentCode({ code: 'US:AAPL', name: 'Apple', securityType: 'STK' });
+        expect(list.map(r => r.code)).toEqual(['US:AAPL', '2330']);
+        store.set(RECENT_CODES_KEY, JSON.stringify([{ code: 'us:tsla', name: 'Tesla' }, { code: 'US:../x', name: 'x' }, { code: 'US:TSLA', name: 'dup' }]));
+        expect(loadRecentCodes()).toEqual([{ code: 'US:TSLA', name: 'Tesla' }]);
+    });
 });
