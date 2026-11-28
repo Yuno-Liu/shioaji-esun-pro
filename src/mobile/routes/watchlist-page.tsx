@@ -84,7 +84,6 @@ import { memo, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, us
 import { useQuote, type PriceQuoteState } from '../../hooks/use-stream';
 import { useUsMarketClock } from '../../hooks/use-us-market-clock';
 import type { WatchItem } from '../../hooks/use-watchlist';
-import { usLinkKey } from '../../lib/contract-key';
 import { neighborCode } from '../../lib/list-move';
 import type { ProductSuggestion } from '../../lib/product-search';
 import { getUsTickMeta } from '../../lib/us/us-quotes';
@@ -106,7 +105,7 @@ import { loadFuturesList, loadHoldingsList, loadRankingList, loadSearchSheet, lo
 import type { FuturesListId } from '../lib/futures-lists';
 import { navigate } from '../lib/hash-router';
 import { openTicket } from '../lib/mobile-store';
-import { displayCode, rowKeyOf } from '../lib/product-key';
+import { displayCode, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
@@ -548,8 +547,8 @@ export function WatchlistPage() {
     const watchedCodes = useMemo(() => new Set(wl.items.map(i => rowKeyOf(i.contract))), [wl.items]);
     const { addSymbol, removeSymbol, reorderSymbol, createList, renameCurrentList, deleteCurrentList } = wl;
     const onAdd = useCallback(async (s: ProductSuggestion) => {
-        // 美股：以連動鍵加入並帶建議的合約（suggestionLinkKey 在搜尋 chunk，這裡不 import 以免進首屏）
-        if (s.region === 'US') await addSymbol(s.key ?? usLinkKey(s.code), undefined, s.contract);
+        // 美股：以連動鍵加入並帶建議的合約（不另外解析）
+        if (s.region === 'US') await addSymbol(suggestionKey(s), undefined, s.contract);
         else await addSymbol(s.code, s.security_type, s.contract);
     }, [addSymbol]);
     const onRemove = useCallback(async (code: string) => { await removeSymbol(code); }, [removeSymbol]);

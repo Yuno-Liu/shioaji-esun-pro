@@ -6,7 +6,7 @@
 // - isValidProductKey：裸代碼白名單，或 `US:` 加英文字母開頭、最長 16 字的大寫代碼（英數與 . -）。
 //   上游清單裡少數代碼帶 `+`（例如 AMPX+）不在白名單內：手機不支援這些（路由擋掉）。
 
-import { contractLinkKey, isUsKey, US_KEY_PREFIX } from '../../lib/contract-key';
+import { contractLinkKey, isUsKey, US_KEY_PREFIX, usLinkKey } from '../../lib/contract-key';
 
 export { isUsKey };
 /** 合約的列 key／路由鍵（＝ contractLinkKey：台股裸代碼、美股 `US:CODE`） */
@@ -37,4 +37,12 @@ export function normalizeProductKey(raw: string): string | null {
 /** 顯示用代碼：美股去掉 `US:` 前綴（US:AAPL → AAPL），台股原樣 */
 export function displayCode(key: string): string {
     return isUsKey(key) ? key.slice(US_KEY_PREFIX.length) : key;
+}
+
+/**
+ * 搜尋建議的商品鍵（與上游 lib/product-search suggestionLinkKey 相同規則）。放在這裡：自選頁（首屏）不能 import 上游搜尋模組，
+ * 面板測試也以只有 searchProducts 的替身取代該模組。
+ */
+export function suggestionKey(s: { code: string; region?: string; key?: string }): string {
+    return s.key ?? (s.region === 'US' ? usLinkKey(s.code) : s.code);
 }

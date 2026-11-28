@@ -4,6 +4,8 @@
 //   晚到的舊結果不會蓋掉新結果（hooks/use-product-search.ts，與交易頁切換商品面板共用）。
 // - 每筆結果可「加入自選」（由父層呼叫 useWatchlist().addSymbol）或直接開交易頁。
 // - 只做查詢與導覽，不會下單。
+// - 美股（輸入英文字母開頭時併入結果）：以商品鍵（product-key.ts suggestionKey：US:AAPL）判斷「已在自選」、開交易頁與記錄訊息；
+//   畫面顯示 AAPL，第二行種類後加「美股」。
 // - 版面：面板 large；搜尋框在 body 內 position: sticky; top: 0（不透明、不模糊）；結果列與自選列同樣式
 //   （代碼 headline＋名稱、第二行種類），列尾「加入自選／已在自選」與「交易」晶片（沿用 ui/chip.css 外觀，
 //   按鈕文字節點恰為標籤）。
@@ -11,6 +13,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ProductSuggestion } from '../../lib/product-search';
 import { suggestionSubText, useProductSearch } from '../hooks/use-product-search';
+import { suggestionKey } from '../lib/product-key';
 import { focusRing, pressable, pressableRow } from '../styles/primitives.css';
 import * as styles from '../styles/watchlist.css';
 import { chip } from '../ui/chip.css';
@@ -23,13 +26,13 @@ export { SEARCH_DEBOUNCE_MS, SEARCH_LIMIT } from '../hooks/use-product-search';
 export interface SearchSheetProps {
     open: boolean;
     onClose: () => void;
-    /** 目前自選清單已有的代碼（顯示「已在自選」） */
+    /** 目前自選清單已有的商品鍵（台股代碼、美股 US:CODE；顯示「已在自選」） */
     watchedCodes: ReadonlySet<string>;
     /** false：清單載入中或更新中，暫不能加入 */
     canAdd: boolean;
     /** 加入自選；失敗時丟出錯誤（訊息會顯示在該列） */
     onAdd: (suggestion: ProductSuggestion) => Promise<void>;
-    /** 開啟交易頁 */
+    /** 開啟交易頁（商品鍵） */
     onOpenTrade: (code: string) => void;
 }
 
@@ -51,12 +54,13 @@ export function SearchSheet({ open, onClose, watchedCodes, canAdd, onAdd, onOpen
 
     const add = async (s: ProductSuggestion) => {
         if (adding) return;
-        setAdding(s.code);
-        setMessages(m => ({ ...m, [s.code]: '' }));
+        const key = suggestionKey(s);
+        setAdding(key);
+        setMessages(m => ({ ...m, [key]: '' }));
         try {
             await onAdd(s);
         } catch (e) {
-            if (mounted.current) setMessages(m => ({ ...m, [s.code]: e instanceof Error && e.message ? e.message : '加入自選失敗，請稍後再試' }));
+            if (mounted.current) setMessages(m => ({ ...m, [key]: e instanceof Error && e.message ? e.message : '加入自選失敗，請稍後再試' }));
         } finally {
             if (mounted.current) setAdding(null);
         }
@@ -90,41 +94,43 @@ export function SearchSheet({ open, onClose, watchedCodes, canAdd, onAdd, onOpen
             {results.length > 0 && (
                 <ul className={styles.resultList} data-testid='search-results'>
                     {results.map(s => {
-                        const watched = watchedCodes.has(s.code);
-                        const message = messages[s.code];
+                        const key = suggestionKey(s);
+                        const us = s.region === 'US';
+                        const watched = watchedCodes.has(key);
+                        const message = messages[key];
                         return (
                             <li key={`${s.security_type}:${s.exchange}:${s.code}`} className={styles.resultItem} data-testid='search-result'>
                                 <div className={styles.resultRow}>
                                     <button
                                         type='button'
                                         className={`${styles.resultMain} ${pressableRow}`}
-                                        onClick={() => onOpenTrade(s.code)}
+                                        onClick={() => onOpenTrade(key)}
                                         aria-label={`開啟 ${s.code} ${s.name} 交易頁`}
                                     >
                                         <span className={styles.rowTitleLine}>
                                             <span className={styles.rowCode}>{s.code}</span>
                                             <span className={styles.resultName}>{s.name}</span>
                                         </span>
-                                        <span className={styles.rowSub}>{suggestionSubText(s)}</span>
+                                        <span className={styles.rowSub}>{us ? `${suggestionSubText(s)} · 美股` : suggestionSubText(s)}</span>
                                     </button>
                                     <button
                                         type='button'
                                         className={chipClass}
                                         disabled={watched || !canAdd || adding !== null}
-                                        aria-label={watched ? `${s.code} 已在自選` : adding === s.code ? `${s.code} 加入中` : `${s.code} 加入自選`}
+                                        aria-label={watched ? `${s.code} 已在自選` : adding === key ? `${s.code} 加入中` : `${s.code} 加入自選`}
                                         onClick={() => void add(s)}
                                         data-testid='search-add'
                                     >
-                                        {watched ? '已在自選' : adding === s.code ? '加入中…' : '加入自選'}
+                                        {watched ? '已在自選' : adding === key ? '加入中…' : '加入自選'}
                                     </button>
                                     <button
                                         type='button'
                                         className={chipClass}
-                                        aria-label={`${s.code} 交易`}
-                                        onClick={() => onOpenTrade(s.code)}
+                                        aria-label={`${s.code} ${us ? '看盤' : '交易'}`}
+                                        onClick={() => onOpenTrade(key)}
                                         data-testid='search-trade'
                                     >
-                                        交易
+                                        {us ? '看盤' : '交易'}
                                     </button>
                                 </div>
                                 {message && (

@@ -19,6 +19,8 @@
 // 標頭的「代碼 名稱」是切換商品鍵（trade-switch；精簡標頭顯示時另有 trade-compact-switch）：開 TradeSwitchSheet 搜尋並切換，
 // 以 replace 導覽（返回鍵回到進交易頁之前的畫面）；只做查詢與導覽，不開下單面板。合約載入後記入「最近查看」（lib/recent-codes）。
 // code 來自 hash 路由（已過濾不合法代碼）；null＝尚未選商品。合約解析出的正規代碼與路由不同（小寫、舊指數代碼）時改寫路由。
+// 美股（code 是 US:CODE）：改掛延遲載入的 routes/us-trade-view.tsx（唯讀看盤，沒有任何下單入口；手機規格 S1），台股 TradeView 不經手、
+// 不改寫路由。切換商品面板與 ☆ 共用。
 // 交易狀態（委託、持倉）只由葉節點訂閱：圖上的線、五檔的委託標記、持倉摘要（稽核 P2）；持倉市價重估不重繪標頭、五檔與圖表。
 
 import { ChevronDown, Star } from 'lucide-react';
@@ -53,6 +55,7 @@ import { CHART_PERIODS, DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } 
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
 import { formatRoute, navigate } from '../lib/hash-router';
 import { openTicket, setCurrentCode } from '../lib/mobile-store';
+import { isUsKey } from '../lib/product-key';
 import { changeAbsText } from '../lib/chart-readout';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
@@ -61,6 +64,7 @@ import { recordRecentCode } from '../lib/recent-codes';
 import { usePunishedCodes, usePunishedListLoaded } from '../lib/regulatory-punish';
 import { orderLists } from '../lib/watch-list-order';
 import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
+import { loadUsTradeView } from './load-us-trade-view';
 import * as controls from '../styles/controls.css';
 import * as layout from '../styles/layout.css';
 import { fill, focusRing, pressable } from '../styles/primitives.css';
@@ -200,6 +204,11 @@ const resetChipsSheet = () => { TradeChipsSheet.reset(); };
 // 載入失敗以底部面板「載入失敗」＋［重試］顯示（SheetLoadError），可關閉。
 const WatchPickerSheet = retryableLazy(() => loadWatchPickerSheet().then(m => m.WatchPickerSheet), 'WatchPickerSheet');
 const resetWatchPicker = () => { WatchPickerSheet.reset(); };
+
+// 美股交易頁（唯讀看盤）：只有美股路由才 import（不閒置預載）；載入失敗以「載入失敗」＋［重試］顯示在頁面內容區。
+const UsTradeView = retryableLazy(() => loadUsTradeView().then(m => m.UsTradeView), 'UsTradeView');
+const resetUsTradeView = () => { UsTradeView.reset(); };
+const usStar = (contract: ContractInfo | undefined) => <WatchStar contract={contract} />;
 
 type StatKey = 'open' | 'high' | 'low' | 'reference' | 'avg' | 'total' | 'last' | 'amount';
 
@@ -868,8 +877,16 @@ function TradeWithSwitch({ code }: { code: string }) {
 
     return (
         <>
-            {/* 換商品時整頁重建（圖表、五檔、明細內部狀態一併重設） */}
-            <TradeView key={code} code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} />
+            {/* 換商品時整頁重建（圖表、五檔、明細內部狀態一併重設）；美股改掛唯讀的美股交易頁 */}
+            {isUsKey(code)
+                ? (
+                    <ModuleErrorBoundary key={code} onRetry={resetUsTradeView} fallback={props => <ModuleLoadError {...props} testId='us-trade-load-error' />}>
+                        <Suspense fallback={<Skeleton label='美股頁面載入中…' rows={4} testId='us-trade-loading' />}>
+                            <UsTradeView code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} star={usStar} />
+                        </Suspense>
+                    </ModuleErrorBoundary>
+                )
+                : <TradeView key={code} code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} />}
             {sheetMounted && (
                 <TradeSwitchSheet
                     open={switchOpen}

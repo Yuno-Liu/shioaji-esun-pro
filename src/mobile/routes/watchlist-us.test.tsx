@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
     requestOrderConfirm: vi.fn(),
     fetchKbars: vi.fn(),
     fetchSnapshots: vi.fn(async () => []),
+    searchProducts: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 vi.mock('../../hooks/use-stream', () => ({
@@ -40,7 +41,7 @@ vi.mock('../../hooks/use-watchlist', () => ({
         () => m.state,
     ),
 }));
-vi.mock('../../lib/product-search', () => ({ searchProducts: vi.fn(async () => []) }));
+vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
 vi.mock('../lib/hash-router', () => ({ navigate: m.navigate }));
 vi.mock('../lib/mobile-store', async importOriginal => ({
     ...(await importOriginal<typeof import('../lib/mobile-store')>()),
@@ -89,6 +90,7 @@ const items = () => m.state.items as Item[];
 const key = (c: Record<string, unknown>) => (c.region === 'US' ? `US:${c.code as string}` : (c.code as string));
 const removeSymbol = vi.fn(async (k: string) => { setWl({ items: items().filter(i => key(i.contract) !== k) }); });
 const reorderSymbol = vi.fn();
+const addSymbol = vi.fn(async () => undefined);
 
 let view: ReactTestRenderer | undefined;
 async function render() {
@@ -131,6 +133,8 @@ beforeEach(() => {
     m.useQuoteCalls.length = 0;
     removeSymbol.mockClear();
     reorderSymbol.mockClear();
+    addSymbol.mockClear();
+    m.searchProducts.mockReset().mockResolvedValue([]);
     resetMultiSelectForTest();
     resetWatchlistSegmentForTest();
     resetWatchPrefsForTest();
@@ -141,7 +145,7 @@ beforeEach(() => {
         structureBusy: false,
         loadError: false,
         retryLoad: vi.fn(),
-        addSymbol: vi.fn(),
+        addSymbol,
         removeSymbol,
         reorderSymbol,
         serverLists: LISTS,
@@ -251,5 +255,22 @@ describe('美股列', () => {
         expect(view!.root.findAll(n => n.type === 'li' && n.props['data-code']).map(n => n.props['data-code'])).toEqual(['US:TSLA']);
         expect(textOf(inRow('US:TSLA', 'watch-us-suspended')[0]!)).toBe('暫停交易');
         expect(inRow('US:TSLA', 'watch-row-button')[0]!.props['aria-label']).toContain('暫停交易');
+    });
+
+    it('搜尋面板加入美股：addSymbol("US:AAPL", undefined, contract)；已在自選以連動鍵判斷', async () => {
+        const tsla = { code: 'TSLA', name: 'Tesla', security_type: 'STK', exchange: 'NASDAQ', target_code: null, region: 'US' };
+        m.searchProducts.mockResolvedValue([
+            { code: 'AAPL', name: 'Apple', security_type: 'STK', exchange: 'NASDAQ', detail: '', region: 'US', key: 'US:AAPL', contract: us('AAPL', 'Apple') },
+            { code: 'TSLA', name: 'Tesla', security_type: 'STK', exchange: 'NASDAQ', detail: '', region: 'US', contract: tsla },
+        ]);
+        await render();
+        await click(one('watch-search'));
+        await settleUntil(() => all('search-input').length === 1);
+        await act(async () => { one('search-input').props.onChange({ target: { value: 'a' } }); });
+        await settleUntil(() => all('search-result').length === 2);
+        const adds = all('search-add');
+        expect(textOf(adds[0]!)).toBe('已在自選');
+        await click(adds[1]!);
+        expect(addSymbol).toHaveBeenCalledWith('US:TSLA', undefined, tsla);
     });
 });

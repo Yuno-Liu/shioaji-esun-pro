@@ -6,12 +6,15 @@
 // - 關閉或查詢字串為空白時回到 idle、清空結果，不發查詢。
 // - paused（例如面板退場中：內容凍結、畫面還看得到）：只取消 debounce 計時與進行中的查詢，不發新查詢，
 //   結果與狀態維持原樣（退場中的畫面不變回空白，晚到的結果也不會換掉它）。
+// - 美股（比照桌面 src/hooks/use-product-search.ts）：輸入像美股代碼（英文字母開頭）時才 ensureUsContracts() 載入美股代碼清單
+//   （約 1.3 萬檔、回應約 1.15 MB，不進首屏）；清單就緒（subscribeUsContracts）後以同一查詢重查，searchProducts 會併入美股列。
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useProductNamesVersion } from '../../hooks/use-product-names-version';
 import { useProductCatalogVersion } from '../../lib/product-catalog-version';
 import { searchProducts, type ProductSuggestion } from '../../lib/product-search';
 import { loadStockCatalog } from '../../lib/stock-index';
+import { ensureUsContracts, subscribeUsContracts, usCatalogStatus } from '../../lib/us/us-contracts';
 
 /** 輸入停頓多久才查詢（ms） */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -19,6 +22,13 @@ export const SEARCH_DEBOUNCE_MS = 250;
 export const SEARCH_LIMIT = 10;
 
 export type SearchStatus = 'idle' | 'loading' | 'done' | 'error';
+
+/** 像美股代碼：英文字母開頭（與上游 lib/product-search looksLikeUsCode 相同；在這裡判斷，不必為了它多讀上游搜尋模組的匯出） */
+export function looksLikeUsQuery(raw: string): boolean {
+    return /^[A-Za-z][A-Za-z0-9.-]{0,9}$/.test(raw.trim());
+}
+
+const usCatalogReady = () => usCatalogStatus() === 'ready';
 
 const TYPE_TEXT: Record<string, string> = { STK: '股票', FUT: '期貨', OPT: '選擇權', IND: '指數', WRT: '權證' };
 
@@ -43,6 +53,12 @@ export function useProductSearch(
     // 上游搜尋（2026-11 同步）：商品目錄或名稱目錄改版時，進行中的查詢會失敗並要求重新搜尋；版本一變就自動重查
     const catalogVersion = useProductCatalogVersion();
     const namesVersion = useProductNamesVersion();
+    // 美股代碼清單：第一次輸入像美股代碼的字時才載入（載入中重複呼叫共用同一個請求），就緒後重查
+    const usReady = useSyncExternalStore(subscribeUsContracts, usCatalogReady, usCatalogReady);
+    const wantsUs = active && !paused && looksLikeUsQuery(query);
+    useEffect(() => {
+        if (wantsUs && !usReady) void ensureUsContracts().catch(() => undefined);
+    }, [wantsUs, usReady]);
 
     // 開啟時預熱股票目錄（不帶 signal）：每次搜尋讀目錄有 1.2 秒期限，期限到會取消唯一的讀取者；
     // 預熱讓共享請求能完成並寫入快取，高延遲網路下名稱搜尋才不會一直失敗（同桌面頂欄 focus 時的預熱）
@@ -79,7 +95,7 @@ export function useProductSearch(
             clearTimeout(timer);
             controller.abort();
         };
-    }, [query, active, paused, catalogVersion, namesVersion]);
+    }, [query, active, paused, catalogVersion, namesVersion, usReady]);
 
     return { results, status };
 }

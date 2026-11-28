@@ -9,11 +9,14 @@
 // - 整列點擊＝切換到該商品（onSelect）；目前商品標「目前」，點了只關閉。搜尋結果列尾保留「加入自選／已在自選」晶片。
 // - 開啟即可打字：父層在點擊當下 engage 代理輸入框（lib/focus-proxy），這裡在面板進場完成（減少動態時立即；
 //   最晚 FOCUS_FALLBACK_MS）把焦點移到搜尋框並移除代理輸入框；代理輸入框正在組字時延到組字結束（見 lib/focus-proxy）。
+// - 美股：列以商品鍵（product-key.ts：最近查看的 code、自選的 rowKeyOf、搜尋的 suggestionKey，例如 US:AAPL）切換與比對，
+//   畫面顯示 AAPL，第二行寫「美股」；加入自選用 addSymbol('US:AAPL', undefined, contract)。
 
 import { useContext, useEffect, useId, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import type { ProductSuggestion } from '../../lib/product-search';
 import { securityTypeText, suggestionSubText, useProductSearch } from '../hooks/use-product-search';
 import type { FocusProxy } from '../lib/focus-proxy';
+import { displayCode, isUsKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { loadRecentCodes } from '../lib/recent-codes';
 import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
 import { prefersReducedMotion } from '../motion/prefs';
@@ -31,9 +34,9 @@ export const FOCUS_FALLBACK_MS = 800;
 export interface TradeSwitchSheetProps {
     open: boolean;
     onClose: () => void;
-    /** 目前交易頁的商品代碼 */
+    /** 目前交易頁的商品鍵（台股代碼、美股 US:CODE） */
     currentCode: string;
-    /** 切換到另一檔商品（父層負責關閉面板與導覽） */
+    /** 切換到另一檔商品（商品鍵；父層負責關閉面板與導覽） */
     onSelect: (code: string) => void;
     /** 父層在點擊當下 engage 的代理輸入框；面板就緒後由這裡 release 到搜尋框 */
     focusProxy?: MutableRefObject<FocusProxy | null>;
@@ -42,7 +45,10 @@ export interface TradeSwitchSheetProps {
 }
 
 interface PickRowProps {
+    /** 顯示用代碼 */
     code: string;
+    /** 切換用的商品鍵（缺省＝code；美股 US:CODE） */
+    pickKey?: string;
     name: string;
     sub: string;
     current: boolean;
@@ -51,18 +57,18 @@ interface PickRowProps {
 }
 
 /** 一列：整列（主鍵）＝切換；列尾可放晶片 */
-function PickRow({ code, name, sub, current, onPick, children }: PickRowProps) {
+function PickRow({ code, pickKey = code, name, sub, current, onPick, children }: PickRowProps) {
     const label = `${code}${name ? ` ${name}` : ''}`;
     return (
         <div className={styles.resultRow}>
             <button
                 type='button'
                 className={`${styles.resultMain} ${pressableRow}`}
-                onClick={() => onPick(code)}
+                onClick={() => onPick(pickKey)}
                 aria-label={current ? `${label}（目前商品）` : `切換到 ${label}`}
                 aria-current={current ? 'true' : undefined}
                 data-testid='trade-switch-pick'
-                data-code={code}
+                data-code={pickKey}
             >
                 <span className={styles.rowTitleLine}>
                     <span className={styles.rowCode}>{code}</span>
@@ -139,7 +145,7 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
     // 開啟時讀一次最近查看（交易頁載入合約後才寫入）
     const recent = useMemo(() => (open ? loadRecentCodes() : []), [open]);
     const watchItems = wl?.items ?? [];
-    const watchedCodes = useMemo(() => new Set(watchItems.map(i => i.contract.code)), [watchItems]);
+    const watchedCodes = useMemo(() => new Set(watchItems.map(i => rowKeyOf(i.contract))), [watchItems]);
     const canAdd = !!wl && !wl.loading && !wl.structureBusy && !wl.loadError;
 
     const pick = (code: string) => {
@@ -149,12 +155,14 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
 
     const add = async (s: ProductSuggestion) => {
         if (!wl || adding) return;
-        setAdding(s.code);
-        setMessages(m => ({ ...m, [s.code]: '' }));
+        const key = suggestionKey(s);
+        setAdding(key);
+        setMessages(m => ({ ...m, [key]: '' }));
         try {
-            await wl.addSymbol(s.code, s.security_type, s.contract);
+            if (s.region === 'US') await wl.addSymbol(key, undefined, s.contract);
+            else await wl.addSymbol(s.code, s.security_type, s.contract);
         } catch (e) {
-            if (mounted.current) setMessages(m => ({ ...m, [s.code]: e instanceof Error && e.message ? e.message : '加入自選失敗，請稍後再試' }));
+            if (mounted.current) setMessages(m => ({ ...m, [key]: e instanceof Error && e.message ? e.message : '加入自選失敗，請稍後再試' }));
         } finally {
             if (mounted.current) setAdding(null);
         }
@@ -195,7 +203,14 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
                     <ul className={styles.resultList} data-testid='trade-switch-recent'>
                         {recent.map(r => (
                             <li key={r.code} className={styles.resultItem}>
-                                <PickRow code={r.code} name={r.name} sub={securityTypeText(r.securityType)} current={r.code === currentCode} onPick={pick} />
+                                <PickRow
+                                    code={displayCode(r.code)}
+                                    pickKey={r.code}
+                                    name={r.name}
+                                    sub={isUsKey(r.code) ? '美股' : securityTypeText(r.securityType)}
+                                    current={r.code === currentCode}
+                                    onPick={pick}
+                                />
                             </li>
                         ))}
                     </ul>
@@ -205,11 +220,14 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
                 <section aria-labelledby={`${ids}-watch`}>
                     <h3 id={`${ids}-watch`} className={sw.sectionTitle}>自選</h3>
                     <ul className={styles.resultList} data-testid='trade-switch-watchlist'>
-                        {watchItems.map(({ contract: c }) => (
-                            <li key={c.code} className={styles.resultItem}>
-                                <PickRow code={c.code} name={c.name} sub={securityTypeText(c.security_type)} current={c.code === currentCode} onPick={pick} />
-                            </li>
-                        ))}
+                        {watchItems.map(({ contract: c }) => {
+                            const key = rowKeyOf(c);
+                            return (
+                                <li key={key} className={styles.resultItem}>
+                                    <PickRow code={c.code} pickKey={key} name={c.name} sub={c.region === 'US' ? '美股' : securityTypeText(c.security_type)} current={key === currentCode} onPick={pick} />
+                                </li>
+                            );
+                        })}
                     </ul>
                 </section>
             )}
@@ -220,21 +238,29 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
             {!blank && results.length > 0 && (
                 <ul className={styles.resultList} data-testid='trade-switch-results'>
                     {results.map(s => {
-                        const watched = watchedCodes.has(s.code);
-                        const message = messages[s.code];
+                        const key = suggestionKey(s);
+                        const watched = watchedCodes.has(key);
+                        const message = messages[key];
                         return (
                             <li key={`${s.security_type}:${s.exchange}:${s.code}`} className={styles.resultItem} data-testid='trade-switch-result'>
-                                <PickRow code={s.code} name={s.name} sub={suggestionSubText(s)} current={s.code === currentCode} onPick={pick}>
+                                <PickRow
+                                    code={s.code}
+                                    pickKey={key}
+                                    name={s.name}
+                                    sub={s.region === 'US' ? `${suggestionSubText(s)} · 美股` : suggestionSubText(s)}
+                                    current={key === currentCode}
+                                    onPick={pick}
+                                >
                                     {wl && (
                                         <button
                                             type='button'
                                             className={chipClass}
                                             disabled={watched || !canAdd || adding !== null}
-                                            aria-label={watched ? `${s.code} 已在自選` : adding === s.code ? `${s.code} 加入中` : `${s.code} 加入自選`}
+                                            aria-label={watched ? `${s.code} 已在自選` : adding === key ? `${s.code} 加入中` : `${s.code} 加入自選`}
                                             onClick={() => void add(s)}
                                             data-testid='trade-switch-add'
                                         >
-                                            {watched ? '已在自選' : adding === s.code ? '加入中…' : '加入自選'}
+                                            {watched ? '已在自選' : adding === key ? '加入中…' : '加入自選'}
                                         </button>
                                     )}
                                 </PickRow>
