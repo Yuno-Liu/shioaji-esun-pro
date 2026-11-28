@@ -15,9 +15,12 @@
 //   玉山成交明細在卡片層讀 store（hook 無條件呼叫，不適用時傳 null），每列只算一次，列、合計、玉山展開明細三處用同一個結果。
 //   合計與各市場分項之後、逐筆明細之前顯示「預估退佣合計（估）」「其中買進／賣出」「退佣後損益（估）」、無法估算的筆數與各券商設定；
 //   沒有月退時只顯示提示。每列與玉山展開明細另列買進、賣出兩邊的退佣（核心 src/lib/realized-rebate，桌面玉山明細共用）。只讀，沒有下單入口。
+// - 永豐列（股票與期貨；帳戶不是玉山）另有「沖銷明細」展開（tw-pnl-detail，retryableLazy 延遲載入的獨立 chunk）：展開才掛載並查一次
+//   fetchTwProfitDetail，收合不查、重試由使用者按。損益列表重新查詢（state.updatedAt 改變）後已展開的沖銷明細自動收合
+//   （sidecar 快取 id 與列表都已換新；不自動重查）。玉山列維持既有的「交易成本明細」，沒有沖銷明細入口。
 
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { esunFillCosts, esunRefOfPnlRow } from '../../../components/esun-pnl-details';
 import { useAccounts } from '../../../lib/account-store';
 import {
@@ -49,6 +52,8 @@ import { brokerOfAccountKey, COST_BROKER_TEXT, COST_BROKERS, useBrokerCostSettin
 import { instrumentText, realizedLookupCode, useContractName } from '../../lib/contract-names';
 import { realizedRebateSourceText, realizedRebateTotals, realizedRowRebate, type RealizedRebate } from '../../lib/realized-rebate';
 import * as styles from '../../styles/account.css';
+import { Skeleton } from '../../ui/skeleton';
+import { ModuleErrorBoundary, ModuleLoadError, retryableLazy } from '../route-error-boundary';
 import { brokerName, CollapsibleCard, Item, RefreshButton, useNow } from './account-ui';
 import { PeriodRangeFields, usePeriodRange, type CustomRangeSlot } from './period-range';
 
@@ -123,11 +128,53 @@ export function costModeText(s: Pick<TradingCostSettings, 'feeDiscount' | 'rebat
     return `${s.rebateMode === 'monthly' ? '月退' : '成交即折'} ${discountText(s.feeDiscount)} 折`;
 }
 
-/** 一列的玉山成交明細（applies＝玉山證券列）、預估退佣與所用的設定（列、合計、展開明細共用） */
+/** 永豐列的沖銷明細查詢對象（玉山列、找不到帳戶時為 null） */
+export interface TwPnlTarget {
+    account: Account;
+    market: 'S' | 'F';
+}
+
+/** 列所屬的永豐帳戶（依 accountKey＋市場對回查詢計畫；玉山帳戶沒有沖銷明細查詢） */
+export function twPnlTargetOf(row: Pick<RealizedPnlRow, 'market' | 'accountKey'>, plans: readonly Pick<PnlPlan, 'account' | 'market'>[]): TwPnlTarget | null {
+    const plan = plans.find(p => p.market === row.market && `${p.account.broker_id}:${p.account.account_id}` === row.accountKey);
+    if (!plan || isEsunAccount(plan.account) || plan.account.account_type !== row.market) return null;
+    return { account: plan.account, market: plan.market };
+}
+
+/** 一列的玉山成交明細（applies＝玉山證券列）、預估退佣與所用的設定（列、合計、展開明細共用）；tw＝永豐沖銷明細對象 */
 interface RowInfo {
     esun: { applies: boolean; detail: EsunTransactionDetail | undefined };
     rebate: RealizedRebate;
     settings: TradingCostSettings;
+    tw: TwPnlTarget | null;
+}
+
+// 沖銷明細：使用者展開時才載入的獨立 chunk（含 lib/tw-account-detail）；載入失敗可重試
+const TwPnlDetailLazy = retryableLazy(() => import('./tw-pnl-detail').then(m => m.TwPnlDetail), 'TwPnlDetail');
+const resetTwPnlDetail = () => { TwPnlDetailLazy.reset(); };
+
+/**
+ * 永豐列的「沖銷明細」展開。open 記下展開當時的列表版本（查詢時間）：列表重新查詢後版本不同 → 自動收合，
+ * 不拿舊列去重查（使用者再按一次才查）。
+ */
+function TwRowDetail({ row, target, version }: { row: RealizedPnlRow; target: TwPnlTarget; version: number }) {
+    const [openAt, setOpenAt] = useState<number | null>(null);
+    const open = openAt !== null && openAt === version;
+    return (
+        <>
+            <button type='button' className={styles.toggleRow} aria-expanded={open} onClick={() => setOpenAt(open ? null : version)} data-testid='pnl-tw-detail-toggle'>
+                {open ? <ChevronDown size={16} aria-hidden='true' /> : <ChevronRight size={16} aria-hidden='true' />}
+                沖銷明細
+            </button>
+            {open && (
+                <ModuleErrorBoundary onRetry={resetTwPnlDetail} fallback={props => <ModuleLoadError {...props} testId='pnl-tw-load-error' />}>
+                    <Suspense fallback={<Skeleton label='沖銷明細載入中…' rows={2} testId='pnl-tw-chunk-loading' />}>
+                        <TwPnlDetailLazy account={target.account} market={target.market} row={row} />
+                    </Suspense>
+                </ModuleErrorBoundary>
+            )}
+        </>
+    );
 }
 
 function EsunDetailView({ detail, row, info }: { detail: EsunTransactionDetail; row: RealizedPnlRow; info: RowInfo }) {
@@ -218,7 +265,7 @@ function EsunRowDetail({ row, info }: { row: RealizedPnlRow; info: RowInfo }) {
  * 都沒有才查合約快取（lib/contract-names：每個不重複代碼最多一次合約查詢，失敗只顯示代碼）。
  * 名稱載入前第一行是代碼、第二行是市場與日期；名稱到達後第一行換成名稱、代碼移到第二行開頭。名稱完整顯示，過長時換行（列高增加；不再單行省略）。
  */
-function PnlRow({ row, info, showDate }: { row: RealizedPnlRow; info: RowInfo; showDate: boolean }) {
+function PnlRow({ row, info, showDate, version }: { row: RealizedPnlRow; info: RowInfo; showDate: boolean; version: number }) {
     const privMoney = usePrivacyMoney();
     const esun = info.esun;
     const rebate = info.rebate.status === 'ok' ? info.rebate.rebate : null;
@@ -249,14 +296,15 @@ function PnlRow({ row, info, showDate }: { row: RealizedPnlRow; info: RowInfo; s
                 </p>
             )}
             {esun.applies && <EsunRowDetail row={row} info={info} />}
+            {info.tw && <TwRowDetail row={row} target={info.tw} version={version} />}
         </div>
     );
 }
 
-function PnlRows({ result, infos, showDate }: { result: RealizedPnlResult; infos: readonly RowInfo[]; showDate: boolean }) {
+function PnlRows({ result, infos, showDate, version }: { result: RealizedPnlResult; infos: readonly RowInfo[]; showDate: boolean; version: number }) {
     return (
         <div data-testid='pnl-rows'>
-            {result.rows.map((r, i) => <PnlRow key={realizedRowKey(r, i)} row={r} info={infos[i]!} showDate={showDate} />)}
+            {result.rows.map((r, i) => <PnlRow key={realizedRowKey(r, i)} row={r} info={infos[i]!} showDate={showDate} version={version} />)}
         </div>
     );
 }
@@ -337,7 +385,7 @@ export function RealizedPnlCard() {
         const applies = !!ref && !!esunPlan && esunPlan.account.broker_id === ref.broker_id && esunPlan.account.account_id === ref.account_id;
         const detail = applies ? findEsunTransactionDetail(esunSnapshot?.details, row) : undefined;
         const settings = costs[brokerOfAccountKey(row.accountKey)];
-        return { esun: { applies, detail }, rebate: realizedRowRebate(row, settings, detail), settings };
+        return { esun: { applies, detail }, rebate: realizedRowRebate(row, settings, detail), settings, tw: twPnlTargetOf(row, plans) };
     });
 
     return (
@@ -372,7 +420,7 @@ export function RealizedPnlCard() {
                             <RebateSummary result={result} infos={infos} costs={costs} />
                             {result.rows.length === 0
                                 ? <p className={styles.note}>這個區間沒有已實現損益。</p>
-                                : <PnlRows result={result} infos={infos} showDate={range.begin !== range.end} />}
+                                : <PnlRows result={result} infos={infos} showDate={range.begin !== range.end} version={state.updatedAt ?? 0} />}
                         </>
                     )}
                     {state.error && <p className={styles.warning} role='alert'>已實現損益查詢失敗：{state.error}</p>}

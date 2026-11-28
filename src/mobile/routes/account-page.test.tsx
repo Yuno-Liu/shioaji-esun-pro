@@ -51,6 +51,8 @@ const m = vi.hoisted(() => {
             updateOrderQty: vi.fn(),
         },
         esunSend: { placeStockOrder: vi.fn(), cancelOrder: vi.fn() },
+        /** 永豐沖銷明細（延遲載入的 tw-pnl-detail 經 lib/tw-account-detail 呼叫） */
+        fetchTwProfitDetail: vi.fn(),
     };
 });
 
@@ -116,6 +118,10 @@ vi.mock('../../lib/shioaji', () => ({
     fetchStockReserveDetail: m.fetchStockReserveDetail,
     fetchEarmarkingDetail: m.fetchEarmarkingDetail,
     ...m.send,
+}));
+vi.mock('../../lib/tw-account-detail', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../../lib/tw-account-detail')>()),
+    fetchTwProfitDetail: m.fetchTwProfitDetail,
 }));
 vi.mock('../../lib/settle-date', () => ({ settleDateLabel: (raw: string) => raw, bizDateLabel: (t: number) => `biz+${t}` }));
 vi.mock('../../lib/realized-name', () => ({ canonicalBrokerCode: (c: string) => c.trim(), realizedCodeCandidates: (c: string) => [c.trim()] }));
@@ -1598,5 +1604,85 @@ describe('AccountPage fill history (成交明細)', () => {
         }
         for (const f of [...Object.values(m.send), ...Object.values(m.esunSend)]) expect(f).not.toHaveBeenCalled();
         expect(m.fetchTransactions).toHaveBeenCalled();
+    });
+});
+
+describe('AccountPage realized P&L：永豐沖銷明細（tw-pnl-detail，延遲載入）', () => {
+    const close = {
+        market: 'S', date: '2026-11-18', code: '2330', quantity: 1000, price: 100, cost: 100020, fee: 20, tax: 0, interest: 0, ex_dividend_amt: 0,
+        shortselling_fee: 0, rep_margintrading_amt: 0, rep_collateral: 0, rep_margin: 0, cond: 'Cash', trade_type: 'Common', dseq: 'X1',
+    };
+    beforeEach(() => {
+        m.fetchTwProfitDetail.mockReset().mockResolvedValue([close]);
+    });
+    const rowByCode = (code: string) => allByTestId('pnl-row').find(r => textOf(r).includes(code))!;
+    const twToggle = (code: string) => rowByCode(code).findAll(n => n.props['data-testid'] === 'pnl-tw-detail-toggle' && typeof n.type === 'string');
+    async function settle() {
+        for (let i = 0; i < 50 && allByTestId('pnl-tw-detail').length === 0; i++) {
+            await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+        }
+        await act(async () => { await Promise.resolve(); });
+    }
+
+    it('永豐股票與期貨列有入口；展開才查（參數為帳戶、市場與手機的列），收合不查', async () => {
+        await render();
+        await click('account-pnl-toggle');
+        expect(twToggle('2330')).toHaveLength(1);
+        expect(twToggle('2317')).toHaveLength(1);
+        expect(twToggle('TXFL6')).toHaveLength(1);
+        expect(m.fetchTwProfitDetail).not.toHaveBeenCalled();
+
+        await act(async () => { twToggle('2330')[0]!.props.onClick(); });
+        await settle();
+        expect(twToggle('2330')[0]!.props['aria-expanded']).toBe(true);
+        expect(m.fetchTwProfitDetail).toHaveBeenCalledTimes(1);
+        const [account, market, row] = m.fetchTwProfitDetail.mock.calls[0]!;
+        expect(account).toBe(stock);
+        expect(market).toBe('S');
+        // 手機的列原樣（數量為張、日期 YYYYMMDD），只去掉手機附加的 market／accountKey
+        expect(row).toEqual(stockPnl(1, '2330', 300));
+        expect(textOf(byTestId('pnl-tw-detail'))).toContain('1張');
+        expect(byTestId('pnl-tw-detail').findAll(n => n.type === 'button')).toHaveLength(0);
+
+        await act(async () => { twToggle('2330')[0]!.props.onClick(); });
+        expect(allByTestId('pnl-tw-detail')).toHaveLength(0);
+        expect(m.fetchTwProfitDetail).toHaveBeenCalledTimes(1);
+
+        await act(async () => { twToggle('TXFL6')[0]!.props.onClick(); });
+        await settle();
+        expect(m.fetchTwProfitDetail).toHaveBeenCalledTimes(2);
+        expect(m.fetchTwProfitDetail.mock.calls[1]!.slice(0, 2)).toEqual([fut, 'F']);
+        expect(m.fetchTwProfitDetail.mock.calls[1]![2]).toEqual({ id: 1, code: 'TXFL6', quantity: 1, pnl: 2000, date: twDate(0), direction: 'Buy', entry_price: 1, cover_price: 2, fee: 0, tax: 0 });
+        // S1：沒有任何送單／改單／刪單
+        Object.values(m.send).forEach(f => expect(f).not.toHaveBeenCalled());
+    });
+
+    it('玉山列沒有沖銷明細入口（維持交易成本明細）', async () => {
+        m.accounts = { accounts: [esunStock], selectedStock: esunStock, selectedFutures: null, loaded: true, loadError: false };
+        m.fetchProfitLoss.mockResolvedValue([stockPnl(1, '2330', 98000)]);
+        m.fetchProfitLossSummary.mockResolvedValue(pnlSum(98000, 1));
+        await render();
+        await click('account-pnl-toggle');
+        expect(allByTestId('pnl-row')).toHaveLength(1);
+        expect(allByTestId('pnl-tw-detail-toggle')).toHaveLength(0);
+        expect(allByTestId('pnl-esun-detail-toggle')).toHaveLength(1);
+    });
+
+    it('損益重新查詢（版本改變）後已展開的沖銷明細收合、不自動重查', async () => {
+        let t = Date.now();
+        resetOnDemandForTest(() => t);
+        await render();
+        await click('account-pnl-toggle');
+        await act(async () => { twToggle('2330')[0]!.props.onClick(); });
+        await settle();
+        expect(m.fetchTwProfitDetail).toHaveBeenCalledTimes(1);
+        t += 60_000; // 過了冷卻
+        await rerender();
+        await click('pnl-query');
+        expect(m.fetchProfitLoss).toHaveBeenCalledTimes(4);
+        expect(twToggle('2330')[0]!.props['aria-expanded']).toBe(false);
+        expect(allByTestId('pnl-tw-detail')).toHaveLength(0);
+        expect(m.fetchTwProfitDetail).toHaveBeenCalledTimes(1);
+        resetOnDemandForTest();
     });
 });
