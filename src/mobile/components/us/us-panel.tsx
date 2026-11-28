@@ -1,7 +1,7 @@
 // src/mobile/components/us/us-panel.tsx — 美股交易頁的 panel 插槽（唯讀；第 3 期，延遲載入，美股交易頁 chunk）
 //
 // 分頁只有「最佳一檔｜明細」：一檔一直掛著；明細第一次切入才掛載，切走只隱藏（同台股）。
-// 同列右側：非交易時段徽章（盤前／盤後／夜盤／休市；資料的 session 優先，時鐘只當提示）。
+// 同列右側：非交易時段徽章（盤前／盤後／夜盤／休市；屬於目前時鐘時段的資料 session 優先，否則看時鐘）。
 // 分頁上方：行情狀態說明（use-us-feed-status）——
 //   unsupported「這個伺服器版本沒有美股歷史行情」＋「重新載入頁面」（黏著狀態，沒有其他重設方式）；
 //   no-data「未收到美股行情：這個帳號或環境可能沒有美股行情」＋「重試」；
@@ -47,11 +47,11 @@ export function UsPanel({ quoteKey, contract }: UsPanelProps) {
     const snap = useUsSnapStatus(contract);
     const feed = useUsFeedStatus(quoteKey, snap.status);
     const clock = useUsMarketClock();
-    const tickSession = useSyncExternalStore(
+    // 直接讀徽章（字串）：逐筆成交只有徽章變了才重繪
+    const badge = useSyncExternalStore(
         useCallback((l: () => void) => subscribeUsSessionTicks(quoteKey, l), [quoteKey]),
-        () => getUsTickMeta(quoteKey)?.session,
+        () => usSessionBadgeOf(getUsTickMeta(quoteKey), snap.row, clock),
     );
-    const badge = usSessionBadgeOf(tickSession, snap.row?.session, clock.phase);
     const { retry: retryFeed } = feed;
     const { retry: retrySnap } = snap;
     const onRetry = useCallback(() => { retryFeed(); retrySnap(); }, [retryFeed, retrySnap]);

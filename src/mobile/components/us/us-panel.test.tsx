@@ -5,7 +5,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../../../lib/types/contract';
-import type { UsClock } from '../../../lib/us/us-session-view';
+import { usMarketPhase, type UsClock } from '../../../lib/us/us-session-view';
 import { parseUsSnapshotRow, UsHistoryUnavailable, type UsSnapshot } from '../../../lib/us/us-history';
 import { recordUsTick, resetUsQuotesForTest } from '../../../lib/us/us-quotes';
 
@@ -13,6 +13,7 @@ const m = vi.hoisted(() => ({
     stream: 'live' as string,
     statusListeners: new Set<() => void>(),
     bidask: undefined as unknown,
+    quoteSeq: 0,
     registered: new Set<string>(),
     owner: true,
     historyAvailable: true,
@@ -37,7 +38,7 @@ vi.mock('../../../lib/stream', async importOriginal => ({
     ...(await importOriginal<typeof import('../../../lib/stream')>()),
     getStreamStatus: () => m.stream,
     subscribeStatusStore: (l: () => void) => { m.statusListeners.add(l); return () => { m.statusListeners.delete(l); }; },
-    getQuote: (code: string) => (code === 'US:AAPL' && m.bidask ? { bidask: m.bidask } : undefined),
+    getQuote: (code: string) => (code === 'US:AAPL' && m.bidask ? { bidask: m.bidask, seq: m.quoteSeq } : undefined),
     subscribeQuoteStore: () => () => undefined,
     getRegisteredSubscription: (code: string, type: string) => (m.registered.has(`${code}:${type}`) ? { code, quote_type: type } : undefined),
     isStreamOwner: () => m.owner,
@@ -112,6 +113,7 @@ beforeEach(() => {
     m.stream = 'live';
     m.statusListeners.clear();
     m.bidask = undefined;
+    m.quoteSeq = 0;
     m.registered = new Set(['US:AAPL:Tick', 'US:AAPL:BidAsk']);
     m.owner = true;
     m.historyAvailable = true;
@@ -166,8 +168,9 @@ describe('美股 panel：行情狀態', () => {
         expect(reload).toHaveBeenCalledTimes(1);
     });
 
-    it('不支援的其他來源：代碼清單 unsupported、快照丟 UsHistoryUnavailable', async () => {
+    it('不支援的其他來源：代碼清單 unsupported 而且快照為空、快照丟 UsHistoryUnavailable', async () => {
         m.catalog = 'unsupported';
+        m.fetchSnap.mockResolvedValue(null);
         await mount();
         expect(feedStatus()).toBe('unsupported');
         await act(async () => view!.unmount());
@@ -177,6 +180,14 @@ describe('美股 panel：行情狀態', () => {
         await mount();
         expect(feedStatus()).toBe('unsupported');
         expect(byId('us-feed-unsupported')).toHaveLength(1);
+    });
+
+    it('代碼清單 unsupported（清單請求失敗一次就黏著）但快照正常：不顯示「這個伺服器版本沒有美股歷史行情」', async () => {
+        m.catalog = 'unsupported';
+        await mount();
+        expect(feedStatus()).toBe('snapshot-only');
+        expect(byId('us-feed-unsupported')).toHaveLength(0);
+        expect(panelText()).not.toContain('這個伺服器版本沒有美股歷史行情');
     });
 
     it('收不到行情：串流 live、訂閱已登記、快照為空，10 秒內沒有 tick 或一檔 →「未收到美股行情：這個帳號或環境可能沒有美股行情」', async () => {
@@ -223,10 +234,27 @@ describe('美股 panel：行情狀態', () => {
         expect(feedStatus()).toBe('snapshot-only');
     });
 
-    it('非交易時段：資料的 session 優先（快照 AfterHours →「盤後」）；週末收盤「休市」；一般盤沒有徽章', async () => {
+    it('非交易時段：屬於目前時段的資料 session 優先（快照 AfterHours →「盤後」）；週末收盤「休市」；一般盤沒有徽章', async () => {
         await mount();
         expect(text(byId('us-session-badge')[0]!)).toBe('盤後');
         await act(async () => view!.unmount());
+
+        // 盤後結束後（週一 02:00 美東＝台灣週一 15:00，夜盤時段、2026-12-06 前等於收盤）：快照仍是 AfterHours →「休市」
+        m.clock = usMarketPhase(Date.UTC(2026, 10, 30, 7, 0, 0));
+        expect(m.clock).toMatchObject({ phase: 'overnight', date: '2026-11-30' });
+        await mount();
+        expect(text(byId('us-session-badge')[0]!)).toBe('休市');
+        await act(async () => view!.unmount());
+
+        // 冷門股最後一筆是收盤前的 Regular（15:58 美東）、沒有快照：盤後時段仍是「盤後」
+        resetUsQuotesForTest();
+        m.clock = { phase: 'post', date: '2026-11-27', lastPost: '2026-11-27' };
+        m.fetchSnap.mockResolvedValue(null);
+        recordUsTick({ key: 'US:AAPL', price: '191', session: 'Regular', freshness: 'Realtime', ts: Date.UTC(2026, 10, 27, 20, 58, 0), volume: 1, tickType: 1, updatesLast: true });
+        await mount();
+        expect(text(byId('us-session-badge')[0]!)).toBe('盤後');
+        await act(async () => view!.unmount());
+        m.fetchSnap.mockResolvedValue(snap());
 
         m.clock = { phase: 'closed', date: '2026-11-30', lastPost: '2026-11-27' };
         await mount();
@@ -237,6 +265,36 @@ describe('美股 panel：行情狀態', () => {
         m.fetchSnap.mockResolvedValue({ ...snap(), session: 'Regular' });
         await mount();
         expect(byId('us-session-badge')).toHaveLength(0);
+    });
+
+    it('進頁前就收過的 tick／一檔不算：10 秒內沒有新的一筆、訂閱沒有登記 → 訂閱失敗；之後有新的一筆才轉 live', async () => {
+        // 早上看過 AAPL（逐筆通知與行情 store 都留著），稍後再進來、這次訂閱被拒
+        recordUsTick({ key: 'US:AAPL', price: '191', session: 'Regular', freshness: 'Realtime', ts: Date.UTC(2026, 10, 27, 15, 0, 0), volume: 1, tickType: 1, updatesLast: true });
+        m.bidask = { code: 'US:AAPL', bid_price: ['190.9'], bid_volume: [1], ask_price: ['191.1'], ask_volume: [1] };
+        m.quoteSeq = 3;
+        m.registered = new Set();
+        await mount();
+        expect(feedStatus()).toBe('snapshot-only');
+        await wait(US_FEED_GRACE_MS);
+        expect(feedStatus()).toBe('subscribe-failed');
+        expect(byId('us-feed-subscribe-failed')).toHaveLength(1);
+        // 新的一檔（store seq 前進）：下一次重看時轉 live
+        m.quoteSeq = 4;
+        await wait(5_000);
+        expect(feedStatus()).toBe('live');
+        expect(byId('us-feed-subscribe-failed')).toHaveLength(0);
+    });
+
+    it('進頁前就收過的 tick 不算：之後收到新的逐筆成交才轉 live', async () => {
+        recordUsTick({ key: 'US:AAPL', price: '191', session: 'Regular', freshness: 'Realtime', ts: Date.UTC(2026, 10, 27, 15, 0, 0), volume: 1, tickType: 1, updatesLast: true });
+        m.fetchSnap.mockResolvedValue(null);
+        await mount();
+        await wait(US_FEED_GRACE_MS);
+        expect(feedStatus()).toBe('no-data');
+        await act(async () => {
+            recordUsTick({ key: 'US:AAPL', price: '191.2', session: 'Regular', freshness: 'Realtime', ts: Date.UTC(2026, 10, 27, 15, 0, 1), volume: 1, tickType: 1, updatesLast: true });
+        });
+        expect(feedStatus()).toBe('live');
     });
 
     it('「重試」：重新 retain（下一次重試放掉上一份）、強制重抓快照、重新起算 10 秒', async () => {
