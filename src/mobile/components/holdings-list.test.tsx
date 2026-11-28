@@ -210,6 +210,17 @@ describe('HoldingsList', () => {
         expect(rowCodes()).toEqual(['2330']);
     });
 
+    it('第一次讀取就遇到券商服務未開放（lib 的 query.failure）：中性說明（info、role=status）附原始訊息，不是 danger', async () => {
+        const raw = '500 Query error: QCredit:Query fail{no AS400Query Connection (RouteID=M)}';
+        setTrading([], query({ updatedAt: null, error: 'S 券商持倉服務目前未開放，保留上次資料', needsReconcile: true, reasons: ['query-failed'], failure: { kind: 'unavailable', raw } }));
+        await render();
+        const note = all('holdings-reconcile')[0]!;
+        expect(note.props['data-tone-note']).toBe('info');
+        expect(note.props.role).toBe('status');
+        expect(textOf(note)).toContain(`券商持倉服務目前未開放（券商回應：${raw}）`);
+        expect(all('holdings-to-positions')).toHaveLength(1);
+    });
+
     it('沒有即時成交時以持倉的現價當備援：顯示價格與對參考價的漲跌（不另發請求）', async () => {
         setTrading([stock('2330', 2000), deriv('TXFL6', 1)]);
         await render();

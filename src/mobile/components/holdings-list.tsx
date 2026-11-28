@@ -32,7 +32,7 @@ import type { Snapshot } from '../../lib/types/market';
 import type { AccountedPosition } from '../../lib/types/portfolio';
 import { navigate } from '../lib/hash-router';
 import { openTicket } from '../lib/mobile-store';
-import { isStockPosition, positionCondText, positionQtyText, reconcileText, sideText } from '../lib/position-text';
+import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
 import { usePunishedCodes } from '../lib/regulatory-punish';
 import type { SortItem } from '../lib/watch-sort';
 import { fill } from '../styles/primitives.css';
@@ -222,15 +222,17 @@ export function HoldingsList({ metric, onOpen }: { metric: WatchMetric; onOpen: 
     const onTicket = useCallback((code: string) => { openTicket({ code, source: 'other' }); }, []);
 
     const reconcile = reconcileText(query);
+    // 券商暫時性／未開放失敗：中性說明（附原始訊息）
+    const queryHint = positionsHintText(query);
     const note = reconcile && (
         <div className={styles.stateBlock}>
             <InlineNote
-                tone={query.updatedAt === null ? 'danger' : 'warn'}
-                role={query.updatedAt === null ? 'alert' : 'status'}
+                tone={queryHint ? 'info' : query.updatedAt === null ? 'danger' : 'warn'}
+                role={queryHint ? 'status' : query.updatedAt === null ? 'alert' : 'status'}
                 action={{ label: '前往持倉頁', onClick: toPositions, testId: 'holdings-to-positions' }}
                 testId='holdings-reconcile'
             >
-                {reconcile}
+                {queryHint ? `${queryHint.text}（券商回應：${queryHint.raw}）` : reconcile}
             </InlineNote>
         </div>
     );

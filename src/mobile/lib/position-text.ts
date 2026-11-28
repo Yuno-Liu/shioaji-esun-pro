@@ -32,6 +32,19 @@ export function positionQtyText(p: Position): string {
     return isStockPosition(p) ? fmtStockLots(p.quantity) : `${fmtInt(p.quantity)} 口`;
 }
 
+/**
+ * 持倉查詢失敗全是券商暫時性／未開放（lib/trading-state 已分類的 query.failure：503、6044、AS400 未連線；
+ * 模擬環境 lib 不分類）且沒有其他待對帳原因時的中性說明；否則 null（照舊用 reconcileText 的警示）。
+ */
+export function positionsHintText(
+    q: Pick<TradingQueryStatus, 'needsReconcile' | 'error' | 'reasons' | 'failure' | 'updatedAt'> | undefined,
+): { text: string; raw: string } | null {
+    if (!q?.failure || (!q.needsReconcile && !q.error)) return null;
+    if ((q.reasons ?? []).some(r => r !== 'query-failed')) return null;
+    const head = q.failure.kind === 'unavailable' ? '券商持倉服務目前未開放' : '券商持倉暫時查不到資料，稍後再試';
+    return { text: q.updatedAt === null ? head : `${head}；目前顯示上次的持倉`, raw: q.failure.raw };
+}
+
 /** 對帳 banner 文字；不需要時回傳 null */
 export function reconcileText(q: Pick<TradingQueryStatus, 'needsReconcile' | 'error' | 'reasons'> | undefined): string | null {
     if (!q || (!q.needsReconcile && !q.error)) return null;

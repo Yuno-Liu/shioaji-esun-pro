@@ -7,6 +7,8 @@
 //   （useEsunLimitEstimate，與帳戶頁額度卡、持倉頁一行同一個估算；不另發查詢）；融資／融券照舊只顯示「…額度上限 X 元
 //   （玉山不提供剩餘額度）」，不可稱剩餘或可用。
 //   模擬環境或非 08:30–15:00 時 lib 回全 0（limitsLookEmpty）→ 顯示「—」並說明，不顯示「剩餘 0 元」。
+//   永豐正式環境時段外（hook 不送查詢）或券商回時段錯誤／服務未開放（useTradingLimits 的 notice）→「—」＋中性說明，
+//   不列快取中的上一份（下單當下不能把非即時的額度當剩餘）；模式未知時顯示讀取中。
 // - 預估價金：沿用 use-mobile-ticket 的 estimateAmount（股票不含手續費與稅；期權為名目價值、不估保證金）。
 // - 交易成本：股票限價單才估（比照桌面 CostEstimate），重用 src/components/trade-cost-summary.tsx 的 tradeCostText
 //   與 src/lib/trading-cost-settings.ts 的使用者設定（手續費折數、退佣、融資利率、借券費率），一律標示「估」；
@@ -22,7 +24,7 @@ import type { ContractInfo } from '../../../lib/types/contract';
 import type { Account } from '../../../lib/types/portfolio';
 import { parsePrice, sendsDaytradeShort, type TicketFields } from '../../hooks/use-mobile-ticket';
 import { useEsunLimitEstimate } from '../../hooks/use-esun-limit-estimate';
-import { availableLimitFor, limitsAreCapsOnly, limitsLookEmpty, useTradingLimits } from '../../hooks/use-trading-limits';
+import { availableLimitFor, LIMITS_NOTICE_TEXT, limitsAreCapsOnly, limitsLookEmpty, useTradingLimits } from '../../hooks/use-trading-limits';
 import { brokerOfAccount, useBrokerCostSettings } from '../../lib/broker-cost-settings';
 import { ESUN_ESTIMATE_TEXT, esunBreakdownText, esunEstimateFlags } from '../../lib/esun-limit-estimate';
 import * as styles from '../../styles/order-ticket.css';
@@ -107,13 +109,15 @@ export function TicketInfo({ contract, account, fields, isFutures, estimate }: T
             limitLabel = LIMIT_TEXT.esunEstimate;
             limitValue = money(esunEstimate.remaining);
             limitNote = [esunBreakdownText(esunEstimate, money), ...esunEstimateFlags(esunEstimate)].join('；') + `（${ESUN_ESTIMATE_TEXT.short}）`;
+        } else if (limits.notice) {
+            limitNote = LIMITS_NOTICE_TEXT[limits.notice];
         } else if (limits.data && !limitsLookEmpty(limits.data)) {
             const v = limitValueFor(limits.data, fields.orderCond, capsOnly);
             limitValue = v === null ? '—' : `${maskMoney(fmtAmount(v), privMoney)} 元`;
             if (capsOnly) limitNote = `（${LIMIT_TEXT.capsOnly}）`;
         } else if (limits.data) {
             limitNote = LIMIT_TEXT.empty;
-        } else if (limits.loading) {
+        } else if (limits.loading || limits.gate === 'unknown') {
             limitValue = LIMIT_TEXT.loading;
         } else if (limits.error) {
             limitNote = LIMIT_TEXT.error;
