@@ -8,8 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
 
-const m = vi.hoisted(() => ({ fetchSnapshots: vi.fn() }));
+const m = vi.hoisted(() => ({ fetchSnapshots: vi.fn(), fetchUsSnapshots: vi.fn() }));
 vi.mock('../../lib/shioaji', () => ({ fetchSnapshots: m.fetchSnapshots }));
+vi.mock('../../lib/us/us-history', async importOriginal => ({
+    ...(await importOriginal<typeof import('../../lib/us/us-history')>()),
+    fetchUsSnapshots: m.fetchUsSnapshots,
+}));
 
 import { SNAPSHOT_BATCH } from '../../lib/option-window';
 import {
@@ -169,5 +173,51 @@ describe('排序依據（批次快照）', () => {
         const entry = { at: 1, snapshots: new Map() };
         setSortBasis('a', entry);
         expect(getSortBasis('a')).toBe(entry);
+    });
+});
+
+describe('美股成員（連動鍵 US:CODE）', () => {
+    const usc = (code: string): ContractBase => ({ code, target_code: null, security_type: 'STK', exchange: 'NASDAQ', region: 'US' });
+    const usSnap = (code: string, close: number, changePrice: number, changeRate: number) => ({
+        code, exchange: 'NASDAQ', ts: null, tradeDate: '2026-11-27', open: close, high: close, low: close, close, reference: close - changePrice,
+        changePrice, changeRate, totalVolume: 1, buyPrice: null, sellPrice: null, buyVolume: null, sellVolume: null, session: 'Regular', lastPrice: null,
+    });
+    beforeEach(() => {
+        m.fetchSnapshots.mockReset();
+        m.fetchUsSnapshots.mockReset();
+    });
+
+    it('fetchSnapshots 只收到台股；美股以 50 檔一批取美股快照，轉成 US:CODE 鍵', async () => {
+        m.fetchSnapshots.mockImplementation(async (cs: ContractBase[]) => cs.map(x => snap(x.code, 100, 1, 1)));
+        m.fetchUsSnapshots.mockImplementation(async (cs: ContractBase[]) => cs.map(x => usSnap(x.code, 10, 1, 10)));
+        const us = Array.from({ length: 51 }, (_, i) => usc(`U${i}`));
+        const rows = await fetchSortSnapshots([c('2330'), ...us, c('2317')]);
+        expect(m.fetchSnapshots).toHaveBeenCalledTimes(1);
+        expect((m.fetchSnapshots.mock.calls[0]![0] as ContractBase[]).map(x => x.code)).toEqual(['2330', '2317']);
+        expect(m.fetchUsSnapshots).toHaveBeenCalledTimes(2);
+        expect(m.fetchUsSnapshots.mock.calls[0]![0]).toHaveLength(50);
+        expect(m.fetchUsSnapshots.mock.calls[1]![0]).toHaveLength(1);
+        expect(rows).toHaveLength(53);
+        const idx = snapshotIndex([c('2330'), usc('U0')], rows);
+        expect([...idx.keys()]).toEqual(['2330', 'US:U0']);
+        expect(sortValuesOf(idx.get('US:U0'))).toEqual({ price: 10, pct: 10, chg: 1 });
+    });
+
+    it('美股快照失敗：台股照排、美股排最後（兩個方向都是）；回傳連動鍵', async () => {
+        m.fetchSnapshots.mockImplementation(async () => [snap('2330', 1000, 5, 0.5), snap('2317', 200, -2, -1)]);
+        m.fetchUsSnapshots.mockRejectedValue(new Error('美股這個版本沒有即時行情'));
+        const contracts = [usc('AAPL'), c('2330'), c('2317')];
+        const idx = snapshotIndex(contracts, await fetchSortSnapshots(contracts));
+        const items: SortItem[] = contracts.map(contract => ({ contract }));
+        expect(sortCodes(items, { key: 'price', dir: 'desc' }, idx)).toEqual(['2330', '2317', 'US:AAPL']);
+        expect(sortCodes(items, { key: 'price', dir: 'asc' }, idx)).toEqual(['2317', '2330', 'US:AAPL']);
+        expect(sortCodes(items, { key: 'code', dir: 'asc' }, idx)).toEqual(['2317', '2330', 'US:AAPL']);
+    });
+
+    it('只有美股：不呼叫 fetchSnapshots', async () => {
+        m.fetchUsSnapshots.mockImplementation(async (cs: ContractBase[]) => cs.map(x => usSnap(x.code, 190, 2, 1.06)));
+        const rows = await fetchSortSnapshots([usc('AAPL')]);
+        expect(m.fetchSnapshots).not.toHaveBeenCalled();
+        expect(rows.map(r => r.code)).toEqual(['US:AAPL']);
     });
 });

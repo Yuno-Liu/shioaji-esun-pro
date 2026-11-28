@@ -10,8 +10,14 @@
 //   沒有資料（沒有成交、快照沒有這檔）的列不論方向都排在最後；同值依基準順序（穩定）。
 //   連續月代碼（如 TXFR1）的快照可能以實際月份代碼回傳：先找代碼、再找 target_code（同 hooks/use-live-snapshots）。
 // - 偏好存在這台裝置：localStorage SORT_STORAGE_KEY，{ [清單 id]: { key, dir } }；讀寫失敗只在本次有效。
+// - 美股成員（region 'US'）：列以連動鍵（US:AAPL）識別，排序依據的快照與台股分開取——台股照舊 fetchSnapshots（上游對含美股的
+//   批次一律拒絕），美股以 US_SNAPSHOT_BATCH 檔一批 fetchUsSnapshots，失敗就當沒有資料（台股照排、美股排最後），
+//   再以 usSnapshotToTw 轉成 US:CODE 鍵的 Snapshot（sortValuesOf 直接可用；股價不換匯）。
 
+import { contractLinkKey } from '../../lib/contract-key';
 import { fetchSnapshots } from '../../lib/shioaji';
+import { usSnapshotToTw } from '../../lib/us/us-adapter';
+import { fetchUsSnapshots } from '../../lib/us/us-history';
 import { SNAPSHOT_BATCH } from '../../lib/option-window';
 import type { ContractBase } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
@@ -110,14 +116,18 @@ export interface SortItem {
 
 const finite = (n: unknown): number | undefined => (typeof n === 'number' && Number.isFinite(n) ? n : undefined);
 
-/** 快照 → 排序值；收盤價 ≤ 0（沒有成交）視為沒有資料。代碼找不到時以 target_code 對應（連續月） */
+/**
+ * 快照 → 以連動鍵（台股裸代碼、美股 US:CODE）索引；代碼找不到時以 target_code 對應（連續月）。
+ * 美股快照（usSnapshotToTw）的 code 已是 US:CODE。
+ */
 export function snapshotIndex(contracts: readonly ContractBase[], snapshots: readonly Snapshot[]): Map<string, Snapshot> {
     const byCode = new Map<string, Snapshot>();
     for (const s of Array.isArray(snapshots) ? snapshots : []) if (s && typeof s.code === 'string') byCode.set(s.code, s);
     const out = new Map<string, Snapshot>();
     for (const c of contracts) {
-        const s = byCode.get(c.code) ?? (c.target_code ? byCode.get(c.target_code) : undefined);
-        if (s) out.set(c.code, s);
+        const key = contractLinkKey(c);
+        const s = byCode.get(key) ?? (c.region !== 'US' && c.target_code ? byCode.get(c.target_code) : undefined);
+        if (s) out.set(key, s);
     }
     return out;
 }
@@ -131,13 +141,13 @@ export function sortValuesOf(s: Snapshot | undefined): SortValues {
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * 依偏好排出代碼順序（項目有 id 時回傳 id）；自訂順序回傳 null（照伺服器順序）。
+ * 依偏好排出列鍵順序（項目有 id 時回傳 id，否則連動鍵：台股裸代碼、美股 US:CODE）；自訂順序回傳 null（照伺服器順序）。
  * 股價類：沒有資料的列不論方向都在最後；同值、都沒有資料時依 items 的順序（穩定）。
  */
 export function sortCodes(items: readonly SortItem[], pref: SortPref, snapshots?: ReadonlyMap<string, Snapshot>): string[] | null {
     if (pref.key === 'manual') return null;
     const sign = pref.dir === 'asc' ? 1 : -1;
-    const rows = items.map((item, index) => ({ item, index, v: isPriceKey(pref.key) ? sortValuesOf(snapshots?.get(item.contract.code))[pref.key as 'price' | 'pct' | 'chg'] : undefined }));
+    const rows = items.map((item, index) => ({ item, index, v: isPriceKey(pref.key) ? sortValuesOf(snapshots?.get(contractLinkKey(item.contract)))[pref.key as 'price' | 'pct' | 'chg'] : undefined }));
     rows.sort((a, b) => {
         if (pref.key === 'code') {
             const byUnder = cmp(a.item.under ?? a.item.contract.code, b.item.under ?? b.item.contract.code);
@@ -152,19 +162,39 @@ export function sortCodes(items: readonly SortItem[], pref: SortPref, snapshots?
         }
         return sign * (a.v - b.v) || a.index - b.index;
     });
-    return rows.map(r => r.item.id ?? r.item.contract.code);
+    return rows.map(r => r.item.id ?? contractLinkKey(r.item.contract));
 }
 
 // ---------------------------------------------------------------------------
 // 排序依據（批次快照）
 
-/** 一次批次快照（每批最多 SNAPSHOT_BATCH 檔；300 檔左右的清單只有 1 個請求） */
+/** 美股排序快照每批檔數（同上游 use-watchlist） */
+export const US_SNAPSHOT_BATCH = 50;
+
+/**
+ * 一次批次快照（台股每批最多 SNAPSHOT_BATCH 檔；300 檔左右的清單只有 1 個請求）。
+ * 美股另外以 US_SNAPSHOT_BATCH 一批取美股快照；美股失敗只少那批資料，不讓整次排序失敗。台股失敗照舊丟錯。
+ */
 export async function fetchSortSnapshots(contracts: readonly ContractBase[]): Promise<Snapshot[]> {
+    const tw = contracts.filter(c => c.region !== 'US');
+    const us = contracts.filter(c => c.region === 'US');
     const out: Snapshot[] = [];
-    for (let i = 0; i < contracts.length; i += SNAPSHOT_BATCH) {
-        const rows = await fetchSnapshots(contracts.slice(i, i + SNAPSHOT_BATCH));
+    const usRows = (async () => {
+        const rows: Snapshot[] = [];
+        for (let i = 0; i < us.length; i += US_SNAPSHOT_BATCH) {
+            try {
+                for (const r of await fetchUsSnapshots(us.slice(i, i + US_SNAPSHOT_BATCH))) if (r) rows.push(usSnapshotToTw(r));
+            } catch {
+                // 美股快照失敗：這批當沒有資料（排在最後）
+            }
+        }
+        return rows;
+    })();
+    for (let i = 0; i < tw.length; i += SNAPSHOT_BATCH) {
+        const rows = await fetchSnapshots(tw.slice(i, i + SNAPSHOT_BATCH));
         if (Array.isArray(rows)) out.push(...rows);
     }
+    out.push(...(await usRows));
     return out;
 }
 

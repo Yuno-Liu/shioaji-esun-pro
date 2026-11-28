@@ -12,6 +12,9 @@
 // - 漲停／跌停（lib/limit-hit.ts）：真實成交價等於 quoteContract 的漲跌停價時，成交價格改實心 up／down 底（inkStrong）＋白字，
 //   價格前有「漲停／跌停」小標（styles/watchlist.css limitPrice 的 ::before），並寫進列按鈕的無障礙名稱；
 //   試撮、指數、沒有漲跌停時不標示。排行以 staticView.limit（scanner change_type）為準，不需要合約。
+// - 美股列（自選）：rowKey 給連動鍵（US:AAPL：data-code、回呼、行情探針都用它），畫面仍顯示 code（AAPL）；
+//   resolveView 由呼叫端依即時行情推算整列顯示（lib/us-row-view.ts：價格位數、「昨收」「參考價」、延長時段晶片）。
+//   兩者都不給時與原本完全相同。
 
 import { ArrowLeftRight } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -63,6 +66,14 @@ export interface RowQuoteView {
     limit?: LimitState | null;
     /** 報價自身的參考價（指數 index.reference、成交 現價 − 漲跌、快照 收盤 − 漲跌）；迷你走勢的基準優先用它 */
     ref?: number;
+    /** 價格、漲跌與日內高低的格式（缺省 fmtPrice；美股依價位固定 2／4 位） */
+    fmt?: (v: number) => string;
+    /** 有值時第二行（漲跌指標）改顯示這段文字、不著色（美股「昨收」「參考價」） */
+    changeNote?: string;
+    /** 第二行徽章後、metaExtra 前的附加內容（美股延長時段晶片、暫停交易、延遲） */
+    meta?: ReactNode;
+    /** 列按鈕無障礙名稱的補充（meta 的文字版） */
+    ariaNote?: string;
 }
 
 /** 有限正數才留下 */
@@ -340,7 +351,12 @@ export function TicketButton({ code, name, onTicket, testId }: { code: string; n
 export interface QuoteRowProps {
     /** testid 前綴：自選 'watch'、排行 'ranking'、持倉分段 'holding'、固定清單股期近月／遠月 'futures' */
     testPrefix: 'watch' | 'ranking' | 'holding' | 'futures';
+    /** 顯示用代碼 */
     code: string;
+    /** 列的識別鍵（data-code、onOpen／onLongPress／onTicket、行情探針）；缺省＝code。美股給 US:CODE */
+    rowKey?: string;
+    /** 由即時行情推算整列顯示（給了就不用 staticView／quoteContract＋snapshot 推算）；美股列用 */
+    resolveView?: (q: PriceQuoteState | undefined) => RowQuoteView;
     name: string;
     tag: MarketTag | null;
     tradable: boolean;
@@ -383,11 +399,12 @@ export interface QuoteRowProps {
 }
 
 export function QuoteRow({
-    testPrefix, code, name, tag, tradable, index, tracker, metric, spark, sparkContract, sparkReference, punished,
+    testPrefix, code, rowKey, resolveView, name, tag, tradable, index, tracker, metric, spark, sparkContract, sparkReference, punished,
     staticView, quoteContract, snapshot, probe: Probe, lead, metaExtra, ariaPrefix = '', ariaSuffix = '',
     onOpen, onLongPress, onTicket, leading, trailing, dragging = false, onVisibleChange,
 }: QuoteRowProps) {
     const t = (id: string) => `${testPrefix}-${id}`;
+    const key = rowKey ?? code;
     const ref = useRef<HTMLLIElement | null>(null);
     const flashRef = useRef<HTMLSpanElement | null>(null);
     const visible = useRowVisible(ref, tracker, index < FALLBACK_VISIBLE_ROWS);
@@ -395,9 +412,10 @@ export function QuoteRow({
     const [quote, pushQuote] = useThrottledValue<PriceQuoteState | undefined>(undefined, WATCH_REPAINT_MS);
     // 試撮期間總量沿用本列看過的上一筆真實成交（換代碼時重來）
     const lastReal = useRef<{ code: string; tick: PriceQuoteState['tick'] } | null>(null);
-    if (quote?.tick && quote.tick.simtrade !== true) lastReal.current = { code, tick: quote.tick };
-    const lastRealTick = lastReal.current?.code === code ? lastReal.current.tick : undefined;
-    const view = staticView ?? rowQuoteView(quoteContract ?? { reference: 0 }, snapshot, quote, lastRealTick);
+    if (quote?.tick && quote.tick.simtrade !== true) lastReal.current = { code: key, tick: quote.tick };
+    const lastRealTick = lastReal.current?.code === key ? lastReal.current.tick : undefined;
+    const view = resolveView ? resolveView(quote) : staticView ?? rowQuoteView(quoteContract ?? { reference: 0 }, snapshot, quote, lastRealTick);
+    const fmt = view.fmt ?? fmtPrice;
     // 跳價閃爍：快照 → 即時的那一筆不閃（來源切換）；只閃可見格（price-flash 內共用 IntersectionObserver）
     usePriceFlash(flashRef, view.close, { source: quote ? 'live' : 'snapshot', enabled: visible });
 
@@ -421,7 +439,7 @@ export function QuoteRow({
                 press.current = null;
                 longPressed.current = true;
                 haptic('longPress');
-                onLongPress(code);
+                onLongPress(key);
             }, LONG_PRESS_MS),
         };
     };
@@ -431,23 +449,24 @@ export function QuoteRow({
         if (Math.hypot(e.clientX - p.x, e.clientY - p.y) > LONG_PRESS_MOVE_PX) clearPress();
     };
 
-    const priceText = view.close !== undefined ? fmtPrice(view.close) : '—';
-    const chgText = view.chg !== undefined ? `${ARROW[view.dir]}${fmtPrice(Math.abs(view.chg))}` : '—';
+    const priceText = view.close !== undefined ? fmt(view.close) : '—';
+    const chgText = view.chg !== undefined ? `${ARROW[view.dir]}${fmt(Math.abs(view.chg))}` : '—';
     const pctText = view.pct !== undefined ? fmtPct(view.pct) : '';
     const volText = view.vol !== undefined ? fmtCompactInt(view.vol) : '';
     // 第二行：漲跌（帶正負號）＋漲跌幅，或總量；純文字
-    const signedChg = view.chg !== undefined ? `${view.chg > 0 ? '+' : ''}${fmtPrice(view.chg)}` : '';
+    const signedChg = view.chg !== undefined ? `${view.chg > 0 ? '+' : ''}${fmt(view.chg)}` : '';
     const changeText = metric === 'vol'
         ? (volText || '—')
-        : ([signedChg, pctText].filter(Boolean).join(' ') || '—');
-    // 總量沒有方向；數值缺少時也不著色
-    const changeTone: RowQuoteView['dir'] = metric === 'vol' || changeText === '—' ? 'flat' : view.dir;
+        : view.changeNote ?? ([signedChg, pctText].filter(Boolean).join(' ') || '—');
+    // 總量沒有方向；數值缺少時、「昨收」「參考價」也不著色
+    const changeTone: RowQuoteView['dir'] = metric === 'vol' || changeText === '—' || view.changeNote !== undefined ? 'flat' : view.dir;
     const range = dayRangePosition(view);
     const limit = view.limit !== undefined ? view.limit : quoteLimit(quoteContract, view.close, view.simtrade);
     const rangePct = range === null ? 0 : Math.round(range * 100);
-    const ariaLabel = `${ariaPrefix}${code} ${name}${tag ? ` ${MARKET_FULL[tag]}` : ''}，${view.simtrade ? `${SIM_LABEL} ` : ''}${limit ? `${DIR_TEXT[limit]}停 ` : ''}${priceText}，${DIR_TEXT[view.dir]} ${chgText} ${pctText}`.trim()
+    const ariaLabel = `${ariaPrefix}${code} ${name}${tag ? ` ${MARKET_FULL[tag]}` : ''}，${view.simtrade ? `${SIM_LABEL} ` : ''}${limit ? `${DIR_TEXT[limit]}停 ` : ''}${priceText}，${view.changeNote ?? `${DIR_TEXT[view.dir]} ${chgText} ${pctText}`}`.trim()
         + (volText ? `，總量 ${volText}` : '')
-        + (range === null ? '' : `，今日最低 ${fmtPrice(view.low!)} 最高 ${fmtPrice(view.high!)}，現價位於區間 ${rangePct}%`)
+        + (range === null ? '' : `，今日最低 ${fmt(view.low!)} 最高 ${fmt(view.high!)}，現價位於區間 ${rangePct}%`)
+        + (view.ariaNote ? `，${view.ariaNote}` : '')
         + (punished ? `，${PUNISH_LABEL}股` : '')
         + ariaSuffix;
 
@@ -457,7 +476,7 @@ export function QuoteRow({
         <li
             ref={ref}
             className={dragging ? `${styles.rowItem} ${styles.rowDragging}` : styles.rowItem}
-            data-code={code}
+            data-code={key}
             data-testid={t('row')}
             data-visible={visible ? 'true' : 'false'}
             data-dragging={dragging ? 'true' : undefined}
@@ -480,7 +499,7 @@ export function QuoteRow({
                     longPressed.current = true;
                     if (!already) {
                         haptic('longPress');
-                        onLongPress(code);
+                        onLongPress(key);
                     }
                 } : undefined}
                 onClick={() => {
@@ -488,7 +507,7 @@ export function QuoteRow({
                         longPressed.current = false;
                         return;
                     }
-                    onOpen(code);
+                    onOpen(key);
                 }}
                 data-testid={t('row-button')}
             >
@@ -502,6 +521,7 @@ export function QuoteRow({
                         </span>
                         {view.simtrade && <span className={styles.simBadge} data-testid={t('simtrade')}>{SIM_LABEL}</span>}
                         {punished && <span className={styles.punishBadge} data-testid={t('punish')}>{PUNISH_LABEL}</span>}
+                        {view.meta}
                         {metaExtra}
                     </span>
                 </span>
@@ -519,13 +539,13 @@ export function QuoteRow({
                         ? <VisibleSpark contract={sparkContract} reference={view.ref ?? sparkReference} tick={quote?.tick} testId={t('spark-blank')} />
                         : <SparkPlaceholder state='hidden' testId={t('spark-blank')} />)}
             </button>
-            {visible && Probe && <Probe code={code} onQuote={pushQuote} />}
+            {visible && Probe && <Probe code={key} onQuote={pushQuote} />}
             {trailing !== undefined ? trailing : tradable && onTicket ? (
                 <span className={styles.rowTrailing}>
-                    <TicketButton code={code} name={name} onTicket={onTicket} testId={t('row-ticket')} />
+                    <TicketButton code={code} name={name} onTicket={key === code ? onTicket : () => onTicket(key)} testId={t('row-ticket')} />
                 </span>
             ) : (
-                // 指數、組合商品沒有快速下單鍵：放同寬的空白佔位，價格欄與走勢欄才和其他列對齊
+                // 指數、組合商品、美股沒有快速下單鍵：放同寬的空白佔位，價格欄與走勢欄才和其他列對齊
                 <span className={styles.rowTrailing} aria-hidden='true'>
                     <span className={styles.ticketSpacer} data-testid={t('row-ticket-spacer')} />
                 </span>

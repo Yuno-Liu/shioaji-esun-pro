@@ -488,6 +488,17 @@ export const rowSub = style({
 });
 
 /** 試撮（simtrade）徽章：揭示價不是成交，文字＋amber 框線（小字一律 foreground，§4.8 規則 4） */
+/** 美股延長時段晶片（盤前／盤後／夜盤＋價＋漲跌幅）：小字、等寬數字，顏色跟著延長時段漲跌（tone）；盤後結束轉灰 */
+export const usExt = style({
+    flex: '0 0 auto',
+    ...TEXT.caption,
+    ...NUMERIC,
+});
+
+export const usExtClosed = style({
+    color: vars.color.mutedForeground,
+});
+
 export const simBadge = style({
     flex: '0 0 auto',
     padding: '0 0.25rem',

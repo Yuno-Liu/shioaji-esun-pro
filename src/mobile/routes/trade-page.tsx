@@ -318,12 +318,13 @@ export function watchStarBlocked(
     return null;
 }
 
-/** 含這個商品的清單（serverLists[].contracts 以代碼＋商品類別比對） */
-export function listsWithContract<L extends { contracts: readonly { code: string; security_type: string | null }[] }>(
+/** 含這個商品的清單（serverLists[].contracts 以代碼＋商品類別＋市場比對：台股 AAPL 與美股 AAPL 不同） */
+export function listsWithContract<L extends { contracts: readonly { code: string; security_type: string | null; region?: string | null }[] }>(
     lists: readonly L[],
-    contract: Pick<ContractInfo, 'code' | 'security_type'> | undefined,
+    contract: Pick<ContractInfo, 'code' | 'security_type' | 'region'> | undefined,
 ): L[] {
-    return contract ? lists.filter(l => l.contracts.some(c => c.code === contract.code && c.security_type === contract.security_type)) : [];
+    const us = contract?.region === 'US';
+    return contract ? lists.filter(l => l.contracts.some(c => c.code === contract.code && c.security_type === contract.security_type && (c.region === 'US') === us)) : [];
 }
 
 /** ☆ 的無障礙名稱：所在清單（或未加入），停用時附原因 */

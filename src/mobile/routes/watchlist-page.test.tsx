@@ -1438,23 +1438,21 @@ describe('WatchlistPage 載入、空清單與錯誤狀態', () => {
     const usItem = (code: string) => ({ contract: { ...contract(code, code, 0), exchange: 'NASDAQ', region: 'US' } });
     const usNote = () => view!.root.findAll(n => n.props['data-testid'] === 'watch-us-hidden' && typeof n.type === 'string');
 
-    it('美股成員：不顯示列、不訂閱，另顯示「另有 N 檔美股」；沒有美股時不顯示', async () => {
-        await render();
-        expect(usNote()).toHaveLength(0);
-        await act(async () => view!.unmount());
-
+    it('美股成員：照常顯示列（連動鍵 US:AAPL）、可見列以連動鍵訂閱；沒有「另有 N 檔美股」提示', async () => {
         m.wl = { ...m.wl, items: [items[0]!, usItem('AAPL'), items[1]!, usItem('TSLA')] };
         await render();
-        expect(view!.root.findAll(n => n.type === 'li' && n.props['data-code']).map(n => n.props['data-code'])).toEqual(['2330', '2317']);
+        expect(view!.root.findAll(n => n.type === 'li' && n.props['data-code']).map(n => n.props['data-code'])).toEqual(['2330', 'US:AAPL', '2317', 'US:TSLA']);
+        await setVisible('US:AAPL', true);
+        expect(quoteCodes().has('US:AAPL')).toBe(true);
         expect(quoteCodes().has('AAPL')).toBe(false);
-        expect(usNote()).toHaveLength(1);
-        expect(text(usNote()[0]!)).toBe('另有 2 檔美股，請在桌面版查看');
+        expect(usNote()).toHaveLength(0);
     });
 
-    it('清單只剩美股：空清單提示旁也顯示美股說明', async () => {
+    it('清單只剩美股：顯示美股列，不是空清單', async () => {
         m.wl = { ...m.wl, items: [usItem('AAPL')] };
         await render();
-        expect(view!.root.findAll(n => n.props['data-testid'] === 'watch-empty' && typeof n.type === 'string')).toHaveLength(1);
-        expect(text(usNote()[0]!)).toBe('另有 1 檔美股，請在桌面版查看');
+        expect(view!.root.findAll(n => n.props['data-testid'] === 'watch-empty' && typeof n.type === 'string')).toHaveLength(0);
+        expect(view!.root.findAll(n => n.type === 'li' && n.props['data-code']).map(n => n.props['data-code'])).toEqual(['US:AAPL']);
+        expect(usNote()).toHaveLength(0);
     });
 });

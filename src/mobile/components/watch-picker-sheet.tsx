@@ -2,10 +2,11 @@
 //
 // - 延遲載入（components/load-watch-picker-sheet.ts；交易頁第一次按 ☆ 才 import，不閒置預載）。
 // - 依這台裝置的群組順序（lib/watch-list-order.ts）列出伺服器上的每個自選清單（名稱、檔數，目前清單標「（目前）」）與勾選狀態：商品是否在該清單以
-//   serverLists[].contracts 的代碼＋商品類別比對（listsWithContract）。沒有清單時顯示空狀態（這裡不建立清單）。
+//   serverLists[].contracts 的代碼＋商品類別＋市場（美股 region 'US'）比對（listsWithContract）。沒有清單時顯示空狀態（這裡不建立清單）。
 // - 使用者勾選任意清單後按「完成」才送出差異；「取消」或關閉面板捨棄。
 // - 送出（applyWatchPicks；依序、逐一 await）：
-//   - 目前清單：hook 的 addSymbol(code, type, contract)／removeSymbol(code)（帶已載入的合約，不重新解析）——
+//   - 目前清單：hook 的 addSymbol(code, type, contract)／removeSymbol(code)（帶已載入的合約，不重新解析；美股以連動鍵
+//     addSymbol('US:AAPL', undefined, contract)／removeSymbol('US:AAPL')）——
 //     POST 或 DELETE 一次＋GET 清單一次（加入時 hook 另為新列讀一次快照）；
 //   - 其他清單：lib/shioaji 的 addWatchlistContracts／removeWatchlistContracts(listId, [contract])——各一次 POST 或 DELETE；
 //     hook 的 addSymbol／removeSymbol 只能改目前清單，其他清單走上游 AI Agent 工具同一條「外部變更」路徑；
@@ -19,6 +20,7 @@ import { addWatchlistContracts, removeWatchlistContracts, type ServerWatchlist }
 import { notify } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
 import { emitWatchlistChanged } from '../../lib/watchlist-sync';
+import { rowKeyOf } from '../lib/product-key';
 import { orderLists } from '../lib/watch-list-order';
 import type { MobileWatchlist } from '../lib/watchlist-context';
 import { button } from '../styles/controls.css';
@@ -26,9 +28,9 @@ import { pressableRow } from '../styles/primitives.css';
 import * as styles from '../styles/watch-picker.css';
 import { BottomSheet } from './bottom-sheet';
 
-/** 商品是否在這個清單（代碼＋商品類別） */
-export const inList = (list: Pick<ServerWatchlist, 'contracts'>, c: Pick<ContractInfo, 'code' | 'security_type'>): boolean =>
-    list.contracts.some(x => x.code === c.code && x.security_type === c.security_type);
+/** 商品是否在這個清單（代碼＋商品類別＋市場：台股 AAPL 與美股 AAPL 不同） */
+export const inList = (list: Pick<ServerWatchlist, 'contracts'>, c: Pick<ContractInfo, 'code' | 'security_type' | 'region'>): boolean =>
+    list.contracts.some(x => x.code === c.code && x.security_type === c.security_type && (x.region === 'US') === (c.region === 'US'));
 
 export interface PickChange {
     list: Pick<ServerWatchlist, 'id' | 'name'>;
@@ -54,17 +56,19 @@ export async function applyWatchPicks(
     changes: readonly PickChange[],
 ): Promise<PickResult> {
     const result: PickResult = { added: 0, removed: 0, failed: [] };
+    const key = rowKeyOf(contract);
+    const us = contract.region === 'US';
     const active = changes.filter(c => c.list.id === wl.activeListId);
     const others = changes.filter(c => c.list.id !== wl.activeListId);
     for (const c of [...active, ...others]) {
         try {
             if (c.list.id === wl.activeListId) {
-                if (c.add) await wl.addSymbol(contract.code, contract.security_type, contract);
+                if (c.add) await (us ? wl.addSymbol(key, undefined, contract) : wl.addSymbol(contract.code, contract.security_type, contract));
                 else {
                     // hook 的 removeSymbol 在載入中、結構更新中或本機列表沒有這檔時直接返回、不丟錯：先檢查，不回報假的「已移出」。
                     // 目前清單排在最前面、之前沒有 await，wl 仍是按「完成」當下的狀態。
-                    if (wl.loading || wl.structureBusy || !wl.items.some(i => i.contract.code === contract.code)) throw new Error('自選清單更新中，請稍後再試');
-                    await wl.removeSymbol(contract.code);
+                    if (wl.loading || wl.structureBusy || !wl.items.some(i => rowKeyOf(i.contract) === key)) throw new Error('自選清單更新中，請稍後再試');
+                    await wl.removeSymbol(key);
                 }
             } else if (c.add) {
                 await addWatchlistContracts(c.list.id, [contract]);

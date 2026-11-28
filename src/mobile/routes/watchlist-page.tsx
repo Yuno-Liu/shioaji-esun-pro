@@ -23,7 +23,10 @@
 //   （固定清單時不顯示）；
 //   表頭「名稱｜排序鍵（watch-sort，延遲載入）｜指標切換鍵（watch-metric-toggle）｜編輯（watch-edit）」，都在表頭、不在列按鈕內（避免巢狀互動）；
 //   列 64px：名稱／代碼＋市場標記＋徽章（試撮、處置）｜成交價／「漲跌 漲跌幅」或總量（純文字、漲跌色）｜迷你走勢｜快速下單鍵。
-//   載入 Skeleton、空清單 EmptyState、錯誤 InlineNote。美股成員不顯示（WatchlistProvider 濾掉），以 watch-us-hidden 提示檔數。
+//   載入 Skeleton、空清單 EmptyState、錯誤 InlineNote。
+// - 美股成員（唯讀看盤，手機規格 S1）：列以連動鍵 US:AAPL 識別（data-code、key、回呼、行情探針、排序、編輯、多選），畫面顯示 AAPL＋「美」。
+//   整列顯示由 components/us-row-meta.tsx usWatchRowView 推算（主價取一般盤、「昨收」「參考價」、延長時段晶片、暫停交易／延遲徽章；
+//   美東時鐘由本頁呼叫一次 useUsMarketClock() 傳入）。沒有快速下單鍵（同寬佔位）、長按面板沒有買進／賣出、迷你走勢空白佔位、不查處置。
 // - 清單增減（使用者要求「自選要增加可增加或減少的功能」）：
 //   - 新增清單：清單列最後的「＋」→ 名稱面板（components/watch-list-sheet.tsx；空白與重複名稱檢查）→ createList。
 //   - 編輯模式：目前清單「重新命名」（renameCurrentList；改名會換清單 id；失敗時面板與編輯模式保持）、
@@ -79,9 +82,13 @@
 import { ChevronsUpDown, Pencil, Plus, Search, Star } from 'lucide-react';
 import { memo, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { useQuote, type PriceQuoteState } from '../../hooks/use-stream';
+import { useUsMarketClock } from '../../hooks/use-us-market-clock';
 import type { WatchItem } from '../../hooks/use-watchlist';
+import { usLinkKey } from '../../lib/contract-key';
 import { neighborCode } from '../../lib/list-move';
 import type { ProductSuggestion } from '../../lib/product-search';
+import { getUsTickMeta } from '../../lib/us/us-quotes';
+import type { UsClock } from '../../lib/us/us-session-view';
 import { BottomSheet } from '../components/bottom-sheet';
 import {
     marketTag,
@@ -93,11 +100,13 @@ import {
     type WatchMetric,
 } from '../components/quote-row';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
+import { usWatchRowView } from '../components/us-row-meta';
 import { WatchIndexStrip } from '../components/watch-index-strip';
 import { loadFuturesList, loadHoldingsList, loadRankingList, loadSearchSheet, loadWatchEditControls, loadWatchListSheet, loadWatchSort } from '../lib/deferred-modules';
 import type { FuturesListId } from '../lib/futures-lists';
 import { navigate } from '../lib/hash-router';
 import { openTicket } from '../lib/mobile-store';
+import { displayCode, rowKeyOf } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
@@ -256,17 +265,28 @@ interface WatchRowProps {
     onActions: (code: string) => void;
     onRemove: (code: string) => void;
     onTicket: (code: string) => void;
+    /** 美東時鐘（美股列的一般盤／延長時段判斷；頁面呼叫一次 useUsMarketClock） */
+    usClock: UsClock;
 }
 
-const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey, metric, spark, punished, dragging, gripDisabled, grip, onOpen, onActions, onRemove, onTicket }: WatchRowProps) {
+const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey, metric, spark, punished, dragging, gripDisabled, grip, onOpen, onActions, onRemove, onTicket, usClock }: WatchRowProps) {
     const code = item.contract.code;
+    const key = rowKeyOf(item.contract);
+    const us = item.contract.region === 'US';
     const name = item.contract.name ?? '';
     const tradable = tradableContract(item.contract);
     const label = `${code} ${name}`.trim();
+    // 美股：主價取一般盤（usSessionViewFor），不取 tick.close；新鮮度在每次重繪時讀（跟著 tick 更新）
+    const { contract, usSnapshot } = item;
+    const resolveView = useMemo(() => (us
+        ? (q: PriceQuoteState | undefined) => usWatchRowView(contract, q, usSnapshot, usClock, getUsTickMeta(key)?.freshness)
+        : undefined), [us, contract, usSnapshot, usClock, key]);
     return (
         <QuoteRow
             testPrefix='watch'
             code={code}
+            rowKey={key}
+            resolveView={resolveView}
             name={name}
             tag={marketTag(item.contract)}
             tradable={tradable}
@@ -286,12 +306,12 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
             dragging={dragging}
             leading={editing ? (
                 <EditSlot editKey={editKey} placeholder={LEADING_PLACEHOLDER}>
-                    <WatchEditLeading code={code} label={label} onRemove={onRemove} />
+                    <WatchEditLeading code={key} label={label} onRemove={onRemove} />
                 </EditSlot>
             ) : undefined}
             trailing={editing ? (
                 <EditSlot editKey={editKey} placeholder={TRAILING_PLACEHOLDER}>
-                    <WatchEditTrailing code={code} label={label} gripDisabled={gripDisabled} grip={grip} onActions={onActions} />
+                    <WatchEditTrailing code={key} label={label} gripDisabled={gripDisabled} grip={grip} onActions={onActions} />
                 </EditSlot>
             ) : undefined}
         />
@@ -320,8 +340,8 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
         setError(null);
         setBusy(false);
     }, [code, mode]);
-    const item = code ? items.find(i => i.contract.code === code) : undefined;
-    const codes = items.map(i => i.contract.code);
+    const item = code ? items.find(i => rowKeyOf(i.contract) === code) : undefined;
+    const codes = items.map(i => rowKeyOf(i.contract));
     const up = code ? neighborCode(codes, code, -1) : null;
     const down = code ? neighborCode(codes, code, 1) : null;
     const top = codes[0] && codes[0] !== code ? codes[0] : null;
@@ -395,7 +415,7 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
                             onClick={() => void remove()}
                             data-testid='watch-remove'
                         >
-                            {busy ? '移除中…' : confirmRemove ? `確定從自選移除 ${code}` : '從自選移除'}
+                            {busy ? '移除中…' : confirmRemove ? `確定從自選移除 ${displayCode(code)}` : '從自選移除'}
                         </button>
                     </GroupedSection>
                     {error && <InlineNote tone='danger' role='alert'>{error}</InlineNote>}
@@ -524,10 +544,13 @@ export function WatchlistPage() {
     /** 列尾快速下單鍵：只開下單面板、不帶方向（S1：之後仍需預覽與滑動確認） */
     const quickTicket = useCallback((code: string) => { openTicket({ code, source: 'other' }); }, []);
 
-    const watchedCodes = useMemo(() => new Set(wl.items.map(i => i.contract.code)), [wl.items]);
+    // 連動鍵（台股裸代碼、美股 US:CODE）：搜尋面板與排行以此判斷「已加入」
+    const watchedCodes = useMemo(() => new Set(wl.items.map(i => rowKeyOf(i.contract))), [wl.items]);
     const { addSymbol, removeSymbol, reorderSymbol, createList, renameCurrentList, deleteCurrentList } = wl;
     const onAdd = useCallback(async (s: ProductSuggestion) => {
-        await addSymbol(s.code, s.security_type, s.contract);
+        // 美股：以連動鍵加入並帶建議的合約（suggestionLinkKey 在搜尋 chunk，這裡不 import 以免進首屏）
+        if (s.region === 'US') await addSymbol(s.key ?? usLinkKey(s.code), undefined, s.contract);
+        else await addSymbol(s.code, s.security_type, s.contract);
     }, [addSymbol]);
     const onRemove = useCallback(async (code: string) => { await removeSymbol(code); }, [removeSymbol]);
     // 排行都是上市櫃股票：以 STK 解析合約後加入目前清單
@@ -536,7 +559,7 @@ export function WatchlistPage() {
 
     // 拖曳排序（編輯模式的握把；延遲載入的 WatchEditReorder 把 useListReorder 的結果交回）：放手時位置有變才呼叫一次 reorderSymbol
     const listRef = useRef<HTMLUListElement | null>(null);
-    const codes = useMemo(() => wl.items.map(i => i.contract.code), [wl.items]);
+    const codes = useMemo(() => wl.items.map(i => rowKeyOf(i.contract)), [wl.items]);
     const gripDisabled = !canReorderList(wl);
     const [reorder, setReorder] = useState<ListReorder | null>(null);
     const reorderRef = useRef<ListReorder | null>(null);
@@ -575,7 +598,10 @@ export function WatchlistPage() {
     // 走勢欄：設定開啟且放得下才掛載（窄螢幕＋字級「大」時與設定關閉相同：不掛載、不請求、不留佔位）
     const spark = useSparkColumn();
     // 處置清單：只在顯示自選列且清單含股票時讀取（受 30 分鐘間隔限制）
-    const hasStocks = useMemo(() => wl.items.some(i => i.contract.security_type === 'STK'), [wl.items]);
+    // 處置清單只有台股：美股不算
+    const hasStocks = useMemo(() => wl.items.some(i => i.contract.security_type === 'STK' && i.contract.region !== 'US'), [wl.items]);
+    // 美東時鐘（全 App 共用一個計時器，只在時段界線換值）：美股列的盤前／盤後判斷
+    const usClock = useUsMarketClock();
     const punished = usePunishedCodes(showList && hasStocks);
     // 清單本身載入中（hook 的 loading 在清單結構更新時也為 true；結構更新中不算，避免編輯模式中途被收起）
     const listLoading = wl.loading && !wl.structureBusy;
@@ -630,11 +656,11 @@ export function WatchlistPage() {
     // 不在 order 裡的列（排序結果還沒交回、或剛加入的商品）接在最後，任何時候都不會少列。
     const shown = useMemo(() => {
         if (!order || editing) return wl.items;
-        const byCode = new Map(wl.items.map(i => [i.contract.code, i]));
-        const sorted = order.flatMap(c => byCode.get(c) ?? []);
+        const byKey = new Map(wl.items.map(i => [rowKeyOf(i.contract), i]));
+        const sorted = order.flatMap(c => byKey.get(c) ?? []);
         if (sorted.length === wl.items.length) return sorted;
         const listed = new Set(order);
-        return [...sorted, ...wl.items.filter(i => !listed.has(i.contract.code))];
+        return [...sorted, ...wl.items.filter(i => !listed.has(rowKeyOf(i.contract)))];
     }, [order, editing, wl.items]);
 
     return (
@@ -741,12 +767,6 @@ export function WatchlistPage() {
                 </div>
             )}
             {own && !showList && listLoading && !wl.loadError && <Skeleton label='自選清單載入中…' rows={6} testId='watch-loading' />}
-            {/* 手機版不支援美股：WatchlistProvider 已濾掉（伺服器清單不變），只提示檔數；清單只剩美股時也顯示，避免誤刪清單 */}
-            {own && !wl.loadError && wl.usHidden > 0 && (
-                <div className={styles.stateBlock}>
-                    <InlineNote tone='info' testId='watch-us-hidden'>{`另有 ${wl.usHidden} 檔美股，請在桌面版查看`}</InlineNote>
-                </div>
-            )}
 
             {showHeader && (
                 <div className={styles.listHeader} data-testid='watch-list-header'>
@@ -808,7 +828,7 @@ export function WatchlistPage() {
                 <ul ref={listRef} className={styles.list} aria-label='自選商品' data-testid='watch-list'>
                     {shown.map((item, index) => (
                         <WatchRow
-                            key={item.contract.code}
+                            key={rowKeyOf(item.contract)}
                             item={item}
                             index={index}
                             tracker={tracker}
@@ -816,14 +836,15 @@ export function WatchlistPage() {
                             editKey={editKey}
                             metric={metric}
                             spark={spark}
-                            punished={punished.has(item.contract.code)}
-                            dragging={reorder?.dragging === item.contract.code}
+                            punished={item.contract.region !== 'US' && punished.has(item.contract.code)}
+                            dragging={reorder?.dragging === rowKeyOf(item.contract)}
                             gripDisabled={gripDisabled || !reorder}
                             grip={reorder?.grip ?? NOOP_GRIP}
                             onOpen={openRow}
                             onActions={openActions}
                             onRemove={askRemove}
                             onTicket={quickTicket}
+                            usClock={usClock}
                         />
                     ))}
                 </ul>
