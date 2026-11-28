@@ -144,6 +144,30 @@ describe('美股報價摘要列', () => {
         expect(all('us-trade-stats')[0]!.props['data-source']).toBe('snapshot');
     });
 
+    it('跨夜留著前一日盤後 tick、快照已是當日盤前：「參」取快照（與昨收一致），開高低量「—」，時間取快照', async () => {
+        // 合約檔是 11-20（五）收盤 188、適用 11-23；tick 是 11-23 盤後 19:59 美東（11-24 00:59Z）；快照是 11-24 08:00 美東盤前
+        const stale = { ...apple, us_reference: '188', reference_date: '2026-11-20' } as unknown as ContractInfo;
+        m.clock = { phase: 'pre', date: D, lastPost: PREV };
+        m.tick = usTick({ date: PREV, time: '19:59:00.000000', open: '187', high: '191', low: '186', total_volume: 900_000 },
+            { session: 'AfterHours', tradeDate: PREV, ts: Date.UTC(2026, 10, 24, 0, 59, 0), regular: '190', regularChg: '2', regularPct: '1.06', extClose: '190.40', extHigh: '190.5', extLow: '189.8' });
+        m.fetchSnap.mockResolvedValue(snapshot({ ts: Date.UTC(2026, 10, 24, 13, 0, 0), open: 0, high: 0, low: 0, close: 190, reference: 190, changePrice: 0, changeRate: 0, session: 'PreMarket', extClose: 191.9, totalVolume: 5000 }));
+        await render(stale);
+        expect(text('us-trade-last')).toBe('190.00');
+        expect(text('us-trade-change')).toBe('昨收');
+        expect(stats()).toEqual(['—', '—', '—', '—', '190.00']);
+        expect(all('us-trade-stats')[0]!.props['data-source']).toBe('snapshot');
+        expect(text('us-trade-time')).toBe('美東 08:00:00');
+    });
+
+    it('同一個交易日、快照時間比 tick 新：統計格取快照', async () => {
+        m.tick = usTick();
+        m.fetchSnap.mockResolvedValue(snapshot({ ts: Date.UTC(2026, 10, 24, 15, 20, 0), open: 189, high: 195, low: 187, totalVolume: 2_000_000 }));
+        await render();
+        expect(stats()).toEqual(['189.00', '195.00', '187.00', '200萬股', '190.00']);
+        expect(all('us-trade-stats')[0]!.props['data-source']).toBe('snapshot');
+        expect(text('us-trade-time')).toBe('美東 10:20:00');
+    });
+
     it('只有參考價：價格欄是合約參考價並標「參考價」；開高低量「—」', async () => {
         await render();
         expect(text('us-trade-last')).toBe('190.00');

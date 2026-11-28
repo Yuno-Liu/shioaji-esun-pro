@@ -5,7 +5,7 @@
 //   （時段界線重抓到新交易日、斷線後的舊 tick）時取快照；沒有 tick 時用快照（比照桌面 quote-board 的統計格補值）。
 //   主行是前一交易日收盤（昨收：盤前、夜盤）或沒有主價時一律「—」——隔天盤前不可顯示前一天的開高低。
 // - 量（股）：與開高低同一個來源的累計量；昨收時「—」。
-// - 參考價：pickUsReference（這個交易日的快照 reference，其次是確定適用的合約檔參考價；都沒有且沒成交時顯示合約檔參考價並附收盤日）。
+// - 參考價：pickUsReference（交易日取統計格來源的那一天；這個交易日的快照 reference，其次是確定適用的合約檔參考價；都沒有且沒成交時顯示合約檔參考價並附收盤日）。
 // - 時間：美東 HH:MM:SS（tick 的成交時間；用快照時是快照時間）。
 
 import { pickUsReference } from '../../hooks/use-us-snapshot';
@@ -43,15 +43,16 @@ export function usHeaderStats(
     snap: UsSnapshot | null | undefined,
     view: Pick<UsRowView, 'source' | 'prevClose'>,
 ): UsHeaderStats {
-    const ref = pickUsReference(tick, snap ?? null, contract);
-    const reference = pos(ref.price);
-    const referenceDate = reference !== undefined ? ref.date : null;
     const snapTime = snap?.ts ? nyDateTime(snap.ts * 1000).time || null : null;
     const tickTime = tick?.time ? tick.time.slice(0, 8) : null;
     const tickDate = usTickTradeDate(tick);
     // 快照比 tick 新：交易日較新，或同一天時間較新
     const snapNewer = !!(tick && snap?.tradeDate && (snap.tradeDate > tickDate
         || (snap.tradeDate === tickDate && snap.ts && tick.us?.ts && snap.ts > tick.us.ts)));
+    // 參考價的交易日跟著統計格的來源：快照較新時用快照的交易日（與主行 usSessionViewFor 的「昨收」一致）
+    const ref = pickUsReference(snapNewer ? { date: snap!.tradeDate } : tick, snap ?? null, contract);
+    const reference = pos(ref.price);
+    const referenceDate = reference !== undefined ? ref.date : null;
     const base = { reference, referenceDate };
     if (view.source === 'none' || view.source === 'reference') return { ...base, time: tickTime ?? snapTime, source: 'none' };
     if (!tick || snapNewer) {
