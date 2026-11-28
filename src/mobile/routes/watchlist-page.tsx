@@ -104,8 +104,8 @@ import { WatchIndexStrip } from '../components/watch-index-strip';
 import { loadFuturesList, loadHoldingsList, loadRankingList, loadSearchSheet, loadWatchEditControls, loadWatchListSheet, loadWatchSort } from '../lib/deferred-modules';
 import type { FuturesListId } from '../lib/futures-lists';
 import { navigate } from '../lib/hash-router';
-import { openTicket } from '../lib/mobile-store';
-import { displayCode, rowKeyOf, suggestionKey } from '../lib/product-key';
+import { notifyUnsupportedProduct, openTicket } from '../lib/mobile-store';
+import { displayCode, isValidProductKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
@@ -532,7 +532,12 @@ export function WatchlistPage() {
         });
     }, []);
 
+    // 白名單外的鍵（例如 US:AMPX+）不導覽：formatRoute 會輸出 #/trade，app.tsx 再換成上一次看的商品
     const openTrade = useCallback((code: string) => {
+        if (!isValidProductKey(code)) {
+            notifyUnsupportedProduct();
+            return;
+        }
         navigate({ name: 'trade', code });
     }, []);
     const openSearch = useCallback(() => {

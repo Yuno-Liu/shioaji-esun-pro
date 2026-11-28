@@ -68,6 +68,7 @@ vi.mock('../motion/haptics', () => ({ haptic: vi.fn(() => false) }));
 
 import { BottomSheet } from '../components/bottom-sheet';
 import { resetMultiSelectForTest } from '../components/watch-edit-controls';
+import { UNSUPPORTED_PRODUCT_TEXT } from '../lib/mobile-store';
 import { resetPunishedCodesForTest } from '../lib/regulatory-punish';
 import { resetWatchPrefsForTest, setWatchSparklineEnabled } from '../lib/watch-prefs';
 import { WatchlistProvider } from '../lib/watchlist-context';
@@ -245,6 +246,28 @@ describe('美股列', () => {
         await settleUntil(() => m.notify.mock.calls.length > 0);
         expect(removeSymbol.mock.calls.map(c => c[0])).toEqual(['US:AAPL']);
         expect(items().map(i => key(i.contract))).toEqual(['2330', '2317']);
+    });
+
+    it('白名單外的美股鍵（US:AMPX+）：點列、長按面板「開啟」都不導覽（不會開到上一次的商品），改發通知', async () => {
+        setWl({ items: [{ contract: tw('2330', '台積電') }, { contract: us('AMPX+', 'Ampx') }] });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            await render();
+            await click(inRow('US:AMPX+', 'watch-row-button')[0]!);
+            const btn = inRow('US:AMPX+', 'watch-row-button')[0]!;
+            await act(async () => { btn.props.onPointerDown({ pointerId: 1, pointerType: 'touch', button: 0, clientX: 10, clientY: 10 }); });
+            await act(async () => { vi.advanceTimersByTime(600); });
+        } finally {
+            vi.useRealTimers();
+        }
+        await click(view!.root.find(n => n.props.testId === 'watch-action-open' && typeof n.props.onClick === 'function'));
+        await settleUntil(() => m.notify.mock.calls.length >= 2, 2000);
+        expect(m.navigate).toHaveBeenCalledTimes(0);
+        expect(m.notify).toHaveBeenCalledTimes(2);
+        expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'info', body: UNSUPPORTED_PRODUCT_TEXT });
+        // 合法的鍵照常導覽
+        await click(inRow('2330', 'watch-row-button')[0]!);
+        expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2330' });
     });
 
     it('沒有「另有 N 檔美股」提示；清單只有美股時照常顯示列', async () => {

@@ -54,8 +54,8 @@ import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-mo
 import { CHART_PERIODS, DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
 import { formatRoute, navigate } from '../lib/hash-router';
-import { openTicket, setCurrentCode } from '../lib/mobile-store';
-import { isUsKey } from '../lib/product-key';
+import { notifyUnsupportedProduct, openTicket, setCurrentCode } from '../lib/mobile-store';
+import { isUsKey, isValidProductKey } from '../lib/product-key';
 import { changeAbsText } from '../lib/chart-readout';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
@@ -870,6 +870,12 @@ function TradeWithSwitch({ code }: { code: string }) {
 
     // replace：返回鍵回到進交易頁之前的畫面；目前商品（ui.currentCode）由 app.tsx 的路由 effect 與 TradeView 的正規代碼 effect 更新
     const selectCode = useCallback((next: string) => {
+        // 白名單外的鍵（例如 US:AMPX+）不導覽（#/trade 會被換成上一次的商品）：收起面板、發通知
+        if (!isValidProductKey(next)) {
+            closeSwitch();
+            notifyUnsupportedProduct();
+            return;
+        }
         refocusRef.current = { from: code, exited: false };
         closeSwitch();
         navigate({ name: 'trade', code: next }, { replace: true });
