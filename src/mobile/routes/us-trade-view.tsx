@@ -7,40 +7,33 @@
 // 版面：標頭「AAPL 名稱」（切換商品鍵，同台股）、交易所、☆（加入／移除自選，由交易頁以 star 傳入，用連動鍵）；
 //   主價列：一般盤價（usRowView：主價取一般盤，不取 tick.close）＋漲跌／漲跌幅，或「昨收」「參考價」；
 //   第二行：延長時段（盤前／盤後／夜盤 價 漲跌幅；盤後結束轉灰）、暫停交易、延遲／過時徽章。
-//   快照用上游 useUsSnapshot（fetchUsSnapshotShared：15 秒共用，美東時段界線換時段時重抓），回前景（resumeSeq 改變）再強制重抓一次；
+//   快照用 useMobileUsSnapshot（fetchUsSnapshotShared：15 秒共用；美東時段界線與回前景 resumeSeq 改變時強制重抓）；
 //   即時行情 useQuote('US:CODE')，合約就緒後才訂閱。
-// 插槽：chart、panel（第 2、3 期填入 K 線與明細），本期各顯示一行說明。
+// 插槽：chart、panel（呼叫端傳入時改用傳入的內容）。
+// 第 2 期：報價摘要列抽到 components/us/us-header.tsx（統計格、徽章、美東時間；快照改用帶狀態的 useMobileUsSnapshot）；
+//   chart 插槽預設為 components/us/us-chart.tsx（沿用 TradeChart，經 lib/chart-market.ts 轉接美股；週期、一般盤｜含盤前盤後）。
+// 第 3 期：panel 插槽預設為 components/us/us-panel.tsx（「最佳一檔｜明細」與行情狀態說明）。
 // 合約：快取沒有時只查這一檔的商品資訊（loadUsInfo），不下載整份美股清單（設計 §3：清單只在搜尋輸入英文字母時載入）。
 // 路由不改寫（US:AAPL 不會變成 AAPL）；合約載入後記入最近查看（US:AAPL）。合約載入失敗：「找不到商品或載入失敗」＋重試。
 
 import { ChevronDown } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { useQuote } from '../../hooks/use-stream';
-import { useUsMarketClock } from '../../hooks/use-us-market-clock';
-import { isNewerSnapshot, usSnapshotHasData, useUsSnapshot } from '../../hooks/use-us-snapshot';
+import { useEffect, useState, type ReactNode, type Ref } from 'react';
 import { getCachedContract, primeContract, useContract } from '../../lib/contracts-cache';
 import type { ContractInfo } from '../../lib/types/contract';
 import { getUsContractRecord, loadUsInfo, toUsContractInfo } from '../../lib/us/us-contracts';
-import { fetchUsSnapshotShared, type UsSnapshot } from '../../lib/us/us-history';
-import { getUsTickMeta } from '../../lib/us/us-quotes';
-import { fmtPct } from '../../lib/utils/format';
-import { US_FRESHNESS_LABEL, US_SUSPENDED_LABEL, usExtText } from '../components/us-row-meta';
-import { useResumeGate } from '../hooks/use-resume-gate';
+import { UsChart } from '../components/us/us-chart';
+import { UsQuoteHeader } from '../components/us/us-header';
 import { setCurrentCode } from '../lib/mobile-store';
 import { displayCode } from '../lib/product-key';
 import { recordRecentCode } from '../lib/recent-codes';
-import { usRowView } from '../lib/us-row-view';
 import * as styles from '../styles/trade.css';
-import * as wl from '../styles/watchlist.css';
 import { focusRing, pressable } from '../styles/primitives.css';
 import { InlineNote } from '../ui/inline-note';
 import { ShellSlot } from '../ui/shell-slots';
+import { UsPanel } from '../components/us/us-panel';
 
 /** 底部固定說明（手機規格 S1） */
 export const US_TRADE_NOTICE = '美股僅供看盤（手機版不提供美股下單）';
-/** 第 1 期插槽的說明 */
-export const US_CHART_PENDING = 'K 線將於後續版本提供';
-export const US_PANEL_PENDING = '明細將於後續版本提供';
 
 export interface UsTradeViewProps {
     /** 美股商品鍵（US:AAPL） */
@@ -73,66 +66,6 @@ async function loadUsContract(code: string): Promise<ContractInfo> {
     if (!contract.exchange) throw new Error(`查不到美股 ${c} 的交易所`);
     primeContract(contract);
     return contract;
-}
-
-function UsQuoteHeader({ code, contract }: { code: string; contract: ContractInfo | undefined }) {
-    // 合約就緒才訂閱：useQuote 的 effect 只依 code 重跑，合約較晚出現（重試成功、自選清單放進快取）時
-    // 由 null → code 觸發訂閱；也避免它在合約載入前自己呼叫 ensureContract（會下載整份美股清單）
-    const quote = useQuote(contract ? code : null, { narrow: true });
-    // 合約載入前不抓（enabled false）；載入後以合約的代碼與交易所抓
-    const snap = useUsSnapshot(contract ?? { code: displayCode(code), exchange: null }, !!contract);
-    // 回前景（ResumeGate 的 resumeSeq 改變）：useUsSnapshot 只在商品或美東時段改變時重抓，這裡強制重抓一次並與它取較新者
-    const resumeSeq = useResumeGate().resumeSeq;
-    const resumeSeqRef = useRef(resumeSeq);
-    const contractRef = useRef(contract);
-    contractRef.current = contract;
-    const [resumed, setResumed] = useState<UsSnapshot | null>(null);
-    useEffect(() => {
-        if (resumeSeq === resumeSeqRef.current) return;
-        resumeSeqRef.current = resumeSeq;
-        const c = contractRef.current;
-        if (!c) return;
-        let cancelled = false;
-        fetchUsSnapshotShared(c, Date.now(), { force: true })
-            // 晚回來的舊快照不蓋掉較新的那筆（同 useUsSnapshot）
-            .then(row => { if (!cancelled && row && usSnapshotHasData(row)) setResumed(prev => (prev && !isNewerSnapshot(row, prev) ? prev : row)); })
-            .catch(() => { /* 背景更新：失敗維持原本的顯示 */ });
-        return () => { cancelled = true; };
-    }, [resumeSeq]);
-    const latest = resumed && (!snap || isNewerSnapshot(resumed, snap)) ? resumed : snap;
-    const clock = useUsMarketClock();
-    const v = usRowView(contract ?? {}, quote?.tick, latest ?? undefined, clock);
-    const fmt = v.fmt!;
-    const freshness = getUsTickMeta(code)?.freshness;
-    const fresh = freshness ? US_FRESHNESS_LABEL[freshness] : undefined;
-    const arrow = v.dir === 'up' ? '▲' : v.dir === 'down' ? '▼' : '';
-    const change = v.changeNote ?? (v.chg !== undefined ? `${arrow}${fmt(Math.abs(v.chg))}${v.pct !== undefined ? ` (${fmtPct(v.pct)})` : ''}` : null);
-    const extDir = v.ext?.chg === undefined || v.ext.chg === 0 ? 'flat' : v.ext.chg > 0 ? 'up' : 'down';
-    return (
-        <>
-            <div className={styles.priceRow} data-testid='trade-price'>
-                <span className={`${styles.lastPrice} ${styles.dirText[v.dir]}`} data-testid='us-trade-last'>{v.close !== undefined ? fmt(v.close) : '—'}</span>
-                {change && (
-                    <span className={`${styles.change} ${styles.dirText[v.changeNote ? 'flat' : v.dir]}`} data-testid='us-trade-change'>{change}</span>
-                )}
-            </div>
-            {(v.ext || contract?.trading_suspended || fresh) && (
-                <div className={styles.infoRow} data-testid='us-trade-ext-row'>
-                    {v.ext && (
-                        <span
-                            className={`${wl.usExt} ${v.ext.closed ? wl.usExtClosed : styles.dirText[extDir]}`}
-                            data-testid='us-trade-ext'
-                            data-us-ext={v.ext.closed ? 'closed' : v.ext.session}
-                        >
-                            {usExtText(v.ext)}{v.ext.closed ? '（已收盤）' : ''}
-                        </span>
-                    )}
-                    {contract?.trading_suspended && <span className={styles.badge} data-testid='us-trade-suspended'>{US_SUSPENDED_LABEL}</span>}
-                    {fresh && <span className={styles.badge} data-testid='us-trade-fresh'>{`行情${fresh}`}</span>}
-                </div>
-            )}
-        </>
-    );
 }
 
 export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef, star, chart, panel }: UsTradeViewProps) {
@@ -208,10 +141,10 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
                             </div>
                         </div>
                     )
-                    : chart ?? <InlineNote tone='info'>{US_CHART_PENDING}</InlineNote>}
+                    : chart ?? <UsChart code={code} contract={contract} />}
             </div>
             <div data-testid='us-trade-panel-slot'>
-                {contract && (panel ?? <InlineNote tone='info'>{US_PANEL_PENDING}</InlineNote>)}
+                {contract && (panel ?? <UsPanel quoteKey={code} contract={contract} />)}
             </div>
 
             <ShellSlot slot='bottom'>

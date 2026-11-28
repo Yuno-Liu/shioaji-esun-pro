@@ -32,14 +32,15 @@ export function planHistory(entry: HistoryEntry | undefined, now: number, resume
 }
 
 const entries = new Map<string, HistoryEntry>();
-const keyOf = (code: string, period: ChartPeriod) => `${code}|${period}`;
+/** usExtended：美股含盤前盤後另記一組（鍵加 |ext），與一般盤的歷史不互相沿用 */
+const keyOf = (code: string, period: ChartPeriod, usExtended: boolean) => `${code}|${period}${usExtended ? '|ext' : ''}`;
 
-export function getHistoryEntry(code: string, period: ChartPeriod): HistoryEntry | undefined {
-    return entries.get(keyOf(code, period));
+export function getHistoryEntry(code: string, period: ChartPeriod, usExtended = false): HistoryEntry | undefined {
+    return entries.get(keyOf(code, period, usExtended));
 }
 
-export function setHistoryEntry(code: string, period: ChartPeriod, entry: HistoryEntry): void {
-    entries.set(keyOf(code, period), entry);
+export function setHistoryEntry(code: string, period: ChartPeriod, entry: HistoryEntry, usExtended = false): void {
+    entries.set(keyOf(code, period, usExtended), entry);
     // 只是快取索引：上限避免長時間使用累積
     if (entries.size > 200) entries.delete(entries.keys().next().value!);
 }
