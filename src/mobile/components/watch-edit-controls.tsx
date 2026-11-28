@@ -33,6 +33,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { deleteWatchlist } from '../../lib/shioaji';
 import { notify } from '../../lib/trade';
 import { emitWatchlistChanged } from '../../lib/watchlist-sync';
+import { displayCode, rowKeyOf } from '../lib/product-key';
 import { LIST_ORDER_KEY, orderLists, readListOrder } from '../lib/watch-list-order';
 import { useListReorder, type ListReorder } from '../lib/watch-reorder';
 import { getLatestMobileWatchlist, useMobileWatchlist, type MobileWatchlist } from '../lib/watchlist-context';
@@ -157,7 +158,7 @@ export function WatchEditTrailing({ code, label, gripDisabled, grip, onActions }
     const { on } = useMultiSelect();
     return (
         <span className={`${styles.rowTrailing} ${styles.trailingPair}`}>
-            <IconButton ariaLabel={`${code} 更多操作`} icon={MoreHorizontal} disabled={on} onClick={() => onActions(code)} testId='watch-more' />
+            <IconButton ariaLabel={`${displayCode(code)} 更多操作`} icon={MoreHorizontal} disabled={on} onClick={() => onActions(code)} testId='watch-more' />
             <button
                 type='button'
                 className={`${styles.grip} ${focusRing}`}
@@ -206,7 +207,7 @@ export interface RemoveSelectedResult {
 export async function removeSelected(get: () => MobileWatchlist, codes: readonly string[], onProgress: (removed: number) => void): Promise<RemoveSelectedResult> {
     const listId = get().activeListId;
     let removed = 0;
-    const has = (code: string) => get().items.some(i => i.contract.code === code);
+    const has = (code: string) => get().items.some(i => rowKeyOf(i.contract) === code);
     for (const code of codes) {
         const wl = get();
         if (wl.activeListId !== listId) return { removed, reason: '自選清單已切換' };
@@ -248,7 +249,7 @@ function RemoveConfirmSheet({ open, items, listName, disabled, run, onCancel, on
                 <ul className={`${edit.sheetList} ${edit.sheetListScroll}`} aria-label='要移除的商品' data-testid='watch-multi-confirm-list'>
                     {items.map(i => (
                         <li key={i.code} className={edit.sheetItem}>
-                            <span className={edit.itemName}>{`${i.code} ${i.name}`.trim()}</span>
+                            <span className={edit.itemName}>{`${displayCode(i.code)} ${i.name}`.trim()}</span>
                         </li>
                     ))}
                 </ul>
@@ -703,13 +704,13 @@ export function WatchEditTools({ confirmDelete, reducedMotion, onOrder }: { conf
     useEffect(() => { if (!multi.run) setMulti({ sel: new Set() }); }, [wl.activeListId]);
     // 清單裡消失的代碼移除
     useEffect(() => {
-        const now = new Set(wl.items.map(i => i.contract.code));
+        const now = new Set(wl.items.map(i => rowKeyOf(i.contract)));
         if ([...multi.sel].some(c => !now.has(c))) setMulti({ sel: new Set([...multi.sel].filter(c => now.has(c))) });
     }, [wl.items]);
 
     // 依清單順序列出已選的商品
     const picked = useMemo(
-        () => wl.items.filter(i => sel.has(i.contract.code)).map(i => ({ code: i.contract.code, name: i.contract.name ?? '' })),
+        () => wl.items.filter(i => sel.has(rowKeyOf(i.contract))).map(i => ({ code: rowKeyOf(i.contract), name: i.contract.name ?? '' })),
         [wl.items, sel],
     );
     const n = picked.length;
@@ -748,7 +749,7 @@ export function WatchEditTools({ confirmDelete, reducedMotion, onOrder }: { conf
                     aria-checked={allState}
                     className={`${styles.listTool} ${edit.toolOn} ${pressable} ${focusRing}`}
                     disabled={run !== null || !total}
-                    onClick={() => setMulti({ sel: allState === true ? new Set() : new Set(wl.items.map(i => i.contract.code)) })}
+                    onClick={() => setMulti({ sel: allState === true ? new Set() : new Set(wl.items.map(i => rowKeyOf(i.contract))) })}
                     data-testid='watch-select-all'
                 >
                     {allState === true ? <SquareCheck size={18} aria-hidden='true' focusable='false' />

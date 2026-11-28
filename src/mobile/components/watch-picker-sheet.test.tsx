@@ -236,3 +236,35 @@ describe('inList／pickSummary', () => {
         expect(pickSummary('2330', { added: 0, removed: 0, failed: [{ name: '觀察', add: true, reason: 'x' }] }).title).toBe('自選更新失敗');
     });
 });
+
+describe('美股（連動鍵 US:CODE）', () => {
+    const usContract = { code: 'AAPL', name: 'Apple', security_type: 'STK', exchange: 'NASDAQ', target_code: null, region: 'US' } as unknown as ContractInfo;
+    const fake = (items: { contract: ContractInfo }[]) => ({
+        activeListId: 'main',
+        items,
+        loading: false,
+        structureBusy: false,
+        addSymbol: vi.fn(async () => usContract),
+        removeSymbol: vi.fn(async () => undefined),
+    }) as unknown as MobileWatchlist;
+
+    it('目前清單：addSymbol("US:AAPL", undefined, contract)、removeSymbol("US:AAPL")', async () => {
+        const add = fake([]);
+        expect(await applyWatchPicks(add, usContract, [{ list: { id: 'main', name: '主要' }, add: true }])).toEqual({ added: 1, removed: 0, failed: [] });
+        expect(add.addSymbol).toHaveBeenCalledWith('US:AAPL', undefined, usContract);
+        const remove = fake([{ contract: usContract }]);
+        expect(await applyWatchPicks(remove, usContract, [{ list: { id: 'main', name: '主要' }, add: false }])).toEqual({ added: 0, removed: 1, failed: [] });
+        expect(remove.removeSymbol).toHaveBeenCalledWith('US:AAPL');
+        // 同代碼的台股成員不算同一檔
+        const twOnly = fake([{ contract: contract('AAPL') }]);
+        const r = await applyWatchPicks(twOnly, usContract, [{ list: { id: 'main', name: '主要' }, add: false }]);
+        expect(twOnly.removeSymbol).not.toHaveBeenCalled();
+        expect(r.failed).toHaveLength(1);
+    });
+
+    it('inList 比對市場：美股成員不等於同代碼台股', () => {
+        const list = { contracts: [{ code: 'AAPL', security_type: 'STK' as const, exchange: 'NASDAQ', region: 'US' as const }] };
+        expect(inList(list, { code: 'AAPL', security_type: 'STK', region: 'US' })).toBe(true);
+        expect(inList(list, { code: 'AAPL', security_type: 'STK' })).toBe(false);
+    });
+});

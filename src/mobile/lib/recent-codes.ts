@@ -1,9 +1,10 @@
 // src/mobile/lib/recent-codes.ts — 交易頁「最近查看」商品（切換商品面板空白查詢時顯示）
 //
-// 只是本機便利紀錄（localStorage 'sj-mobile-recent-codes'）：最多 RECENT_CODES_MAX 筆，最新在前、以代碼去重。
+// 只是本機便利紀錄（localStorage 'sj-mobile-recent-codes'）：最多 RECENT_CODES_MAX 筆，最新在前、以商品鍵去重。
+// code 是商品鍵（product-key.ts：台股裸代碼、美股 `US:AAPL`）；顯示時用 displayCode。
 // 讀寫一律 try/catch；解析失敗、形狀不對都當空清單，個別壞項目略過。不含任何交易資料。
 
-import { isValidProductCode } from './hash-router';
+import { normalizeProductKey } from './product-key';
 
 export const RECENT_CODES_KEY = 'sj-mobile-recent-codes';
 export const RECENT_CODES_MAX = 10;
@@ -18,8 +19,9 @@ export interface RecentCode {
 
 function sanitize(raw: unknown): RecentCode | null {
     if (!raw || typeof raw !== 'object') return null;
-    const { code, name, securityType } = raw as Record<string, unknown>;
-    if (typeof code !== 'string' || !isValidProductCode(code)) return null;
+    const { code: rawCode, name, securityType } = raw as Record<string, unknown>;
+    const code = typeof rawCode === 'string' ? normalizeProductKey(rawCode) : null;
+    if (!code) return null;
     const entry: RecentCode = { code, name: typeof name === 'string' ? name.slice(0, NAME_MAX) : '' };
     if (typeof securityType === 'string' && /^[A-Z]{1,8}$/.test(securityType)) entry.securityType = securityType;
     return entry;

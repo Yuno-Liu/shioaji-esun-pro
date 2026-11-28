@@ -17,6 +17,8 @@
 // - 方向四重呈現：面板著色（BottomSheet tone）、3px 方向色條、選中鍵實心＋Check、CTA 完整動作文字；
 //   ticket-direction 為視覺隱藏的 aria-live 宣告。買賣顏色只用 vars.color.up／down。
 // - 限價偏離提醒只提醒、不阻擋、不改價。
+// - 美股第二道防線（手機規格 S1；第一道是 openTicket 總閘、第三道是 src/lib 送單函式的拒絕）：ticket 是美股鍵或合約
+//   region 'US' 時不掛表單、不查合約，只顯示說明與關閉（ticket-us-blocked）。
 
 import { CircleX, Lock } from 'lucide-react';
 import { useEffect, useState } from 'react';
@@ -42,7 +44,8 @@ import {
     type PriceSource,
     type TicketFields,
 } from '../hooks/use-mobile-ticket';
-import { closeTicket, useMobileUi, type TicketRequest } from '../lib/mobile-store';
+import { closeTicket, US_NO_TRADE_TEXT, useMobileUi, type TicketRequest } from '../lib/mobile-store';
+import { isUsKey } from '../lib/product-key';
 import { formatNumber, formatToTick } from '../lib/num-format';
 import * as layout from '../styles/layout.css';
 import * as styles from '../styles/order-ticket.css';
@@ -137,18 +140,19 @@ export function blurFocusedField(): void {
 export function OrderTicketSheet() {
     const { ticket } = useMobileUi();
     const code = ticket?.code ?? null;
-    const contract = useContract(code);
+    const usCode = isUsKey(code);
+    const contract = useContract(usCode ? null : code);
     const [busy, setBusy] = useState(false);
     const [tone, setTone] = useState<TicketTone>(null);
     const [loadFailed, setLoadFailed] = useState(false);
 
     useEffect(() => {
         setLoadFailed(false);
-        if (!code) return;
+        if (!code || usCode) return;
         let alive = true;
         ensureContract(code).catch(() => { if (alive) setLoadFailed(true); });
         return () => { alive = false; };
-    }, [code]);
+    }, [code, usCode]);
 
     useEffect(() => {
         if (!ticket) {
@@ -157,6 +161,7 @@ export function OrderTicketSheet() {
         }
     }, [ticket]);
 
+    const usBlocked = ticket !== null && (usCode || contract?.region === 'US');
     const title = contract && ticket ? `${contract.code} ${contract.name}` : ticket ? `下單 ${ticket.code}` : '下單';
     return (
         <BottomSheet
@@ -165,11 +170,16 @@ export function OrderTicketSheet() {
             dismissible={!busy}
             title={title}
             testId='order-ticket-sheet'
-            tone={ticket && contract ? tone : null}
+            tone={ticket && contract && !usBlocked ? tone : null}
             detent='large'
         >
-            {ticket && contract && <TicketForm key={ticket.seq} ticket={ticket} contract={contract} onBusyChange={setBusy} onToneChange={setTone} />}
-            {ticket && !contract && (
+            {usBlocked && (
+                <InlineNote tone='info' testId='ticket-us-blocked' action={{ label: '關閉', onClick: closeTicket }}>
+                    {US_NO_TRADE_TEXT}
+                </InlineNote>
+            )}
+            {ticket && contract && !usBlocked && <TicketForm key={ticket.seq} ticket={ticket} contract={contract} onBusyChange={setBusy} onToneChange={setTone} />}
+            {ticket && !contract && !usBlocked && (
                 <p className={layout.placeholder}>{loadFailed ? '商品資料載入失敗，請關閉後再試。' : '商品資料載入中…'}</p>
             )}
         </BottomSheet>

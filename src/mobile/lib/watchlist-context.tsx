@@ -8,19 +8,13 @@
 //
 // 只能在 MobileShell（secure context）內掛載：非 secure context 不得讀取任何資料（R1）。
 //
-// 美股成員（contract.region 'US'，上游桌面支援）：手機版不支援美股（以裸代碼識別、只查台股快照與商品），
-// 這裡把它們從 items 濾掉，檔數放在 usHidden 讓自選頁提示。只濾顯示：hook 的寫入（加入、移除、
-// 調整順序、清單改名／刪除）都以 hook 內部狀態送出，伺服器上的美股成員不受影響。
+// 美股成員（contract.region 'US'）照常在 items 裡（手機版唯讀看盤）；列、移除、調整順序都以連動鍵
+// （product-key.ts rowKeyOf：台股裸代碼、美股 US:CODE）識別。
 
-import { createContext, createElement, useContext, useLayoutEffect, useMemo, type ReactNode } from 'react';
-import { useWatchlist, type WatchItem } from '../../hooks/use-watchlist';
+import { createContext, createElement, useContext, useLayoutEffect, type ReactNode } from 'react';
+import { useWatchlist } from '../../hooks/use-watchlist';
 
-export type MobileWatchlist = ReturnType<typeof useWatchlist> & {
-    /** 目前清單裡被隱藏（手機版不支援）的美股檔數 */
-    usHidden: number;
-};
-
-const isUs = (i: WatchItem) => i.contract.region === 'US';
+export type MobileWatchlist = ReturnType<typeof useWatchlist>;
 
 const WatchlistContext = createContext<MobileWatchlist | null>(null);
 
@@ -28,11 +22,8 @@ const WatchlistContext = createContext<MobileWatchlist | null>(null);
 let latest: MobileWatchlist | null = null;
 
 export function WatchlistProvider({ children }: { children?: ReactNode }) {
-    const wl = useWatchlist();
-    // 沒有美股時沿用 hook 的陣列（同一參考）；有美股時只在 hook 的 items 改變時重新過濾
-    const items = useMemo(() => (wl.items.some(isUs) ? wl.items.filter(i => !isUs(i)) : wl.items), [wl.items]);
-    // hook 每次 render 都回傳新物件，外層照舊每次組新的 value（下游依 items 等欄位 memo）
-    const value: MobileWatchlist = { ...wl, items, usHidden: wl.items.length - items.length };
+    // hook 每次 render 都回傳新物件，照舊每次提供新的 value（下游依 items 等欄位 memo）
+    const value: MobileWatchlist = useWatchlist();
     useLayoutEffect(() => { latest = value; });
     useLayoutEffect(() => () => { latest = null; }, []);
     return createElement(WatchlistContext.Provider, { value }, children);

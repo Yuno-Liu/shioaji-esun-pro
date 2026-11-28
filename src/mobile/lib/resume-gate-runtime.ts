@@ -12,6 +12,8 @@
 //   ①② 成立後才發出 ③ 委託 reconcileOrdersOnce() → 持倉 refreshTradingState('positions')
 //   與 ④ 目前商品（mobile-store 的 currentCode，經 contracts 快取取得合約）的 fetchSnapshots；
 //   以 nextResumeState() 推進，RESYNC_TIMEOUT_MS 逾時 → failed；③④ 失敗 → stale-data。
+//   目前商品是美股（region 'US'）：上游 fetchSnapshots 對美股一律拒絕，改在背景以 fetchUsSnapshotShared(…, { force: true })
+//   更新共用快照，④ 直接算完成（美股手機版只看盤、沒有下單，報價快照失敗不影響送單安全）。
 // - ③ 必須確認真的讀過：lib 的 refreshTradingState() 可能回傳其他範圍進行中的讀取，或在 1.5 秒冷卻內直接 resolve。
 //   讀完後以 queries[scope].updatedAt 確認完成時間不早於本週期開始，否則冷卻後重讀一次；仍不符合 → stale-data。
 // - 每個同步週期 ③ 每個範圍最多讀 MAX_READS_PER_SCOPE 次、④ 最多一次；活動監聽在第一筆算數的活動後立即解除，
@@ -35,8 +37,10 @@ import {
     refreshTradingState as libRefreshTradingState,
 } from '../../lib/trading-state';
 import type { ContractBase } from '../../lib/types/contract';
+import { fetchUsSnapshotShared as libFetchUsSnapshotShared } from '../../lib/us/us-history';
 import { notStarted } from './errors';
 import { getMobileUi } from './mobile-store';
+import { isUsKey } from './product-key';
 import {
     countsAsResumeActivity,
     INITIAL_RESUME_CHECKS,
@@ -115,6 +119,8 @@ export interface ResumeGateDeps {
     getCurrentCode(): string | null;
     getCachedContract(code: string): ContractBase | undefined;
     fetchSnapshots(contracts: ContractBase[]): Promise<unknown>;
+    /** 美股目前商品的快照（背景更新共用快照；結果不影響 ④） */
+    fetchUsSnapshot(contract: ContractBase): Promise<unknown>;
     resolveOrderConfirm(approved: boolean): void;
     /** bfcache 還原時重新載入頁面 */
     reload(): void;
@@ -147,6 +153,7 @@ function defaultDeps(): ResumeGateDeps {
         getCurrentCode: () => getMobileUi().currentCode,
         getCachedContract: code => libGetCachedContract(code),
         fetchSnapshots: contracts => libFetchSnapshots(contracts),
+        fetchUsSnapshot: contract => libFetchUsSnapshotShared(contract, Date.now(), { force: true }),
         resolveOrderConfirm: approved => libResolveOrderConfirm(approved),
         reload: () => { if (typeof location !== 'undefined') location.reload(); },
     };
@@ -324,6 +331,15 @@ function startReads(rt: Runtime, cycle: Cycle) {
     const code = deps.getCurrentCode();
     const contract = code ? deps.getCachedContract(code) : undefined;
     if (!contract) {
+        cycle.checks = { ...cycle.checks, snapshotSettled: 'ok' };
+        return;
+    }
+    if (contract.region === 'US' || isUsKey(code)) {
+        try {
+            void Promise.resolve(deps.fetchUsSnapshot(contract)).catch(() => undefined);
+        } catch {
+            // 美股快照只是背景更新
+        }
         cycle.checks = { ...cycle.checks, snapshotSettled: 'ok' };
         return;
     }

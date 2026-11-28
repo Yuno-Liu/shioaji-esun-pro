@@ -21,6 +21,7 @@ const m = vi.hoisted(() => ({
     openTicket: vi.fn(),
     openOrderAction: vi.fn(),
     fetchSnapshots: vi.fn(),
+    fetchUsSnapshots: vi.fn(),
     order: {
         placeStockOrder: vi.fn(),
         placeFuturesOrder: vi.fn(),
@@ -54,6 +55,11 @@ vi.mock('../../lib/shioaji', async importOriginal => ({
     ...(await importOriginal<typeof import('../../lib/shioaji')>()),
     fetchSnapshots: m.fetchSnapshots,
     ...m.order,
+}));
+// 美股排序快照（lib/watch-sort 分流）：測試決定結果，不發請求
+vi.mock('../../lib/us/us-history', async importOriginal => ({
+    ...(await importOriginal<typeof import('../../lib/us/us-history')>()),
+    fetchUsSnapshots: m.fetchUsSnapshots,
 }));
 vi.mock('../components/watch-index-strip', () => ({ WatchIndexStrip: () => null }));
 vi.mock('../lib/regulatory-punish', () => ({ usePunishedCodes: () => new Set<string>() }));
@@ -233,14 +239,18 @@ describe('自己的清單排序', () => {
         expect(m.openTicket).not.toHaveBeenCalled();
     });
 
-    it('清單含美股：排序快照只送台股（美股由 WatchlistProvider 濾掉），列也不含美股', async () => {
+    it('清單含美股：fetchSnapshots 只收到台股；美股快照失敗時台股照排、美股（US:AAPL）在最後', async () => {
         localStorage.setItem('sj-mobile-watch-sort-v1', JSON.stringify({ a: { key: 'price', dir: 'desc' } }));
+        m.fetchUsSnapshots.mockReset();
+        m.fetchUsSnapshots.mockRejectedValue(new Error('美股這個版本沒有即時行情'));
         m.wl = { ...m.wl, items: [...(m.wl.items as unknown[]), { contract: contract('AAPL', 'Apple', { exchange: 'NASDAQ', region: 'US' }) }] };
         resetWatchlistSegmentForTest();
         await render();
         expect(m.fetchSnapshots).toHaveBeenCalledTimes(1);
         expect((m.fetchSnapshots.mock.calls[0]![0] as ContractBase[]).map(c => c.code)).toEqual(['2317', '2330', 'TXFR1', '0050']);
-        expect(rowCodes()).toEqual(['TXFR1', '2330', '0050', '2317']);
+        expect(m.fetchUsSnapshots).toHaveBeenCalledTimes(1);
+        expect((m.fetchUsSnapshots.mock.calls[0]![0] as ContractBase[]).map(c => c.code)).toEqual(['AAPL']);
+        expect(rowCodes()).toEqual(['TXFR1', '2330', '0050', '2317', 'US:AAPL']);
         expect(textOf(all('watch-sort-basis')[0]!)).toMatch(/排序依據 \d\d:\d\d:\d\d/);
     });
 

@@ -126,6 +126,8 @@ export interface WatchSortProps {
 }
 
 const WATCH_SORT_FOOTER = '排序只改變這台裝置上的顯示順序，不會改動自選清單本身的順序；股價類排序依按下時的價格，之後不會自動重排。';
+/** 清單含美股時加在說明後面 */
+export const WATCH_SORT_US_NOTE = '美股以美元價格排序，不換匯。';
 
 /** 換清單時整個重新建立（偏好、排序依據都依清單 id） */
 export function WatchSort(props: WatchSortProps) {
@@ -188,7 +190,7 @@ function WatchSortInner({ listId, fixed = false, items, onOrder, basis, manualLa
             )}
             <BottomSheet open={open} onClose={() => setOpen(false)} title='排序' testId='watch-sort-sheet'>
                 <div className={styles.sheetBody}>
-                    <GroupedSection footer={footer}>
+                    <GroupedSection footer={items.some(i => i.contract.region === 'US') ? `${footer}${WATCH_SORT_US_NOTE}` : footer}>
                         {sortKeys(fixed).map(key => {
                             const active = key === pref.key;
                             const nextDir = active && key !== 'manual' ? nextSortPref(pref, key) : null;

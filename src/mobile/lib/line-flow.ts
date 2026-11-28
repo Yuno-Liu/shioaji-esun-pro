@@ -50,11 +50,12 @@ export const CONTINUOUS_END_SOD = 13 * H + 25 * 60;
 export const OPEN_AUCTION_WINDOW_S = 30;
 
 /**
- * 股票＋ETF 才提供（權證、指數、期貨、選擇權不提供）。
+ * 台股股票＋ETF 才提供（權證、指數、期貨、選擇權、美股不提供）。
  * 權證以 lib isWarrantContract 判斷：SDK 1.7 以前權證可能標成 STK，此時看代號編碼區間（上游 #394）。
  */
-export function lineFlowSupported(contract: { security_type?: string | null; code?: string } | null | undefined): boolean {
-    if (!contract || contract.security_type !== 'STK') return false;
+export function lineFlowSupported(contract: { security_type?: string | null; code?: string; region?: string | null } | null | undefined): boolean {
+    // 美股（region 'US'）不提供：逐筆來源（fetchHistoryTicks）只查台股
+    if (!contract || contract.security_type !== 'STK' || contract.region === 'US') return false;
     return !isWarrantContract({ security_type: contract.security_type, code: contract.code });
 }
 

@@ -7,6 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Action, StockOrderCond } from '../../lib/types/order';
 import type { MobileTab } from './hash-router';
+import { isUsKey, normalizeProductKey } from './product-key';
 
 /** 下單面板可帶入的股票單位：整股、盤中零股、盤後零股 */
 export type TicketLot = 'Common' | 'IntradayOdd' | 'Odd';
@@ -74,7 +75,7 @@ const CODE_KEY = 'sj-mobile-current-code';
 function loadCode(): string | null {
     try {
         const raw = typeof localStorage === 'undefined' ? null : localStorage.getItem(CODE_KEY);
-        return raw && /^[A-Za-z0-9._-]{1,32}$/.test(raw) ? raw : null;
+        return raw ? normalizeProductKey(raw) : null;
     } catch {
         return null;
     }
@@ -118,9 +119,30 @@ export function setActiveTab(tab: MobileTab): void {
     if (tab !== state.activeTab) set({ activeTab: tab });
 }
 
+/** 美股（`US:` 鍵）不提供下單時的說明（openTicket 通知、下單面板、美股交易頁共用） */
+export const US_NO_TRADE_TEXT = '美股僅供看盤，手機版不提供美股下單';
+/** 商品鍵不在手機白名單內（例如上游清單裡帶 `+` 的 US:AMPX+）時的說明 */
+export const UNSUPPORTED_PRODUCT_TEXT = '手機版不支援這檔商品，請在桌面版查看';
+
+// lib/trade 已在主 chunk；不靜態 import：這個 store 被大量單元測試直接載入，lib/trade 載入時會碰 window
+function notifyInfo(title: string, body: string): void {
+    void import('../../lib/trade')
+        .then(({ notify }) => notify({ kind: 'info', title, body }))
+        .catch(() => undefined);
+}
+
+/**
+ * 開交易頁的入口遇到白名單外的商品鍵時呼叫：呼叫端不導覽（formatRoute 對不合法的鍵輸出 #/trade，
+ * app.tsx 會再換成上一次看的商品），只發這則通知。
+ */
+export function notifyUnsupportedProduct(): void {
+    notifyInfo('不支援這檔商品', UNSUPPORTED_PRODUCT_TEXT);
+}
+
 /**
  * 開啟下單面板並帶入方向／價格。只開面板，**不會送單**；
  * 面板內仍需「預覽 → 確認面板滑動確認」才會送出。
+ * 美股總閘（手機規格 S1）：code 是美股鍵時不開面板，只發通知（所有下單入口都經過這裡）。
  */
 export function openTicket(req: {
     code: string;
@@ -131,6 +153,10 @@ export function openTicket(req: {
     cond?: TicketCond;
     daytradeShort?: boolean;
 }): void {
+    if (isUsKey(req.code)) {
+        notifyInfo('不提供美股下單', US_NO_TRADE_TEXT);
+        return;
+    }
     const ticket: TicketRequest = {
         code: req.code,
         action: req.action ?? null,

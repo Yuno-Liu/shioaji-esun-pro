@@ -1363,3 +1363,26 @@ describe('B3a 下單面板 v2 — S1 送出只有一條路', () => {
         expect(m.submit).toHaveBeenCalledTimes(1);
     });
 });
+
+describe('美股（手機規格 S1）：下單面板第二道防線', () => {
+    it('openTicket 美股鍵：總閘不開面板、通知說明；submitMobileOrder 0 次', async () => {
+        await render();
+        await act(async () => { openTicket({ code: 'US:AAPL', action: 'Buy', price: 190 }); });
+        expect(getMobileUi().ticket).toBeNull();
+        expect(byTestId('ticket-preview')).toHaveLength(0);
+        await vi.waitFor(() => expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ body: '美股僅供看盤，手機版不提供美股下單' })));
+        expect(m.submit).not.toHaveBeenCalled();
+    });
+
+    it('面板拿到美股合約（region US）：只顯示說明與關閉，沒有方向、價格、預覽', async () => {
+        h.contract = { code: 'AAPL', name: 'Apple', security_type: 'STK', exchange: 'NASDAQ', region: 'US', reference: 190, limit_up: 0, limit_down: 0 };
+        await open({ code: 'AAPL', action: 'Buy' });
+        expect(getMobileUi().ticket).not.toBeNull();
+        expect(text(one('ticket-us-blocked'))).toContain('美股僅供看盤，手機版不提供美股下單');
+        for (const id of ['ticket-preview', 'ticket-price', 'ticket-qty', 'ticket-account']) expect(byTestId(id)).toHaveLength(0);
+        expect(h.ladder).toBeNull();
+        await click('關閉');
+        expect(getMobileUi().ticket).toBeNull();
+        expect(m.submit).not.toHaveBeenCalled();
+    });
+});

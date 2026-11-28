@@ -8,8 +8,15 @@ import type { MobileWatchlist } from '../lib/watchlist-context';
 const m = vi.hoisted(() => ({
     searchProducts: vi.fn(),
     wl: null as unknown,
+    ensureUsContracts: vi.fn(async () => undefined),
 }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 輸入英文字母開頭（'zz'、'x'）時搜尋 hook 會載入美股代碼清單：以替身取代，不對 VITE_API_BASE 發出真的 GET
+vi.mock('../../lib/us/us-contracts', () => ({
+    ensureUsContracts: m.ensureUsContracts,
+    subscribeUsContracts: () => () => undefined,
+    usCatalogStatus: () => 'idle',
+}));
 vi.mock('../lib/watchlist-context', () => ({ useOptionalMobileWatchlist: () => m.wl }));
 
 import type { FocusProxy } from '../lib/focus-proxy';
@@ -134,6 +141,8 @@ describe('TradeSwitchSheet 搜尋', () => {
         await type('zz');
         await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS); });
         expect(json()).toContain('搜尋失敗，請稍後再試。');
+        // 美股清單的載入走替身（不是真的 ensureUsContracts → apiGet）
+        expect(m.ensureUsContracts).toHaveBeenCalled();
         await type('zzz');
         await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS); });
         expect(json()).toContain('找不到符合的商品。');

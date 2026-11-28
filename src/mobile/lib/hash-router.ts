@@ -7,10 +7,13 @@
 // 解析與組字串是純函式；useHashRoute() 只訂閱 hashchange。
 
 import { useSyncExternalStore } from 'react';
+import { isUsKey, isValidProductCode, normalizeProductKey } from './product-key';
+
+export { isValidProductCode };
 
 export type MobileRoute =
     | { name: 'watchlist' }
-    /** code 為 null：交易分頁尚未選商品（例如直接點底部「交易」） */
+    /** code：商品鍵（台股裸代碼、美股 `US:AAPL`，見 product-key.ts）；null＝交易分頁尚未選商品（例如直接點底部「交易」） */
     | { name: 'trade'; code: string | null }
     /** 底部分頁「市場」：flow＝產業流向（#/market）、signals＝盤中異動（#/market/signals） */
     | { name: 'market'; segment: MarketSegment }
@@ -36,13 +39,6 @@ export function lastMarketSegment(): MarketSegment {
 }
 
 export const DEFAULT_ROUTE: MobileRoute = { name: 'watchlist' };
-
-/** 商品代碼白名單：英數與 . _ -，最長 32 字（防止任意字串進入 API 查詢） */
-const CODE_RE = /^[A-Za-z0-9._-]{1,32}$/;
-
-export function isValidProductCode(code: string): boolean {
-    return CODE_RE.test(code);
-}
 
 function decode(segment: string): string | null {
     try {
@@ -75,7 +71,8 @@ export function parseHash(hash: string): MobileRoute {
             if (rest.length === 0) return { name: 'trade', code: null };
             if (rest.length > 1) return { name: 'trade', code: null };
             const code = decode(rest[0]!);
-            return { name: 'trade', code: code && isValidProductCode(code) ? code : null };
+            // 美股鍵正規化成大寫（#/trade/US%3Aaapl → US:AAPL）；台股裸代碼原樣
+            return { name: 'trade', code: code ? normalizeProductKey(code) : null };
         }
         default:
             return DEFAULT_ROUTE;
@@ -85,7 +82,10 @@ export function parseHash(hash: string): MobileRoute {
 /** 路由 → hash 字串（含 #） */
 export function formatRoute(route: MobileRoute): string {
     if (route.name === 'trade') {
-        return route.code && isValidProductCode(route.code) ? `#/trade/${encodeURIComponent(route.code)}` : '#/trade';
+        const key = route.code ? normalizeProductKey(route.code) : null;
+        if (!key) return '#/trade';
+        // 美股鍵的冒號不編碼（#/trade/US:AAPL）；代碼本身已在白名單內
+        return isUsKey(key) ? `#/trade/${key}` : `#/trade/${encodeURIComponent(key)}`;
     }
     if (route.name === 'market') return route.segment === 'signals' ? '#/market/signals' : '#/market';
     return `#/${route.name}`;

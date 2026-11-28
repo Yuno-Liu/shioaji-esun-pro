@@ -19,6 +19,8 @@
 // 標頭的「代碼 名稱」是切換商品鍵（trade-switch；精簡標頭顯示時另有 trade-compact-switch）：開 TradeSwitchSheet 搜尋並切換，
 // 以 replace 導覽（返回鍵回到進交易頁之前的畫面）；只做查詢與導覽，不開下單面板。合約載入後記入「最近查看」（lib/recent-codes）。
 // code 來自 hash 路由（已過濾不合法代碼）；null＝尚未選商品。合約解析出的正規代碼與路由不同（小寫、舊指數代碼）時改寫路由。
+// 美股（code 是 US:CODE）：改掛延遲載入的 routes/us-trade-view.tsx（唯讀看盤，沒有任何下單入口；手機規格 S1），台股 TradeView 不經手、
+// 不改寫路由。切換商品面板與 ☆ 共用。
 // 交易狀態（委託、持倉）只由葉節點訂閱：圖上的線、五檔的委託標記、持倉摘要（稽核 P2）；持倉市價重估不重繪標頭、五檔與圖表。
 
 import { ChevronDown, Star } from 'lucide-react';
@@ -52,7 +54,8 @@ import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-mo
 import { CHART_PERIODS, DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
 import { formatRoute, navigate } from '../lib/hash-router';
-import { openTicket, setCurrentCode } from '../lib/mobile-store';
+import { notifyUnsupportedProduct, openTicket, setCurrentCode } from '../lib/mobile-store';
+import { isUsKey, isValidProductKey } from '../lib/product-key';
 import { changeAbsText } from '../lib/chart-readout';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
@@ -61,6 +64,7 @@ import { recordRecentCode } from '../lib/recent-codes';
 import { usePunishedCodes, usePunishedListLoaded } from '../lib/regulatory-punish';
 import { orderLists } from '../lib/watch-list-order';
 import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
+import { loadUsTradeView } from './load-us-trade-view';
 import * as controls from '../styles/controls.css';
 import * as layout from '../styles/layout.css';
 import { fill, focusRing, pressable } from '../styles/primitives.css';
@@ -201,6 +205,11 @@ const resetChipsSheet = () => { TradeChipsSheet.reset(); };
 const WatchPickerSheet = retryableLazy(() => loadWatchPickerSheet().then(m => m.WatchPickerSheet), 'WatchPickerSheet');
 const resetWatchPicker = () => { WatchPickerSheet.reset(); };
 
+// 美股交易頁（唯讀看盤）：只有美股路由才 import（不閒置預載）；載入失敗以「載入失敗」＋［重試］顯示在頁面內容區。
+const UsTradeView = retryableLazy(() => loadUsTradeView().then(m => m.UsTradeView), 'UsTradeView');
+const resetUsTradeView = () => { UsTradeView.reset(); };
+const usStar = (contract: ContractInfo | undefined) => <WatchStar contract={contract} />;
+
 type StatKey = 'open' | 'high' | 'low' | 'reference' | 'avg' | 'total' | 'last' | 'amount';
 
 const STAT_LABEL: Record<StatKey, string> = { open: '開', high: '高', low: '低', reference: '參', avg: '均', total: '總', last: '單', amount: '額' };
@@ -318,12 +327,13 @@ export function watchStarBlocked(
     return null;
 }
 
-/** 含這個商品的清單（serverLists[].contracts 以代碼＋商品類別比對） */
-export function listsWithContract<L extends { contracts: readonly { code: string; security_type: string | null }[] }>(
+/** 含這個商品的清單（serverLists[].contracts 以代碼＋商品類別＋市場比對：台股 AAPL 與美股 AAPL 不同） */
+export function listsWithContract<L extends { contracts: readonly { code: string; security_type: string | null; region?: string | null }[] }>(
     lists: readonly L[],
-    contract: Pick<ContractInfo, 'code' | 'security_type'> | undefined,
+    contract: Pick<ContractInfo, 'code' | 'security_type' | 'region'> | undefined,
 ): L[] {
-    return contract ? lists.filter(l => l.contracts.some(c => c.code === contract.code && c.security_type === contract.security_type)) : [];
+    const us = contract?.region === 'US';
+    return contract ? lists.filter(l => l.contracts.some(c => c.code === contract.code && c.security_type === contract.security_type && (c.region === 'US') === us)) : [];
 }
 
 /** ☆ 的無障礙名稱：所在清單（或未加入），停用時附原因 */
@@ -860,6 +870,12 @@ function TradeWithSwitch({ code }: { code: string }) {
 
     // replace：返回鍵回到進交易頁之前的畫面；目前商品（ui.currentCode）由 app.tsx 的路由 effect 與 TradeView 的正規代碼 effect 更新
     const selectCode = useCallback((next: string) => {
+        // 白名單外的鍵（例如 US:AMPX+）不導覽（#/trade 會被換成上一次的商品）：收起面板、發通知
+        if (!isValidProductKey(next)) {
+            closeSwitch();
+            notifyUnsupportedProduct();
+            return;
+        }
         refocusRef.current = { from: code, exited: false };
         closeSwitch();
         navigate({ name: 'trade', code: next }, { replace: true });
@@ -867,8 +883,16 @@ function TradeWithSwitch({ code }: { code: string }) {
 
     return (
         <>
-            {/* 換商品時整頁重建（圖表、五檔、明細內部狀態一併重設） */}
-            <TradeView key={code} code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} />
+            {/* 換商品時整頁重建（圖表、五檔、明細內部狀態一併重設）；美股改掛唯讀的美股交易頁 */}
+            {isUsKey(code)
+                ? (
+                    <ModuleErrorBoundary key={code} onRetry={resetUsTradeView} fallback={props => <ModuleLoadError {...props} testId='us-trade-load-error' />}>
+                        <Suspense fallback={<Skeleton label='美股頁面載入中…' rows={4} testId='us-trade-loading' />}>
+                            <UsTradeView code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} star={usStar} />
+                        </Suspense>
+                    </ModuleErrorBoundary>
+                )
+                : <TradeView key={code} code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} />}
             {sheetMounted && (
                 <TradeSwitchSheet
                     open={switchOpen}
