@@ -104,7 +104,7 @@ vi.mock('../../lib/esun/stream', () => ({ getEsunStreamStatus: () => 'live' }));
 vi.mock('../../lib/stream', () => ({ getLastHeartbeat: () => 0, streamConnectionEpoch: () => 3 }));
 vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
 vi.mock('../../hooks/use-monitor-resource', () => ({ useMonitorResource: () => ({ data: m.usage, error: '', updated: null, base: '' }) }));
-vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info }));
+vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info, knownServerInfo: () => m.info }));
 // 伺服器卡把 health 讀取登記給前景憑證提醒（lib/ca-expiry-check.ts）；這裡只需原樣傳回，不載入提醒模組的相依
 vi.mock('../lib/ca-expiry-check', () => ({ shareHealth: m.shareHealth }));
 vi.mock('../../lib/shioaji', () => ({
@@ -1684,5 +1684,221 @@ describe('AccountPage realized P&L：永豐沖銷明細（tw-pnl-detail，延遲
         expect(allByTestId('pnl-tw-detail')).toHaveLength(0);
         expect(m.fetchTwProfitDetail).toHaveBeenCalledTimes(1);
         resetOnDemandForTest();
+    });
+});
+
+// 永豐交易額度的服務時段（正式環境 08:30–15:00）與帳務查詢的暫時性錯誤：中性說明（role=status、不是 styles.warning），
+// 未分類的錯誤維持警示（role=alert）；模擬環境與玉山帳戶不分類。時間以 Date.UTC 建立（台北 = UTC+8），只假造 Date。
+describe('AccountPage 永豐服務時段與暫時性錯誤', () => {
+    const tw = (day: number, h: number, min = 0) => Date.UTC(2026, 10, day, h - 8, min); // 2026-11-27 週五
+    const LIMITS = {
+        trading_limit: 1_000_000, trading_used: 200_000, trading_available: 800_000,
+        margin_limit: 500_000, margin_used: 0, margin_available: 500_000, short_limit: 0, short_used: 0, short_available: 0,
+    };
+    const T503 = '503 Service Unavailable';
+    const AS400 = '500 Query error: QCredit:Query fail{no AS400Query Connection (RouteID=M|N, WebID=094, MachineID=H05)}';
+    const setNow = (ms: number) => vi.setSystemTime(ms);
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        m.info = { version: '1.7.10', simulation: false };
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('正式環境時段外：不查額度、中性說明、重新整理停用，沒有錯誤或「模擬環境」說明', async () => {
+        setNow(tw(27, 16));
+        m.fetchTradingLimits.mockResolvedValue(LIMITS);
+        await render();
+        expect(m.fetchTradingLimits).not.toHaveBeenCalled();
+        const notice = byTestId('limits-notice');
+        expect(textOf(notice)).toBe('非交易時段無交易額度資料（交易日 08:30–15:00 提供）');
+        expect(notice.props.role).toBe('status');
+        expect(notice.props['data-notice']).toBe('closed');
+        expect(allByTestId('limits-empty')).toHaveLength(0);
+        expect(allByTestId('limits-today')).toHaveLength(0);
+        expect(text()).not.toContain('查詢失敗');
+        expect(byTestId('limits-refresh').props.disabled).toBe(true);
+        await click('limits-refresh');
+        expect(m.fetchTradingLimits).not.toHaveBeenCalled();
+    });
+
+    it('時段內照常查；收盤後重新進頁面：列出今天的上一份並標示非即時（主值不當成今日剩餘）', async () => {
+        setNow(tw(27, 14, 59));
+        m.fetchTradingLimits.mockResolvedValue(LIMITS);
+        await render();
+        expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
+        expect(textOf(byTestId('limits-today-value'))).toBe('$800,000');
+        expect(allByTestId('limits-notice')).toHaveLength(0);
+        await act(async () => view!.unmount());
+        setNow(tw(27, 15, 1));
+        await render();
+        expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
+        expect(allByTestId('limits-today')).toHaveLength(0);
+        expect(textOf(byTestId('limits-values'))).toContain('$800,000 / $1,000,000');
+        expect(textOf(byTestId('limits-notice'))).toMatch(/^非交易時段無交易額度資料（交易日 08:30–15:00 提供） 以下為 14:59(:00)? 的資料，非即時。$/);
+        // 隔日（仍在時段外）：前一天的額度已重設，不再列出
+        await act(async () => view!.unmount());
+        setNow(tw(28, 9));
+        await render();
+        expect(allByTestId('limits-values')).toHaveLength(0);
+        expect(textOf(byTestId('limits-notice'))).toBe('非交易時段無交易額度資料（交易日 08:30–15:00 提供）');
+    });
+
+    it('模式未知時不查也不顯示錯誤（顯示查詢中）', async () => {
+        m.info = undefined;
+        setNow(tw(27, 10));
+        await render();
+        expect(m.fetchTradingLimits).not.toHaveBeenCalled();
+        expect(text()).toContain('交易額度查詢中…');
+        expect(allByTestId('limits-notice')).toHaveLength(0);
+        expect(text()).not.toContain('查詢失敗');
+    });
+
+    it('模擬環境時段外照常查', async () => {
+        m.info = { version: '1.7.10', simulation: true };
+        setNow(tw(28, 23));
+        await render();
+        expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
+        expect(allByTestId('limits-notice')).toHaveLength(0);
+    });
+
+    it('玉山帳戶在正式環境時段外照常查，沒有時段說明', async () => {
+        m.accounts = { accounts: [esunStock, fut], selectedStock: esunStock, selectedFutures: fut, loaded: true, loadError: false };
+        setNow(tw(27, 20));
+        await render();
+        expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
+        expect(allByTestId('limits-notice')).toHaveLength(0);
+    });
+
+    it('券商回時段錯誤／AS400 未連線：中性說明（附原始訊息）；其他錯誤仍是警示', async () => {
+        setNow(tw(27, 10));
+        m.fetchTradingLimits.mockRejectedValueOnce(new Error('500 Query error: QCredit:Query fail{StartTime=83000, EndTime=150000}'));
+        await render();
+        expect(byTestId('limits-notice').props['data-notice']).toBe('closed');
+        expect(textOf(byTestId('limits-notice'))).toContain('券商回應：500 Query error');
+        expect(text()).not.toContain('交易額度查詢失敗');
+
+        setNow(tw(27, 10) + TRADING_LIMITS_MIN_REFRESH_MS);
+        m.fetchTradingLimits.mockRejectedValueOnce(new Error(AS400));
+        await click('limits-refresh');
+        expect(textOf(byTestId('limits-notice'))).toBe(`券商額度服務目前未開放（券商回應：${AS400}）`);
+        expect(byTestId('limits-notice').props.title).toBe(AS400);
+        expect(text()).not.toContain('交易額度查詢失敗');
+
+        setNow(tw(27, 10) + TRADING_LIMITS_MIN_REFRESH_MS * 2);
+        m.fetchTradingLimits.mockRejectedValueOnce(new Error('limits down'));
+        await click('limits-refresh');
+        expect(allByTestId('limits-notice')).toHaveLength(0);
+        expect(text()).toContain('交易額度查詢失敗');
+        expect(text()).toContain('limits down');
+    });
+
+    it('交割：503 是中性說明（附原始訊息），未分類的錯誤是警示', async () => {
+        m.fetchSettlements.mockReset().mockRejectedValue(new Error(T503));
+        await render();
+        const hint = byTestId('settle-error');
+        expect(hint.props.role).toBe('status');
+        expect(hint.props['data-hint']).toBe('temporary');
+        expect(textOf(hint)).toBe(`券商交割暫時查不到資料，稍後再試（券商回應：${T503}）`);
+        await act(async () => view!.unmount());
+        resetAccountPageCacheForTest();
+        m.fetchSettlements.mockReset().mockRejectedValue(new Error('settle down'));
+        await render();
+        expect(byTestId('settle-error').props.role).toBe('alert');
+        expect(textOf(byTestId('settle-error'))).toBe('settle down');
+    });
+
+    it('交割：模擬環境與玉山帳戶不分類（仍是警示）', async () => {
+        m.info = { version: '1.7.10', simulation: true };
+        m.fetchSettlements.mockReset().mockRejectedValue(new Error(T503));
+        await render();
+        expect(byTestId('settle-error').props.role).toBe('alert');
+        await act(async () => view!.unmount());
+        resetAccountPageCacheForTest();
+        m.info = { version: '1.7.10', simulation: false };
+        m.accounts = { accounts: [esunStock, fut], selectedStock: esunStock, selectedFutures: fut, loaded: true, loadError: false };
+        await render();
+        expect(byTestId('settle-error').props.role).toBe('alert');
+        expect(textOf(byTestId('settle-error'))).toBe(T503);
+    });
+
+    it('期貨保證金：lib 已分類（errorKind）是中性說明，未分類維持原樣', async () => {
+        const stockFunds = (m.trading.funds as unknown[])[0];
+        m.trading = { ...m.trading, funds: [
+            stockFunds,
+            { account: fut, error: '券商保證金暫時查不到資料，稍後再試，保留此帳戶上次資料', rawError: T503, errorKind: 'temporary', updatedAt: Date.now() },
+        ] };
+        await render();
+        const hint = byTestId('funds-futures-hint');
+        expect(hint.props.role).toBe('status');
+        expect(textOf(hint)).toBe(`券商保證金暫時查不到資料，稍後再試，保留此帳戶上次資料（券商回應：${T503}）`);
+        await act(async () => view!.unmount());
+        m.trading = { ...m.trading, funds: [
+            stockFunds,
+            { account: fut, error: '保證金查詢失敗，保留此帳戶上次資料', rawError: 'boom', updatedAt: Date.now() },
+        ] };
+        await render();
+        expect(allByTestId('funds-futures-hint')).toHaveLength(0);
+        expect(text()).toContain('保證金查詢失敗，保留此帳戶上次資料');
+    });
+
+    it('已實現損益：永豐的 6044（裸 500）是中性說明；期貨的真錯誤仍是警示', async () => {
+        m.fetchProfitLoss.mockImplementation(async (market: string) => {
+            if (market === 'S') throw new Error('500 Internal Server Error');
+            throw new Error('期貨逾時');
+        });
+        m.fetchProfitLossSummary.mockImplementation(async (market: string) => {
+            if (market === 'S') throw new Error('500 Internal Server Error');
+            throw new Error('期貨逾時');
+        });
+        await render();
+        await click('account-pnl-toggle');
+        const hints = allByTestId('pnl-hint');
+        expect(hints).toHaveLength(1); // 明細與彙總同一句只列一次
+        expect(textOf(hints[0]!)).toBe('永豐證券：券商損益暫時查不到資料，稍後再試（券商回應：500 Internal Server Error）');
+        expect(hints[0]!.props.role).toBe('status');
+        expect(text()).toContain('永豐期貨損益明細查詢失敗：期貨逾時');
+        expect(textOf(byTestId('pnl-incomplete'))).toBe('部分帳戶查詢失敗，合計只含成功的帳戶。');
+    });
+
+    it('已實現損益：只有暫時性失敗時合計說明是中性；模擬環境不分類', async () => {
+        m.fetchProfitLoss.mockImplementation(async (market: string) => {
+            if (market === 'S') throw new Error(T503);
+            return [];
+        });
+        m.fetchProfitLossSummary.mockImplementation(async (market: string) => {
+            if (market === 'S') throw new Error(T503);
+            return pnlSum(0, 0);
+        });
+        await render();
+        await click('account-pnl-toggle');
+        expect(textOf(byTestId('pnl-incomplete'))).toBe('部分帳戶暫時查不到資料，合計只含成功的帳戶。');
+        expect(byTestId('pnl-incomplete').props.role).toBe('status');
+        expect(text()).not.toContain('損益明細查詢失敗');
+        await act(async () => view!.unmount());
+        resetAccountPageCacheForTest();
+        m.info = { version: '1.7.10', simulation: true };
+        await render();
+        await click('account-pnl-toggle');
+        expect(allByTestId('pnl-hint')).toHaveLength(0);
+        expect(text()).toContain(`永豐證券損益明細查詢失敗：${T503}`);
+    });
+
+    it('預收：AS400 未連線是中性說明（服務未開放），未分類的錯誤仍是警示', async () => {
+        m.fetchStockReserveSummary.mockReset().mockRejectedValue(new Error(AS400));
+        m.fetchStockReserveDetail.mockReset().mockRejectedValue(new Error(AS400));
+        m.fetchEarmarkingDetail.mockReset().mockRejectedValue(new Error(AS400));
+        await render();
+        await click('account-reserve-toggle');
+        const hint = byTestId('reserve-error');
+        expect(hint.props.role).toBe('status');
+        expect(hint.props['data-hint']).toBe('unavailable');
+        expect(textOf(hint)).toBe(`券商預收服務目前未開放（券商回應：${AS400}）`);
+        await act(async () => view!.unmount());
+        resetAccountPageCacheForTest();
+        m.fetchStockReserveSummary.mockReset().mockRejectedValue(new Error('reserve down'));
+        await render();
+        await click('account-reserve-toggle');
+        expect(byTestId('reserve-error').props.role).toBe('alert');
+        expect(textOf(byTestId('reserve-error'))).toBe('預收資訊查詢失敗：reserve down');
     });
 });

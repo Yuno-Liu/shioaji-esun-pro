@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ fetchTradingLimits: vi.fn() }));
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: m.fetchTradingLimits }));
+// 永豐額度的時段閘門：模擬環境隨時可查（時段行為見 use-trading-limits-window.test.tsx）
+vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => ({ simulation: true }), knownServerInfo: () => ({ simulation: true }) }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: [], queries: { orders: { updatedAt: null } } }) }));
 
 import {
@@ -35,7 +37,7 @@ describe('loadTradingLimits', () => {
         m.fetchTradingLimits.mockResolvedValue(LIMITS);
         await Promise.all([loadTradingLimits(stock), loadTradingLimits(stock)]);
         expect(m.fetchTradingLimits).toHaveBeenCalledOnce();
-        expect(m.fetchTradingLimits).toHaveBeenCalledWith({ broker_id: 'BRK', account_id: '0000001' });
+        expect(m.fetchTradingLimits).toHaveBeenCalledWith({ broker_id: 'BRK', account_id: '0000001' }, expect.any(Function));
         expect(getTradingLimitsState(stock)).toMatchObject({ data: LIMITS, error: null, loading: false, updatedAt: t });
         t += TRADING_LIMITS_TTL_MS - 1;
         await loadTradingLimits(stock);

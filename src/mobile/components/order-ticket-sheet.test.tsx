@@ -28,7 +28,10 @@ const h = vi.hoisted(() => {
         positions: [] as unknown[],
         positionsLoaded: true,
         trades: [] as unknown[],
-        limits: { data: null, error: null, loading: false, updatedAt: null } as { data: unknown; error: string | null; loading: boolean; updatedAt: number | null },
+        limits: { data: null, error: null, loading: false, updatedAt: null } as {
+            data: unknown; error: string | null; loading: boolean; updatedAt: number | null;
+            gate?: 'open' | 'closed' | 'unknown'; notice?: 'closed' | 'unavailable' | null;
+        },
         limitsAccount: undefined as unknown,
         ladder: null as Record<string, unknown> | null,
     };
@@ -759,6 +762,24 @@ describe('OrderTicketSheet — 信用交易（整股）', () => {
         h.limits = { data: null, error: 'boom', loading: false, updatedAt: null };
         await rerender();
         expect(text(one('ticket-limit'))).toContain('無法取得');
+    });
+
+    it('剩餘額度：永豐時段外／服務未開放是「—」＋中性說明（不列快取中的上一份）；模式未知顯示讀取中', async () => {
+        h.limits = { data: stockLimits(), error: null, loading: false, updatedAt: 1, gate: 'closed', notice: 'closed' };
+        await open({ code: '2330', action: 'Buy' });
+        let limit = text(one('ticket-limit'));
+        expect(limit).toContain('—');
+        expect(limit).toContain('非交易時段無交易額度資料（交易日 08:30–15:00 提供）');
+        expect(limit).not.toContain('300,000');
+        expect(limit).not.toContain('無法取得');
+        h.limits = { data: null, error: '500 Query error: QCredit:Query fail{no AS400Query Connection}', loading: false, updatedAt: null, gate: 'open', notice: 'unavailable' };
+        await rerender();
+        limit = text(one('ticket-limit'));
+        expect(limit).toContain('券商額度服務目前未開放');
+        expect(limit).not.toContain('無法取得');
+        h.limits = { data: null, error: null, loading: false, updatedAt: null, gate: 'unknown', notice: null };
+        await rerender();
+        expect(text(one('ticket-limit'))).toContain('讀取中');
     });
 
     it('交易成本列（估）：依方向與信用條件組字；市價不估', async () => {

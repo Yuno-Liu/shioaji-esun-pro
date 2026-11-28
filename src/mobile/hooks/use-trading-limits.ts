@@ -14,10 +14,20 @@
 //   - 只在頁面可見時查；隱藏期間的事件記下，回到可見時補查一次。
 //   期貨帳戶與玉山帳戶不因事件重查（玉山不另發請求，剩餘以 hooks/use-esun-limit-estimate 就地估算）。
 //   第一次讀到委託（queries.orders.updatedAt 由 null 變有值）只當基準，不觸發。
+// - 永豐服務時段閘門（比照桌面 bottom-dock-account 的 limitsEnabled／guard）：正式環境的 QCredit 只在交易日
+//   08:30–15:00（lib/tw-query-window TRADING_LIMITS_WINDOW）有服務，時段外不送查詢（TTL、手動、委託事件重查都一樣），
+//   畫面以 notice 'closed' 顯示中性說明；時段開始時 useTwQueryWindow 的邊界計時器讓掛載中的畫面自動查一次（不輪詢）。
+//   模擬環境隨時可查；模式未知（server info 尚未取得）時不查也不顯示錯誤，得知後再決定。送出當下以 beforeDispatch
+//   再確認一次（React 狀態可能比牆鐘晚），時段外丟 TRADING_LIMITS_NOT_SENT 不送。券商回的時段錯誤／AS400 未連線
+//   （classifyBrokerQueryError）同樣轉成 notice，不當成錯誤。玉山額度由 bridge 提供、沒有這個時段，完全不受影響。
 
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
+import { useTwQueryWindow } from '../../hooks/use-tw-query-window';
 import { isEsunAccount } from '../../lib/esun/order-mapping';
+import { knownServerInfo, useServerInfo } from '../../lib/server-info-store';
 import { fetchTradingLimits, type TradingLimits } from '../../lib/shioaji';
+import { classifyBrokerQueryError, TRADING_LIMITS_NOT_SENT } from '../../lib/trading-limits-error';
+import { TRADING_LIMITS_WINDOW, twQueryWindowState, windowLabel } from '../../lib/tw-query-window';
 import { useTradingState } from '../../lib/trading-state';
 import type { AccountedTrade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
@@ -39,6 +49,39 @@ export interface TradingLimitsState {
 }
 
 type LimitsAccount = Pick<Account, 'broker_id' | 'account_id' | 'account_type'>;
+
+/**
+ * 查詢閘門：'open' 可送；'closed' 永豐正式環境且不在 TRADING_LIMITS_WINDOW 內；
+ * 'unknown' 永豐但還不知道是模擬或正式（server info 尚未取得）。玉山一律 'open'。
+ */
+export type LimitsGate = 'open' | 'closed' | 'unknown';
+
+/** 畫面的中性說明：'closed' 非交易時段（含券商回時段錯誤）；'unavailable' 券商服務未開放（AS400 未連線） */
+export type LimitsNotice = 'closed' | 'unavailable' | null;
+
+export const LIMITS_NOTICE_TEXT = {
+    closed: `非交易時段無交易額度資料（${windowLabel(TRADING_LIMITS_WINDOW)} 提供）`,
+    unavailable: '券商額度服務目前未開放',
+} as const;
+
+export function limitsGate(account: Pick<Account, 'broker_id'>, simulation: boolean | undefined, nowMs: number): LimitsGate {
+    if (isEsunAccount(account)) return 'open';
+    if (simulation === undefined) return 'unknown';
+    if (simulation) return 'open';
+    return twQueryWindowState(nowMs, TRADING_LIMITS_WINDOW).open ? 'open' : 'closed';
+}
+
+/** 閘門或券商錯誤轉成的中性說明（玉山不適用；模擬環境的錯誤不分類） */
+export function limitsNotice(account: Pick<Account, 'broker_id'>, gate: LimitsGate, simulation: boolean | undefined, error: string | null): LimitsNotice {
+    if (isEsunAccount(account)) return null;
+    if (gate === 'closed') return 'closed';
+    const kind = simulation === true ? null : classifyBrokerQueryError(error);
+    return kind === 'window' ? 'closed' : kind === 'unavailable' ? 'unavailable' : null;
+}
+
+function modeOf(info: { simulation?: unknown } | null | undefined): boolean | undefined {
+    return typeof info?.simulation === 'boolean' ? info.simulation : undefined;
+}
 
 const EMPTY: TradingLimitsState = { data: null, error: null, loading: false, updatedAt: null };
 
@@ -82,6 +125,9 @@ export function loadTradingLimits(account: LimitsAccount, opts: { force?: boolea
         entries.set(key, entry);
     }
     if (entry.inFlight) return entry.inFlight;
+    // 時段外或模式未知：不送、不記為已嘗試（時段開始／得知模式時由 useTradingLimits 再觸發）
+    const simAtStart = modeOf(knownServerInfo());
+    if (limitsGate(account, simAtStart, clock()) !== 'open') return Promise.resolve();
     const since = entry.attemptedAt === null ? Infinity : clock() - entry.attemptedAt;
     const minGap = opts.force ? TRADING_LIMITS_MIN_REFRESH_MS : TRADING_LIMITS_TTL_MS;
     if (since < minGap) return Promise.resolve();
@@ -89,7 +135,13 @@ export function loadTradingLimits(account: LimitsAccount, opts: { force?: boolea
     target.attemptedAt = clock();
     target.state = { ...target.state, loading: true, error: null };
     emit();
-    const request = fetchTradingLimits({ broker_id: account.broker_id, account_id: account.account_id })
+    const selector = { broker_id: account.broker_id, account_id: account.account_id };
+    // 送出當下再確認一次時段（計時器延後、傳輸層準備都可能把實際送出拖過 15:00）；模式以當下的共用 store 為準
+    const guard = () => {
+        const simNow = modeOf(knownServerInfo()) ?? simAtStart;
+        if (simNow !== true && !twQueryWindowState(clock(), TRADING_LIMITS_WINDOW).open) throw new Error(TRADING_LIMITS_NOT_SENT);
+    };
+    const request = (isEsunAccount(account) ? fetchTradingLimits(selector) : fetchTradingLimits(selector, guard))
         .then(data => {
             target.state = { data, error: null, loading: false, updatedAt: clock() };
         })
@@ -219,17 +271,30 @@ function scheduleEventRefresh(): void {
     if (next !== Infinity) refreshTimer = setTimeout(scheduleEventRefresh, next - now);
 }
 
+export interface TradingLimitsView extends TradingLimitsState {
+    refresh(): void;
+    /** 目前的查詢閘門（期貨、玉山或沒有帳戶時 'open'） */
+    gate: LimitsGate;
+    /** 中性說明；有值時畫面不把 error 當成錯誤 */
+    notice: LimitsNotice;
+}
+
 /** 證券帳戶的交易額度；account 為 null 或期貨帳戶時回空狀態且不發請求 */
-export function useTradingLimits(account: LimitsAccount | null | undefined): TradingLimitsState & { refresh(): void } {
+export function useTradingLimits(account: LimitsAccount | null | undefined): TradingLimitsView {
     const key = isStockAccount(account) ? tradingLimitsKey(account) : null;
     const state = useSyncExternalStore(subscribe, () => (key ? entries.get(key)?.state ?? EMPTY : EMPTY));
     const { trades, queries } = useTradingState();
     const ordersLoaded = queries?.orders?.updatedAt !== null && queries?.orders?.updatedAt !== undefined;
+    const simulation = modeOf(useServerInfo());
+    // 只在開／關邊界排一個計時器（不輪詢）；時段開始時 gate 變 'open' → 下面的 effect 查一次
+    const queryWindow = useTwQueryWindow(TRADING_LIMITS_WINDOW);
+    const gate: LimitsGate = !isStockAccount(account) || isEsunAccount(account) ? 'open'
+        : simulation === undefined ? 'unknown' : simulation || queryWindow.open ? 'open' : 'closed';
     useEffect(() => {
-        if (isStockAccount(account)) void loadTradingLimits(account);
-        // 只依帳戶鍵觸發（帳戶物件每次 render 可能是新的參考）
+        if (isStockAccount(account) && gate === 'open') void loadTradingLimits(account);
+        // 只依帳戶鍵、閘門與交易日觸發（帳戶物件每次 render 可能是新的參考）
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [key]);
+    }, [key, gate, queryWindow.sessionDate]);
     // 委託事件 → 永豐帳戶自動重查（同一份清單只看一次）
     useEffect(() => {
         if (trades) observeLimitsTrades(trades, ordersLoaded);
@@ -251,7 +316,8 @@ export function useTradingLimits(account: LimitsAccount | null | undefined): Tra
         if (isStockAccount(account)) void loadTradingLimits(account, { force: true });
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [key]);
-    return { ...state, refresh };
+    const notice = isStockAccount(account) ? limitsNotice(account, gate, simulation, state.error) : null;
+    return { ...state, refresh, gate, notice };
 }
 
 /**

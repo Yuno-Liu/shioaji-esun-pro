@@ -83,6 +83,7 @@ vi.mock('../../lib/server-info-store', async (importOriginal) => ({
     // 其餘沿用實作（批次出清的授權經 lib/order-confirm 載入）；畫面用到的兩個 hook 固定
     ...(await importOriginal<typeof import('../../lib/server-info-store')>()),
     useServerInfo: () => m.serverInfo,
+    knownServerInfo: () => m.serverInfo,
     yesterdayQuantityNotice: () => m.ydNotice,
 }));
 vi.mock('../components/position-esun-details', () => ({
@@ -416,6 +417,22 @@ describe('PositionsPage 顯示', () => {
         setPositions([], { updatedAt: null });
         await rerender();
         expect(pageText()).toContain('持倉載入中');
+    });
+
+    it('持倉查詢只有券商暫時性失敗（lib 的 query.failure）：中性說明附原始訊息；夾其他待對帳原因時照舊警示', async () => {
+        const failure = { kind: 'temporary' as const, raw: '503 Service Unavailable' };
+        setPositions([stockPos()], { needsReconcile: true, reasons: ['query-failed'], error: 'S 券商持倉暫時查不到資料，稍後再試，保留上次資料', failure });
+        await render();
+        const note = one('position-reconcile');
+        expect(note.props['data-tone-note']).toBe('info');
+        expect(textOf(note)).toBe('券商持倉暫時查不到資料，稍後再試；目前顯示上次的持倉（券商回應：503 Service Unavailable）');
+        setPositions([stockPos()], { needsReconcile: true, reasons: ['query-failed', 'disconnect'], error: 'x', failure });
+        await rerender();
+        expect(one('position-reconcile').props['data-tone-note']).toBe('warn');
+        expect(textOf(one('position-reconcile'))).toContain('串流中斷');
+        setPositions([stockPos()], { needsReconcile: true, reasons: ['query-failed'], error: 'x', failure: null });
+        await rerender();
+        expect(one('position-reconcile').props['data-tone-note']).toBe('warn');
     });
 
     it('「⟳」呼叫 refreshTradingState(positions)，6 秒內停用', async () => {
@@ -967,6 +984,8 @@ describe('摘要卡的今日額度列（fetchTradingLimits 已 mock）', () => {
     /** 呼叫參數中是否含指定訊息的 Error */
     const mentions = (args: unknown[], message: string) =>
         args.some(a => (a instanceof Error && a.message === message) || (typeof a === 'string' && a.includes(message)));
+    // 永豐額度的時段閘門：模擬環境隨時可查（時段行為見 hooks/use-trading-limits-window.test.tsx）
+    beforeEach(() => { m.serverInfo = { simulation: true }; });
 
     it('全部帳戶：顯示目前選取證券帳戶的額度，標籤帶券商名稱；查詢正常完成、未觸發錯誤邊界', async () => {
         const spy = errorSpy();
@@ -977,7 +996,7 @@ describe('摘要卡的今日額度列（fetchTradingLimits 已 mock）', () => {
             expect(textOf(line)).toContain('永豐 今日剩餘額度');
             expect(textOf(one('position-limits-value'))).toBe('$800,000');
             expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
-            expect(m.fetchTradingLimits).toHaveBeenCalledWith({ broker_id: '9A95', account_id: '1234567' });
+            expect(m.fetchTradingLimits).toHaveBeenCalledWith({ broker_id: '9A95', account_id: '1234567' }, expect.any(Function));
             expect(reported(spy)).toEqual([]);
         } finally {
             spy.mockRestore();
@@ -993,7 +1012,7 @@ describe('摘要卡的今日額度列（fetchTradingLimits 已 mock）', () => {
         await render();
         expect(textOf(one('position-limits-value'))).toBe('$800,000');
         await act(async () => { one('position-account-filter').props.onChange({ target: { value: 'S:ESUN1:7777777' } }); });
-        expect(m.fetchTradingLimits).toHaveBeenLastCalledWith({ broker_id: 'ESUN1', account_id: '7777777' });
+        expect(m.fetchTradingLimits).toHaveBeenLastCalledWith({ broker_id: 'ESUN1', account_id: '7777777' }, expect.any(Function));
         expect(textOf(one('position-limits-value'))).toBe('$450,000');
         // 切回全部：回到目前選取的證券帳戶（快取，不重查）
         await act(async () => { one('position-account-filter').props.onChange({ target: { value: '' } }); });

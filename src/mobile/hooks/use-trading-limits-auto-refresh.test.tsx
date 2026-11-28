@@ -23,6 +23,8 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: m.fetchTradingLimits, ...m.send }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading }));
+// 永豐額度的時段閘門：模擬環境隨時可查（時段外的委託事件見 use-trading-limits-window.test.tsx）
+vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => ({ simulation: true }), knownServerInfo: () => ({ simulation: true }) }));
 
 import {
     LIMITS_EVENT_DEBOUNCE_MS,
@@ -102,7 +104,7 @@ describe('SinoPac trading limits refresh after order events', () => {
         expect(calls()).toBe(1);
         await advance(1);
         expect(calls()).toBe(2);
-        expect(m.fetchTradingLimits).toHaveBeenLastCalledWith({ broker_id: '9A95', account_id: '1234567' });
+        expect(m.fetchTradingLimits).toHaveBeenLastCalledWith({ broker_id: '9A95', account_id: '1234567' }, expect.any(Function));
         await advance(60_000);
         expect(calls()).toBe(2); // 只查一次
     });

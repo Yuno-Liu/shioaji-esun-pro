@@ -138,6 +138,14 @@ export interface PnlPart {
     sum: ProfitLossSummaryTotal | null;
     /** list 與 sum 的錯誤訊息（沒有錯誤為空陣列） */
     errors: string[];
+    /** 永豐暫時性／未開放失敗的中性說明（不算錯誤；見 components/account/account-query-notice.tsx） */
+    hints?: PnlHint[];
+}
+
+export interface PnlHint {
+    text: string;
+    /** 券商原始訊息（同一帳戶多筆以「；」串接） */
+    raw: string;
 }
 
 export type PnlTotalSource = 'sum' | 'list' | 'none';
@@ -166,12 +174,14 @@ export interface RealizedPnlResult {
     incomplete: boolean;
     markets: MarketPnlSummary[];
     errors: string[];
+    hints: PnlHint[];
 }
 
 export function aggregateRealizedPnl(parts: readonly PnlPart[]): RealizedPnlResult {
     const rows: RealizedPnlRow[] = [];
     const markets: MarketPnlSummary[] = [];
     const errors: string[] = [];
+    const hints: PnlHint[] = [];
     let total = 0;
     let known = 0;
     for (const part of parts) {
@@ -183,6 +193,7 @@ export function aggregateRealizedPnl(parts: readonly PnlPart[]): RealizedPnlResu
             known += 1;
         }
         errors.push(...part.errors);
+        hints.push(...(part.hints ?? []));
     }
     rows.sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl));
     return {
@@ -191,6 +202,7 @@ export function aggregateRealizedPnl(parts: readonly PnlPart[]): RealizedPnlResu
         incomplete: markets.some(m => m.total === null),
         markets,
         errors,
+        hints,
     };
 }
 

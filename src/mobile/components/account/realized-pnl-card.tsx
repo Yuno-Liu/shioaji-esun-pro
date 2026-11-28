@@ -18,11 +18,14 @@
 // - 永豐列（股票與期貨；帳戶不是玉山）另有「沖銷明細」展開（tw-pnl-detail，retryableLazy 延遲載入的獨立 chunk）：展開才掛載並查一次
 //   fetchTwProfitDetail，收合不查、重試由使用者按。損益列表重新查詢（state.updatedAt 改變）後已展開的沖銷明細自動收合
 //   （sidecar 快取 id 與列表都已換新；不自動重查）。玉山列維持既有的「交易成本明細」，沒有沖銷明細入口。
+// - 永豐帳戶的暫時性／未開放失敗（account-query-notice.tsx：503、6044、AS400 未連線）以中性說明呈現並附原始訊息，
+//   不列為錯誤；玉山帳戶、模擬環境不分類。
 
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Suspense, useState } from 'react';
 import { esunFillCosts, esunRefOfPnlRow } from '../../../components/esun-pnl-details';
 import { useAccounts } from '../../../lib/account-store';
+import { useServerInfo } from '../../../lib/server-info-store';
 import {
     clampEsunDateRange180Days,
     findEsunTransactionDetail,
@@ -44,6 +47,7 @@ import {
     PNL_ESUN_GATE,
     PNL_ESUN_QUERIES_PER_MIN,
     realizedRowKey,
+    type PnlHint,
     type PnlPart,
     type RealizedPnlResult,
     type RealizedPnlRow,
@@ -54,6 +58,7 @@ import { realizedRebateSourceText, realizedRebateTotals, realizedRowRebate, type
 import * as styles from '../../styles/account.css';
 import { Skeleton } from '../../ui/skeleton';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy } from '../route-error-boundary';
+import { accountQueryHintKind, accountQueryHintText, rawReplyText } from './account-query-notice';
 import { brokerName, CollapsibleCard, Item, RefreshButton, useNow } from './account-ui';
 import { PeriodRangeFields, usePeriodRange, type CustomRangeSlot } from './period-range';
 
@@ -91,8 +96,11 @@ function errorText(e: unknown): string {
     return e instanceof Error && e.message ? e.message : String(e || '查詢失敗');
 }
 
-/** 逐帳戶讀取列表與彙總（任一失敗不拖垮其他帳戶），再以 aggregateRealizedPnl 合計 */
-export async function fetchRealizedPnl(plans: readonly PnlPlan[]): Promise<RealizedPnlResult> {
+/**
+ * 逐帳戶讀取列表與彙總（任一失敗不拖垮其他帳戶），再以 aggregateRealizedPnl 合計。
+ * simulation：永豐是否模擬環境（true 時錯誤不分類）；永豐帳戶的暫時性／未開放失敗改列為 hints。
+ */
+export async function fetchRealizedPnl(plans: readonly PnlPlan[], simulation?: boolean): Promise<RealizedPnlResult> {
     const parts = await Promise.all(plans.map(async (p): Promise<PnlPart> => {
         const [list, sum] = await Promise.allSettled([
             fetchProfitLoss(p.market, p.account, p.begin, p.end),
@@ -100,14 +108,28 @@ export async function fetchRealizedPnl(plans: readonly PnlPlan[]): Promise<Reali
         ]);
         const label = `${brokerName(p.account)}${MARKET_TEXT[p.market]}`;
         const errors: string[] = [];
-        if (list.status === 'rejected') errors.push(`${label}損益明細查詢失敗：${errorText(list.reason)}`);
-        if (sum.status === 'rejected' && list.status === 'rejected') errors.push(`${label}損益彙總查詢失敗：${errorText(sum.reason)}`);
+        const hints: PnlHint[] = [];
+        const esun = isEsunAccount(p.account);
+        const failed = (what: string, reason: unknown) => {
+            const raw = errorText(reason);
+            const kind = accountQueryHintKind(raw, { esun, simulation });
+            if (!kind) {
+                errors.push(`${label}${what}查詢失敗：${raw}`);
+                return;
+            }
+            const text = `${label}：${accountQueryHintText('損益', kind)}`;
+            const same = hints.find(h => h.text === text);
+            if (same) { if (!same.raw.split('；').includes(raw)) same.raw += `；${raw}`; } else hints.push({ text, raw });
+        };
+        if (list.status === 'rejected') failed('損益明細', list.reason);
+        if (sum.status === 'rejected' && list.status === 'rejected') failed('損益彙總', sum.reason);
         return {
             market: p.market,
             accountKey: `${p.account.broker_id}:${p.account.account_id}`,
             list: list.status === 'fulfilled' && Array.isArray(list.value) ? list.value : null,
             sum: sum.status === 'fulfilled' ? sum.value : null,
             errors,
+            hints,
         };
     }));
     return aggregateRealizedPnl(parts);
@@ -343,6 +365,8 @@ function RebateSummary({ result, infos, costs }: { result: RealizedPnlResult; in
 export function RealizedPnlCard() {
     const { selectedStock, selectedFutures } = useAccounts();
     const env = useEsunEnvironment();
+    const info = useServerInfo();
+    const simulation = typeof info?.simulation === 'boolean' ? info.simulation : undefined;
     const privMoney = usePrivacyMoney();
     const [open, setOpen] = useState(false);
     // 展開時每秒重繪（冷卻倒數）；收合時只需跟上日期變化
@@ -365,7 +389,7 @@ export function RealizedPnlCard() {
         if (!key) return;
         const snapshot = plans;
         // 冷卻與玉山視窗由 loadOnDemand 在呼叫當下再判斷一次（被擋下時不發請求）
-        void loadOnDemand(key, () => fetchRealizedPnl(snapshot), PNL_COOLDOWN_MS, gate);
+        void loadOnDemand(key, () => fetchRealizedPnl(snapshot, simulation), PNL_COOLDOWN_MS, gate);
     };
     const toggle = () => {
         const next = !open;
@@ -414,8 +438,13 @@ export function RealizedPnlCard() {
                                     ))}
                                 </dl>
                             )}
-                            {result.incomplete && <p className={styles.warning} role='status'>部分帳戶查詢失敗，合計只含成功的帳戶。</p>}
+                            {result.incomplete && (result.errors.length === 0 && result.hints.length > 0
+                                ? <p className={styles.note} role='status' data-testid='pnl-incomplete'>部分帳戶暫時查不到資料，合計只含成功的帳戶。</p>
+                                : <p className={styles.warning} role='status' data-testid='pnl-incomplete'>部分帳戶查詢失敗，合計只含成功的帳戶。</p>)}
                             {result.errors.map(e => <p key={e} className={styles.warning} role='alert'>{e}</p>)}
+                            {result.hints.map(h => (
+                                <p key={h.text} className={styles.note} role='status' data-testid='pnl-hint' title={h.raw}>{h.text}{rawReplyText(h.raw)}</p>
+                            ))}
                             {/* 退佣放在合計與各市場分項之後、逐筆明細之前（合計與分項不被說明文字隔開） */}
                             <RebateSummary result={result} infos={infos} costs={costs} />
                             {result.rows.length === 0

@@ -6,6 +6,8 @@
 // - 交割行事曆：固定 T+0／T+1／T+2；交割款 SETTLEMENT_REUSE_MS 內重用、手動更新受同一間隔限制，不自動重查；
 //   間隔以最後一次發出查詢的時間（attemptedAt，失敗也算）計算，冷卻中顯示剩餘秒數。
 // - 餘額與保證金隨帳務同步更新，不另外輪詢（§9.1）。
+// - 永豐交割款查詢的暫時性／未開放失敗（account-query-notice.tsx）與 lib 已分類的期貨保證金失敗（AccountFunds.errorKind）
+//   以中性說明呈現並附原始訊息；其他錯誤照舊警示。證券餘額 lib 不分類（不經這些後台），維持原樣。
 
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
@@ -30,6 +32,7 @@ import { marginLooksBlank, marginRisk, settlementSlots, stockAssetSummary, stock
 import { settlementCooldownMs, useSettlements, type SettlementState } from '../../lib/account-settlements';
 import * as styles from '../../styles/account.css';
 import { ProgressBar, type BarTone } from '../../ui/bars';
+import { AccountQueryError, rawReplyText } from './account-query-notice';
 import { brokerName, Card, Item, RefreshButton, useNow, type Tone } from './account-ui';
 
 function fundsFor(funds: AccountFunds[] | undefined, account: Account | null): AccountFunds | undefined {
@@ -181,7 +184,13 @@ function FuturesFunds({ fut, futFunds }: { fut: Account; futFunds: AccountFunds 
                     <p className={styles.note}>風險指標低於 200% 偏低、低於 100% 有追繳風險（多帳戶不合計）。</p>
                 </>
             )}
-            {futFunds?.error && <p className={styles.warning}>{futFunds.error}</p>}
+            {futFunds?.error && (futFunds.errorKind
+                ? (
+                    <p className={styles.note} role='status' data-testid='funds-futures-hint' data-hint={futFunds.errorKind} title={futFunds.rawError}>
+                        {futFunds.error}{futFunds.rawError ? rawReplyText(futFunds.rawError) : ''}
+                    </p>
+                )
+                : <p className={styles.warning}>{futFunds.error}</p>)}
         </>
     );
 }
@@ -229,7 +238,7 @@ function SettlementCard({ stock, settle, pending, settlementsStale, priorDay, no
                     {settlementsStale && <p className={styles.warning} role='status' data-testid='settle-stale'>成交後交割款尚未更新，請按「更新交割款」。</p>}
                     {priorDay && settle.rows && <p className={styles.warning} role='status' data-testid='settle-prior-day'>交割戶餘額或交割款為前一日資料，請更新。</p>}
                     {isEsunAccount(stock) && <p className={styles.note}>玉山：盤中交割款為試算，21:00 帳務更新後為正確 T+2 金額。</p>}
-                    {settle.error && <p className={styles.warning} role='alert'>{settle.error}</p>}
+                    {settle.error && <AccountQueryError what='交割' error={settle.error} account={stock} testId='settle-error' />}
                     <div className={styles.actions}>
                         <span className={styles.note}>資料時間 {formatClock(settle.at)}</span>
                         <RefreshButton

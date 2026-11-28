@@ -8,6 +8,8 @@
 //   （規則見 lib/esun-limit-estimate.ts；不另發查詢），下方一行「上限 L；今日買進 已成交 A＋未成交 B」並註明為估算。
 //   帳戶頁額度卡、持倉頁摘要一行、下單面板用同一個估算與同一份文字（lib 的 ESUN_ESTIMATE_TEXT／esunBreakdownText）。
 // - 模擬環境或非 08:30–15:00（limitsLookEmpty）顯示「—」並說明，不顯示 0 元。
+// - 永豐正式環境時段外（hook 不送查詢）或券商回時段錯誤／服務未開放（useTradingLimits 的 notice）：狀態為
+//   'closed'／'unavailable'，顯示「—」與中性說明；即使快取還有上一份也不當成「今日剩餘」顯示（帳戶頁額度卡才列上一份並標示非即時）。
 // - 持倉頁摘要的一行：點擊以 openTodayLimits() 跳到帳戶頁並捲到額度卡（帳戶頁 LimitsCard 掛載時消化這個請求）。
 //   帳戶：持倉頁篩選單一證券帳戶時顯示該帳戶（account prop）；全部或期貨篩選時沿用目前選取的證券帳戶。
 //   標籤帶券商名稱：「永豐 今日剩餘額度」「玉山 今日剩餘額度」（玉山的值為「估算剩餘 X」）。
@@ -19,7 +21,15 @@ import { maskMoney } from '../../../lib/privacy';
 import { isEsunAccount } from '../../../lib/esun/order-mapping';
 import type { Account } from '../../../lib/types/portfolio';
 import { useEsunLimitEstimate } from '../../hooks/use-esun-limit-estimate';
-import { availableLimitFor, limitsLookEmpty, useTradingLimits, type TradingLimitsState } from '../../hooks/use-trading-limits';
+import { windowLabel, TRADING_LIMITS_WINDOW } from '../../../lib/tw-query-window';
+import {
+    availableLimitFor,
+    LIMITS_NOTICE_TEXT,
+    limitsLookEmpty,
+    useTradingLimits,
+    type LimitsNotice,
+    type TradingLimitsState,
+} from '../../hooks/use-trading-limits';
 import { formatTwd } from '../../lib/account-format';
 import { ESUN_ESTIMATE_TEXT, esunBreakdownText, esunEstimateFlags, type EsunLimitEstimate } from '../../lib/esun-limit-estimate';
 import { navigate } from '../../lib/hash-router';
@@ -34,6 +44,9 @@ export const TODAY_LIMITS_TEXT = {
     loading: '讀取中…',
     error: '暫時無法取得',
     empty: '非交易時段或模擬環境',
+    /** 永豐正式環境時段外（一行的短說明） */
+    closed: `非交易時段，${windowLabel(TRADING_LIMITS_WINDOW)} 提供`,
+    unavailable: LIMITS_NOTICE_TEXT.unavailable,
     futures: '期貨／選擇權帳戶沒有每日交易額度，下單以可用保證金為準（見「資金」的期貨區塊）。',
     /** 持倉頁摘要一行的標籤（前面加券商名稱） */
     lineTitle: '今日剩餘額度',
@@ -46,7 +59,7 @@ export function todayLimitsLineLabel(account: Pick<Account, 'broker_id'>): strin
     return `${isEsunAccount(account) ? '玉山' : '永豐'} ${TODAY_LIMITS_TEXT.lineTitle}`;
 }
 
-export type TodayLimitStatus = 'loading' | 'error' | 'empty' | 'ok';
+export type TodayLimitStatus = 'loading' | 'error' | 'empty' | 'ok' | 'closed' | 'unavailable';
 
 export interface TodayLimitView {
     status: TodayLimitStatus;
@@ -65,11 +78,13 @@ const finite = (v: unknown): number | null => (typeof v === 'number' && Number.i
 
 /** 由額度狀態算出畫面要顯示的內容（純函式）；玉山帶入 useEsunLimitEstimate 的估算 */
 export function todayLimitView(
-    state: Pick<TradingLimitsState, 'data' | 'error' | 'loading'>,
+    state: Pick<TradingLimitsState, 'data' | 'error' | 'loading'> & { notice?: LimitsNotice },
     capsOnly: boolean,
     estimate: EsunLimitEstimate | null = null,
 ): TodayLimitView {
     const none = { capsOnly, primary: null, used: null, total: null, estimate: null };
+    // 時段外／服務未開放：上一份資料不是「今日剩餘」，不當成 ok
+    if (state.notice) return { ...none, status: state.notice };
     const data = state.data;
     if (!data) return { ...none, status: state.error && !state.loading ? 'error' : 'loading' };
     if (limitsLookEmpty(data)) return { ...none, status: 'empty' };
@@ -149,9 +164,11 @@ function LimitsLine({ privMoney, account }: TodayLimitsLineProps) {
     const label = todayLimitsLineLabel(stock);
     const amount = view.status === 'ok'
         ? (view.primary === null ? '—' : money(view.primary))
-        : view.status === 'empty' ? '—' : view.status === 'error' ? TODAY_LIMITS_TEXT.error : TODAY_LIMITS_TEXT.loading;
+        : view.status === 'error' ? TODAY_LIMITS_TEXT.error : view.status === 'loading' ? TODAY_LIMITS_TEXT.loading : '—';
     const value = view.estimate ? `${ESUN_ESTIMATE_TEXT.label} ${amount}` : amount;
-    const note = view.status === 'empty' ? TODAY_LIMITS_TEXT.empty : null;
+    const note = view.status === 'empty' ? TODAY_LIMITS_TEXT.empty
+        : view.status === 'closed' ? TODAY_LIMITS_TEXT.closed
+            : view.status === 'unavailable' ? TODAY_LIMITS_TEXT.unavailable : null;
     const sub = view.estimate
         ? [esunBreakdownText(view.estimate, money), ...esunEstimateFlags(view.estimate), ESUN_ESTIMATE_TEXT.short].join('；')
         : null;

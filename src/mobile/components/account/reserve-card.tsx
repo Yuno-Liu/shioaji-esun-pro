@@ -22,6 +22,7 @@ import { accountKeyOf, formatClock, formatTwd } from '../../lib/account-format';
 import { canLoadOnDemand, cooldownLeftSec, loadOnDemand, onDemandNow, useOnDemand } from '../../lib/account-on-demand';
 import { useOrderRoute } from '../route-badge';
 import * as styles from '../../styles/account.css';
+import { AccountQueryError } from './account-query-notice';
 import { CollapsibleCard, Item, RefreshButton, useNow } from './account-ui';
 
 export const RESERVE_COOLDOWN_MS = 30_000;
@@ -132,7 +133,7 @@ function ReserveInner({ stock }: { stock: Account }) {
                 <>
                     {state.loading && !state.data && <p className={styles.note}>預收資訊查詢中…</p>}
                     {state.data && <ReserveBody data={state.data} />}
-                    {state.error && <p className={styles.warning} role='alert'>預收資訊查詢失敗：{state.error}</p>}
+                    {state.error && <AccountQueryError what='預收' error={state.error} prefix='預收資訊查詢失敗：' account={stock} testId='reserve-error' />}
                     <p className={styles.note}>只提供查詢；預收或圈存申請請使用券商官方管道。</p>
                     <div className={styles.actions}>
                         <span className={styles.note}>查詢時間 {formatClock(state.updatedAt)}</span>

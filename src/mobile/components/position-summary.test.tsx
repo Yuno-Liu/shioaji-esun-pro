@@ -9,10 +9,13 @@ const m = vi.hoisted(() => ({
     fetchTradingLimits: vi.fn(),
     navigate: vi.fn(),
     trading: { trades: [] as unknown[], queries: { orders: { updatedAt: 1 as number | null, needsReconcile: false } } },
+    info: { simulation: true } as { simulation?: boolean } | undefined,
 }));
 
 vi.mock('../../lib/account-store', () => ({ useAccounts: () => m.accounts }));
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: m.fetchTradingLimits }));
+// 永豐額度的時段閘門：預設模擬環境隨時可查（時段行為見 hooks/use-trading-limits-window.test.tsx）
+vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info, knownServerInfo: () => m.info }));
 vi.mock('../../lib/privacy', () => ({ maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
 vi.mock('../lib/hash-router', () => ({ navigate: m.navigate }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading }));
@@ -58,6 +61,7 @@ beforeEach(() => {
     m.fetchTradingLimits.mockReset().mockResolvedValue(limits());
     m.navigate.mockReset();
     m.trading = { trades: [], queries: { orders: { updatedAt: 1, needsReconcile: false } } };
+    m.info = { simulation: true };
 });
 afterEach(async () => {
     await act(async () => view?.unmount());
@@ -73,7 +77,7 @@ describe('PositionSummaryCard 今日剩餘交易額度', () => {
         expect(text(byTestId('position-limits-value')[0]!)).toBe('$800,000');
         expect(line.props['aria-label']).toContain('永豐 今日剩餘額度 $800,000');
         expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
-        expect(m.fetchTradingLimits).toHaveBeenCalledWith({ broker_id: '9A95', account_id: '1234567' });
+        expect(m.fetchTradingLimits).toHaveBeenCalledWith({ broker_id: '9A95', account_id: '1234567' }, expect.any(Function));
     });
 
     it('玉山: shows 估算剩餘 = cap − today buys with the breakdown, never the lib-filled available', async () => {
@@ -143,12 +147,50 @@ describe('PositionSummaryCard 今日剩餘交易額度', () => {
         await act(async () => view!.unmount());
         // 期貨帳戶（不是證券帳戶）→ 沿用目前選取的證券帳戶
         await render(stockSummary, false, fut);
-        expect(m.fetchTradingLimits).toHaveBeenLastCalledWith({ broker_id: '9A95', account_id: '1234567' });
+        expect(m.fetchTradingLimits).toHaveBeenLastCalledWith({ broker_id: '9A95', account_id: '1234567' }, expect.any(Function));
         expect(text(byTestId('position-limits-line')[0]!)).toContain('永豐 今日剩餘額度');
         await act(async () => view!.unmount());
         // 未提供 → 目前選取的證券帳戶
         await render(stockSummary, false, null);
         expect(text(byTestId('position-limits-value')[0]!)).toBe('$800,000');
+    });
+
+    describe('永豐正式環境的服務時段（Date.UTC 建立台北時間，只假造 Date）', () => {
+        const tw = (day: number, h: number) => Date.UTC(2026, 10, day, h - 8); // 2026-11-27 週五
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['Date'] });
+            m.info = { simulation: false };
+        });
+        afterEach(() => { vi.useRealTimers(); });
+
+        it('時段外：不查，顯示「—」與非交易時段說明', async () => {
+            vi.setSystemTime(tw(27, 16));
+            await render();
+            expect(m.fetchTradingLimits).not.toHaveBeenCalled();
+            expect(byTestId('position-limits-line')[0]!.props['data-status']).toBe('closed');
+            expect(text(byTestId('position-limits-value')[0]!)).toBe('—（非交易時段，交易日 08:30–15:00 提供）');
+        });
+
+        it('時段內照常查；券商回 AS400 未連線是「服務未開放」而不是「暫時無法取得」', async () => {
+            vi.setSystemTime(tw(27, 10));
+            await render();
+            expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
+            expect(text(byTestId('position-limits-value')[0]!)).toBe('$800,000');
+            await act(async () => view!.unmount());
+            resetTradingLimitsForTest();
+            m.fetchTradingLimits.mockRejectedValue(new Error('500 Query error: QCredit:Query fail{no AS400Query Connection (RouteID=M)}'));
+            await render();
+            expect(byTestId('position-limits-line')[0]!.props['data-status']).toBe('unavailable');
+            expect(text(byTestId('position-limits-value')[0]!)).toBe('—（券商額度服務目前未開放）');
+        });
+
+        it('玉山帳戶在時段外照常查', async () => {
+            m.accounts = { selectedStock: esun, selectedFutures: null };
+            vi.setSystemTime(tw(27, 20));
+            await render();
+            expect(m.fetchTradingLimits).toHaveBeenCalledTimes(1);
+            expect(byTestId('position-limits-line')[0]!.props['data-status']).toBe('ok');
+        });
     });
 
     it('todayLimitsLineLabel prefixes the broker name', () => {
@@ -182,6 +224,9 @@ describe('todayLimitView', () => {
         expect(todayLimitView({ data: null, error: null, loading: true }, false).status).toBe('loading');
         expect(todayLimitView({ data: null, error: null, loading: false }, false).status).toBe('loading');
         expect(todayLimitView({ data: null, error: 'x', loading: false }, false).status).toBe('error');
+        // 時段外／服務未開放：即使快取還有上一份也不是 ok（不當成今日剩餘）
+        expect(todayLimitView({ data: limits(), error: null, loading: false, notice: 'closed' }, false)).toMatchObject({ status: 'closed', primary: null });
+        expect(todayLimitView({ data: null, error: 'AS400', loading: false, notice: 'unavailable' }, false).status).toBe('unavailable');
         expect(todayLimitView({ data: limits({ trading_limit: 0, trading_used: 0, trading_available: 0 }), error: null, loading: false }, false).status).toBe('empty');
         expect(todayLimitView({ data: limits(), error: null, loading: false }, false)).toEqual({ status: 'ok', capsOnly: false, primary: 800000, used: 200000, total: 1000000, estimate: null });
         // 玉山沒有估算時退回上限；有估算時主值＝估算剩餘

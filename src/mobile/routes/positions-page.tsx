@@ -82,7 +82,7 @@ import type { Account, AccountedPosition, Position, StockPosition } from '../../
 import { fmtPct, fmtPrice, fmtSigned } from '../../lib/utils/format';
 import { brokerOfAccount, useBrokerCostSettings, type CostBroker } from '../lib/broker-cost-settings';
 import { fmtInt, fmtStockLots, formatToTick } from '../lib/num-format';
-import { isStockPosition, positionCondText, positionQtyText, reconcileText, sideText } from '../lib/position-text';
+import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
 import { mobileAccountLabel, useAccountSwitchLocked } from '../components/account-switch-sheet';
 import type { BatchPhase, BatchViewGroup } from '../components/batch-exit-sheet';
 import { BottomSheet, SheetFooter } from '../components/bottom-sheet';
@@ -1523,6 +1523,8 @@ export function PositionsPage() {
     const pageSelect = selectState(selectableRows);
 
     const reconcile = reconcileText(query);
+    // 券商暫時性／未開放失敗：中性說明（附原始訊息），不當成待對帳警示
+    const queryHint = positionsHintText(query);
     const loading = query.updatedAt === null && !query.error;
     // 第一次讀取就失敗（從未讀到）：不能說「目前沒有持倉」（比照委託頁 readFailed、桌面 holdingsPhase 'failed'）
     const readFailed = query.updatedAt === null && !!query.error;
@@ -1600,7 +1602,9 @@ export function PositionsPage() {
 
             {reconcile && (
                 <div className={styles.inset}>
-                    <InlineNote tone='warn' role='status' testId='position-reconcile'>{reconcile}</InlineNote>
+                    {queryHint
+                        ? <InlineNote tone='info' role='status' testId='position-reconcile'>{queryHint.text}（券商回應：{queryHint.raw}）</InlineNote>
+                        : <InlineNote tone='warn' role='status' testId='position-reconcile'>{reconcile}</InlineNote>}
                 </div>
             )}
             {dispatching && !closing && !batchActive && positions.length > 0 && (

@@ -13,12 +13,17 @@
 // 「重新整理」冷卻＝最後一次「實際發出」查詢後 TRADING_LIMITS_MIN_REFRESH_MS（同 hook 的 attemptedAt）：
 //   看到 loading 由 false 變 true 就記為發出時間；按下後 hook 沒有發出（仍在最短間隔內）就不進入倒數，改顯示說明。
 //   冷卻期間才每秒重繪。
+// 永豐時段閘門（hook 的 gate／notice）：正式環境時段外不查，顯示中性說明「非交易時段無交易額度資料（交易日 08:30–15:00 提供）」，
+//   「重新整理」停用；快取中有「台北今天」的上一份就照列並標示「以下為 HH:MM 的資料，非即時」，否則只列「—」。
+//   券商回時段錯誤／服務未開放同樣是中性說明（原始訊息附在後面方便回報），不是警示。模式未知時視同查詢中。
 
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { useAccounts } from '../../../lib/account-store';
 import { maskMoney, usePrivacyMoney } from '../../../lib/privacy';
+import { TRADING_LIMITS_NOT_SENT } from '../../../lib/trading-limits-error';
 import {
     getTradingLimitsState,
+    LIMITS_NOTICE_TEXT,
     limitsAreCapsOnly,
     limitsLookEmpty,
     TRADING_LIMITS_MIN_REFRESH_MS,
@@ -36,6 +41,14 @@ export const LIMITS_TEXT = {
     throttled: `剛查詢過，查詢間隔至少 ${TRADING_LIMITS_MIN_REFRESH_MS / 1000} 秒，請稍候再按。`,
     capsOnly: `${ESUN_ESTIMATE_TEXT.note}融資、融券只列上限；額度及信用權限另見「玉山帳務概覽」。`,
 } as const;
+
+const taipeiDate = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
+
+/** 時段外顯示上一份額度時的標示；只用台北「今天」取得的資料（隔日的額度已重設，不再列出） */
+export function limitsStaleText(updatedAt: number | null, now: number): string | null {
+    if (updatedAt === null || taipeiDate(updatedAt) !== taipeiDate(now)) return null;
+    return `以下為 ${formatClock(updatedAt)} 的資料，非即時。`;
+}
 
 /** 最後一次觀察到「實際發出」查詢的時間（loading false→true）；帳戶切換時重設 */
 function useObservedAttempt(key: string, loading: boolean): number | null {
@@ -98,8 +111,15 @@ export function LimitsCard() {
     const today = todayLimitView(limits, capsOnly, estimate);
     const flags = today.estimate ? esunEstimateFlags(today.estimate) : [];
     useFocusOnArrival();
+    const notice = limits.notice;
+    const staleText = notice && data && !empty ? limitsStaleText(limits.updatedAt, now) : null;
+    // 有中性說明時只列「台北今天」的上一份；否則照舊（全 0 視為無資料）
+    const shown = notice ? (staleText ? data : null) : empty ? null : data;
+    // 原始訊息附在說明後方（自己判斷時段外而未送出的訊息不附）
+    const raw = notice && limits.error && limits.error !== TRADING_LIMITS_NOT_SENT ? limits.error : null;
+    const gateOpen = limits.gate === 'open';
     const onRefresh = () => {
-        if (!stock) return;
+        if (!stock || !gateOpen) return;
         limits.refresh();
         // hook 在最短間隔內會直接忽略（不發請求、不改狀態）：不進入倒數假裝在讀，改顯示說明
         setThrottled(!getTradingLimitsState(stock).loading);
@@ -135,16 +155,16 @@ export function LimitsCard() {
                             )}
                         </div>
                     )}
-                    {limits.loading && !data ? (
+                    {(limits.loading || limits.gate === 'unknown') && !data ? (
                         <p className={styles.note}>交易額度查詢中…</p>
-                    ) : empty || !data ? (
+                    ) : !shown ? (
                         <>
                             <dl className={styles.kv}>
                                 <Item term={term('現股')} tone='muted'>—</Item>
                                 <Item term={term('融資')} tone='muted'>—</Item>
                                 <Item term={term('融券')} tone='muted'>—</Item>
                             </dl>
-                            {!limits.error && (
+                            {!limits.error && !notice && (
                                 <p className={styles.note} data-testid='limits-empty'>
                                     {route?.simulation === true
                                         ? '模擬環境不提供交易額度。'
@@ -154,18 +174,25 @@ export function LimitsCard() {
                         </>
                     ) : capsOnly ? (
                         <dl className={styles.kv} data-testid='limits-values'>
-                            <Item term={term('現股')}>{money(data.trading_limit)}</Item>
-                            <Item term={term('融資')}>{money(data.margin_limit)}</Item>
-                            <Item term={term('融券')}>{money(data.short_limit)}</Item>
+                            <Item term={term('現股')}>{money(shown.trading_limit)}</Item>
+                            <Item term={term('融資')}>{money(shown.margin_limit)}</Item>
+                            <Item term={term('融券')}>{money(shown.short_limit)}</Item>
                         </dl>
                     ) : (
                         <dl className={styles.kv} data-testid='limits-values'>
-                            <Item term='現股 可用／上限'>{money(data.trading_available)} / {money(data.trading_limit)}</Item>
-                            <Item term='融資 可用／上限'>{money(data.margin_available)} / {money(data.margin_limit)}</Item>
-                            <Item term='融券 可用／上限'>{money(data.short_available)} / {money(data.short_limit)}</Item>
+                            <Item term='現股 可用／上限'>{money(shown.trading_available)} / {money(shown.trading_limit)}</Item>
+                            <Item term='融資 可用／上限'>{money(shown.margin_available)} / {money(shown.margin_limit)}</Item>
+                            <Item term='融券 可用／上限'>{money(shown.short_available)} / {money(shown.short_limit)}</Item>
                         </dl>
                     )}
-                    {limits.error && <p className={styles.warning} role='alert'>交易額度查詢失敗：{limits.error}</p>}
+                    {notice && (
+                        <p className={styles.note} role='status' data-testid='limits-notice' data-notice={notice} title={raw ?? undefined}>
+                            {LIMITS_NOTICE_TEXT[notice]}
+                            {staleText && ` ${staleText}`}
+                            {raw && `（券商回應：${raw}）`}
+                        </p>
+                    )}
+                    {limits.error && !notice && <p className={styles.warning} role='alert'>交易額度查詢失敗：{limits.error}</p>}
                     {capsOnly && <p className={styles.note} data-testid='limits-caps-only'>{LIMITS_TEXT.capsOnly}</p>}
                     {throttled && !limits.loading && cooldownSec === 0 && <p className={styles.note} role='status' data-testid='limits-throttled'>{LIMITS_TEXT.throttled}</p>}
                     <div className={styles.actions}>
@@ -174,7 +201,7 @@ export function LimitsCard() {
                             label='重新整理'
                             loading={limits.loading}
                             cooldownSec={cooldownSec}
-                            disabled={limits.loading || cooldownSec > 0}
+                            disabled={limits.loading || cooldownSec > 0 || !gateOpen}
                             onClick={onRefresh}
                             testId='limits-refresh'
                         />
