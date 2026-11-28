@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../motion/haptics', () => ({ haptic: vi.fn(() => false) }));
 
+import { fmtCompactInt } from '../lib/num-format';
+import { usRowView } from '../lib/us-row-view';
 import * as wlStyles from '../styles/watchlist.css';
 import { marketTag, QuoteRow, tradableContract, type QuoteRowProps, type RowQuoteView } from './quote-row';
 
@@ -99,9 +101,26 @@ describe('QuoteRow：rowKey 與 resolveView', () => {
         expect(label).toContain('，盤前 0.5200 +1.50%');
     });
 
-    it('resolveView：總量指標時照常顯示總量（changeNote 只取代漲跌）', async () => {
-        await render({ metric: 'vol', resolveView: () => ({ close: 190, dir: 'flat', simtrade: false, vol: 1234567, changeNote: '昨收' }) });
-        expect(textOf(all('watch-change')[0]!)).not.toBe('昨收');
-        expect(textOf(all('watch-change')[0]!)).not.toBe('—');
+    it('resolveView：總量指標時照常顯示總量，「昨收」標示保留在總量前（不著色）', async () => {
+        await render({ metric: 'vol', resolveView: () => ({ close: 190, dir: 'up', simtrade: false, vol: 1234567, changeNote: '昨收' }) });
+        const change = all('watch-change')[0]!;
+        expect(textOf(change)).toBe(`昨收 ${fmtCompactInt(1234567)}`);
+        expect(change.props.className).toContain(wlStyles.tone.flat);
+    });
+
+    it('總量指標＋只有合約參考價（source reference、沒有量）：第二行仍顯示「參考價」（設計 §4），不是「—」', async () => {
+        const ref = usRowView({ us_reference: '190' }, undefined, undefined, { phase: 'regular', date: '2026-11-24', lastPost: '2026-11-23' });
+        expect(ref.source).toBe('reference');
+        await render({ metric: 'vol', resolveView: () => ref });
+        expect(textOf(all('watch-price')[0]!)).toBe('190.00');
+        expect(textOf(all('watch-change')[0]!)).toBe('參考價');
+    });
+
+    it('沒有 changeNote（台股）：總量指標只顯示總量，沒有總量時「—」', async () => {
+        await render({ metric: 'vol', resolveView: () => ({ close: 190, dir: 'up', simtrade: false, vol: 1234567 }) });
+        expect(textOf(all('watch-change')[0]!)).toBe(fmtCompactInt(1234567));
+        await act(async () => view?.unmount());
+        await render({ metric: 'vol', resolveView: () => ({ close: 190, dir: 'up', simtrade: false }) });
+        expect(textOf(all('watch-change')[0]!)).toBe('—');
     });
 });

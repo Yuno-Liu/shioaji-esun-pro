@@ -453,10 +453,10 @@ export function QuoteRow({
     const chgText = view.chg !== undefined ? `${ARROW[view.dir]}${fmt(Math.abs(view.chg))}` : '—';
     const pctText = view.pct !== undefined ? fmtPct(view.pct) : '';
     const volText = view.vol !== undefined ? fmtCompactInt(view.vol) : '';
-    // 第二行：漲跌（帶正負號）＋漲跌幅，或總量；純文字
+    // 第二行：漲跌（帶正負號）＋漲跌幅，或總量；純文字。總量模式也保留「昨收」「參考價」標示（只有美股列有 changeNote，台股輸出不變）
     const signedChg = view.chg !== undefined ? `${view.chg > 0 ? '+' : ''}${fmt(view.chg)}` : '';
     const changeText = metric === 'vol'
-        ? (volText || '—')
+        ? ([view.changeNote, volText].filter(Boolean).join(' ') || '—')
         : view.changeNote ?? ([signedChg, pctText].filter(Boolean).join(' ') || '—');
     // 總量沒有方向；數值缺少時、「昨收」「參考價」也不著色
     const changeTone: RowQuoteView['dir'] = metric === 'vol' || changeText === '—' || view.changeNote !== undefined ? 'flat' : view.dir;
