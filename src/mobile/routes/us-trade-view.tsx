@@ -9,7 +9,8 @@
 //   第二行：延長時段（盤前／盤後／夜盤 價 漲跌幅；盤後結束轉灰）、暫停交易、延遲／過時徽章。
 //   快照用上游 useUsSnapshot（fetchUsSnapshotShared：15 秒共用，美東時段界線換時段時重抓），回前景（resumeSeq 改變）再強制重抓一次；
 //   即時行情 useQuote('US:CODE')，合約就緒後才訂閱。
-// 插槽：chart、panel（第 2、3 期填入 K 線與明細），本期各顯示一行說明。
+// 插槽：chart（第 2 期填入 K 線，目前顯示一行說明）、panel（第 3 期：components/us/us-panel.tsx 的「最佳一檔｜明細」與行情狀態說明；
+//   呼叫端傳入 panel 時改用傳入的內容）。
 // 合約：快取沒有時只查這一檔的商品資訊（loadUsInfo），不下載整份美股清單（設計 §3：清單只在搜尋輸入英文字母時載入）。
 // 路由不改寫（US:AAPL 不會變成 AAPL）；合約載入後記入最近查看（US:AAPL）。合約載入失敗：「找不到商品或載入失敗」＋重試。
 
@@ -35,12 +36,12 @@ import * as wl from '../styles/watchlist.css';
 import { focusRing, pressable } from '../styles/primitives.css';
 import { InlineNote } from '../ui/inline-note';
 import { ShellSlot } from '../ui/shell-slots';
+import { UsPanel } from '../components/us/us-panel';
 
 /** 底部固定說明（手機規格 S1） */
 export const US_TRADE_NOTICE = '美股僅供看盤（手機版不提供美股下單）';
 /** 第 1 期插槽的說明 */
 export const US_CHART_PENDING = 'K 線將於後續版本提供';
-export const US_PANEL_PENDING = '明細將於後續版本提供';
 
 export interface UsTradeViewProps {
     /** 美股商品鍵（US:AAPL） */
@@ -211,7 +212,7 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
                     : chart ?? <InlineNote tone='info'>{US_CHART_PENDING}</InlineNote>}
             </div>
             <div data-testid='us-trade-panel-slot'>
-                {contract && (panel ?? <InlineNote tone='info'>{US_PANEL_PENDING}</InlineNote>)}
+                {contract && (panel ?? <UsPanel quoteKey={code} contract={contract} />)}
             </div>
 
             <ShellSlot slot='bottom'>
