@@ -52,6 +52,7 @@ vi.mock('../../lib/contracts-cache', () => ({
 vi.mock('../../hooks/use-stream', () => ({
     useQuote: (code: string | null, opts?: { oddLot?: boolean }) => (code ? (opts?.oddLot ? h.oddQuote : h.quote) : undefined),
     useTradingLive: () => h.live,
+    useStreamStatus: () => 'live',
 }));
 // 市場快照（沒有真實成交時的價格來源）：測試直接決定快照內容，不讀取任何 API
 vi.mock('../../hooks/use-display-book', () => ({

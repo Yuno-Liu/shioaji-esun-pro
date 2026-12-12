@@ -49,7 +49,7 @@ vi.mock('../lib/watchlist-context', () => ({
         removeSymbol: vi.fn(),
     }),
 }));
-vi.mock('../../hooks/use-stream', () => ({ useQuote: () => ({ tick: { code: '2330', close: '1085', price_chg: '15' } }) }));
+vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => ({ tick: { code: '2330', close: '1085', price_chg: '15' } }) }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => stock, ensureContract: async () => stock }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: [], positions: [] }) }));
 vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: () => false, maskMoney: (t: string) => t }));

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { AccountedTrade } from '../../lib/types/order';
 
-const quoteMock = vi.hoisted(() => ({ useQuote: vi.fn() }));
+const quoteMock = vi.hoisted(() => ({ useQuote: vi.fn(), useStreamStatus: vi.fn(() => 'live') }));
 vi.mock('../../hooks/use-stream', () => quoteMock);
 
 const storeMock = vi.hoisted(() => ({ openTicket: vi.fn() }));
@@ -70,6 +70,42 @@ afterEach(async () => {
     await act(async () => view?.unmount());
     view = undefined;
     vi.unstubAllGlobals();
+});
+
+describe('鎖漲停／鎖跌停與市價委託量（上游 v0.1.64）', () => {
+    const LOCKED = { ...BIDASK, bid_price: ['0', '1175', '1170', '1165', '1160'], bid_volume: [1172, 3000, 40, 30, 20], ask_price: ['0', '0', '0', '0', '0'], ask_volume: [0, 0, 0, 0, 0] };
+    const tick = { ...TICK, close: '1175', price_chg: '191' };
+    const quote = (bidask: object, t: object = tick) => quoteMock.useQuote.mockImplementation(() => ({ bidask, tick: t, lastDir: 0, seq: 1, flashSeq: 0 }));
+
+    it('買一漲停、沒有賣單、有市價買：標示鎖漲停並寫出合計含多少市價買', async () => {
+        quote(LOCKED);
+        await render();
+        expect(text(byId('depth-lock'))).toBe('鎖漲停');
+        expect(text(byId('depth-market-bid'))).toBe('含市價買 1,172 張');
+        expect(allById('depth-market-ask')).toHaveLength(0);
+    });
+
+    it('試撮前面加「試撮」；行情斷線、零股五檔、一般五檔都不標', async () => {
+        quote({ ...LOCKED, simtrade: true });
+        await render();
+        expect(text(byId('depth-lock'))).toBe('試撮 鎖漲停');
+        quoteMock.useStreamStatus.mockReturnValue('reconnecting');
+        await render();
+        expect(allById('depth-lock')).toHaveLength(0);
+        quoteMock.useStreamStatus.mockReturnValue('live');
+        quote(LOCKED);
+        await render([], { oddLot: true });
+        expect(allById('depth-note')).toHaveLength(0);
+        quote(BIDASK, TICK);
+        await render();
+        expect(allById('depth-note')).toHaveLength(0);
+    });
+
+    it('漲跌停不是今天的（報價參考價對不上合約）：不標鎖漲停', async () => {
+        quote(LOCKED, { ...tick, price_chg: '100' });
+        await render();
+        expect(allById('depth-lock')).toHaveLength(0);
+    });
 });
 
 async function render(trades: AccountedTrade[] = [], extra: Partial<DepthLadderProps> = {}) {
