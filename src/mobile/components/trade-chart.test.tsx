@@ -77,6 +77,7 @@ const m = vi.hoisted(() => {
         fetchTicks: vi.fn(),
         openTicket: vi.fn(),
         openOrderAction: vi.fn(),
+        fillProps: [] as Record<string, unknown>[],
         rev: 100,
         tickListeners: new Set<(tk: unknown) => void>(),
         gate: { resumeSeq: 0 } as { resumeSeq: number; state?: string },
@@ -113,6 +114,8 @@ vi.mock('../../lib/theme-store', () => ({
     getChartColors: () => ({ up: '#f00', upVol: '#f008', down: '#0f0', downVol: '#0f08', text: '#888', grid: '#111', crosshair: '#36f', border: '#222', labelBg: '#000' }),
 }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderAction: m.openOrderAction }));
+// 「我的成交」標記（葉節點）另見 chart-fills.test.tsx
+vi.mock('./chart-fills', () => ({ ChartFills: (props: unknown) => { m.fillProps.push(props as Record<string, unknown>); return null; } }));
 vi.mock('../motion/haptics', () => ({ haptic: m.haptic }));
 vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send, fetchHistoryTicks: m.fetchTicks }));
 
@@ -219,6 +222,7 @@ beforeEach(() => {
     m.tickListeners.clear();
     m.gate = { resumeSeq: 0 };
     m.stream = 'live';
+    m.fillProps.length = 0;
     m.openTicket.mockReset();
     m.openOrderAction.mockReset();
     resetHistoryEntriesForTest();
@@ -248,6 +252,30 @@ async function emit(over: Record<string, unknown>) {
     });
     await tick(150);
 }
+
+describe('我的成交標記', () => {
+    const last = () => m.fillProps.at(-1)! as { market: string; minutes: number; bars: { get(): { bars: { time: number }[]; version: number } } };
+
+    it('交出圖上的 K 棒：載入後、開新棒才換版本，同一根更新不換', async () => {
+        await render([], 'line');
+        expect(last()).toMatchObject({ market: 'S', minutes: 1 });
+        const loaded = last().bars.get();
+        expect(loaded.bars).toHaveLength(2);
+        await emit({ time: '09:01:30', close: '1079' }); // 09:02 那一根
+        expect(last().bars.get().version).toBe(loaded.version);
+        await emit({ time: '09:02:30', close: '1079' });
+        expect(last().bars.get().version).toBe(loaded.version + 1);
+        expect(last().bars.get().bars).toHaveLength(3);
+    });
+
+    it('關閉設定後不掛載', async () => {
+        setMobileDeviceSettings({ chartFills: false });
+        await render();
+        expect(m.fillProps).toHaveLength(0);
+        await act(async () => { setMobileDeviceSettings({ chartFills: true }); });
+        expect(m.fillProps.length).toBeGreaterThan(0);
+    });
+});
 
 describe('TradeChart', () => {
     it('以手機區間查詢歷史；週期為 5 分 K 時建立 K 線＋量＋MA5／MA20', async () => {

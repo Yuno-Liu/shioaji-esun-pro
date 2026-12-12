@@ -92,6 +92,7 @@ import { aggregate, nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbar
 import { roundToTick, tickDecimals, tickSizeFor } from '../../lib/utils/ticksize';
 import { isUsHistoryUnavailable } from '../../lib/us/us-history';
 import { formatToTick } from '../lib/num-format';
+import { chartFillMarket, createBarStore } from '../lib/chart-fill-view';
 import { chartReadout, createReadoutStore, type ReadoutStore } from '../lib/chart-readout';
 import { currentOrientationEnv, shouldAutoFullscreen } from '../lib/chart-fullscreen';
 import { hasLimitRange, setLimitRange, toggleLimitRange, useLimitRange } from '../lib/chart-limit-range';
@@ -122,6 +123,7 @@ import * as cs from '../styles/chart.css';
 import * as styles from '../styles/trade.css';
 import { Chip } from '../ui/chip';
 import { Segmented } from '../ui/segmented';
+import { ChartFills } from './chart-fills';
 import { IndicatorSheet } from './indicator-sheet';
 
 /** 即時成交合併重畫的間隔（行情 store 的 QUOTE_FLUSH_MS 未匯出，自行節流） */
@@ -343,7 +345,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const usExt = us && usExtended;
     const market = useMemo(() => chartMarketFor(contract, { usExtended: usExt }), [contract, usExt]);
     /** 圖表長按選價下單（本裝置設定，預設關）：關閉時長按只看價格，不浮出選價列。美股不可選價（手機規格 S1） */
-    const pricePick = useMobileDeviceSettings().chartPricePick && !us;
+    const device = useMobileDeviceSettings();
+    const pricePick = device.chartPricePick && !us;
     const pricePickRef = useRef(pricePick);
     pricePickRef.current = pricePick;
 
@@ -382,6 +385,9 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     /** 收起輕點的價格資訊；clearChart＝一併清掉十字線（長按進入追蹤時不清，十字線交給程式庫） */
     const hideTapRef = useRef<(clearChart: boolean) => void>(() => undefined);
     const [readout] = useState<ReadoutStore>(createReadoutStore);
+    /** K 棒交給「我的成交」標記（葉節點自己訂閱） */
+    const [barStore] = useState(createBarStore);
+    const fillMarket = device.chartFills ? chartFillMarket(contract) : null;
 
     const [status, setStatus] = useState<Status>('loading');
     /** 美股含盤前盤後，但伺服器沒有盤前盤後歷史（只畫 App 開著時收到的成交） */
@@ -568,6 +574,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         /** 輕點釘住的那一根（時間）；null＝沒有 */
         let tapTime: number | null = null;
         readout.set(null);
+        barStore.publish([]);
         /** 美股走勢的基準（該時段交易日的參考價；NaN＝不知道） */
         let usRef = NaN;
         /** 只加量的成交開的 K 棒（價格借前一根收盤；美股零股），第一筆算價的成交到了改用它的價格 */
@@ -1061,6 +1068,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
 
         const applyAll = () => {
             main.setData(bars.map(mainPoint));
+            barStore.publish(bars);
             syncLineVolume(bars.some(b => b.volume > 0));
             vol?.setData(bars.map(volPoint));
             if (isLine) {
@@ -1099,6 +1107,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 // 早於序列尾端的更新會被拒絕：不讓畫面掛掉，下次重新載入時重建
             }
             dirtyFrom = -1;
+            barStore.publish(bars);
             if (isLine) {
                 // 美股：快照晚到才知道參考價時補畫基準線
                 syncUsBase();
@@ -1784,6 +1793,19 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 >
                     漲跌停範圍
                 </button>
+            )}
+            {withReadout && fillMarket && chartGen > 0 && (
+                <ChartFills
+                    key={chartGen}
+                    chartRef={chartRef}
+                    seriesRef={mainRef}
+                    bars={barStore}
+                    readout={readout}
+                    contract={contract}
+                    market={fillMarket}
+                    minutes={periodDef(period).minutes}
+                    colors={colors}
+                />
             )}
             {entries.map(l => (
                 <span key={l.id} className={cs.legendItem}>

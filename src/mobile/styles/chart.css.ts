@@ -123,6 +123,9 @@ export const readoutPill = style({
     color: vars.color.foreground,
 });
 
+/** 點選那一根的「我的成交」：同資訊列的中性島，兩側留白對稱（沒有 ✕） */
+export const fillPill = style([readoutPill, { paddingRight: SPACE.s1_5 }]);
+
 /** 漲跌＋✕：同一組不拆行 */
 export const readoutTail = style({
     display: 'inline-flex',
