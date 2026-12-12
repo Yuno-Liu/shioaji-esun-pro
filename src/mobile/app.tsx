@@ -18,6 +18,7 @@ import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } f
 import { StatusBar } from './components/status-bar';
 import { ToastHost } from './components/toast-host';
 import { useFillSound } from './hooks/use-fill-sound';
+import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
 import { useRiskPnlFeed } from './hooks/use-risk-pnl-feed';
 import { useWakeLock } from './hooks/use-wake-lock';
@@ -287,6 +288,7 @@ export function MobileShell() {
     useEffect(ensureStream, []);
     useEffect(() => startResumeGate(), []);
     useFillSound();
+    useVoiceBroadcast();
     useWakeLock();
     usePrefetchDeferredModules();
 

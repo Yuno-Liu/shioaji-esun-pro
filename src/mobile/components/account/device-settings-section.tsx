@@ -3,6 +3,8 @@
 // 對外介面固定：無 props 的 DeviceSettingsSection（由 routes/account-page.tsx 掛在「顯示」之後）。
 // - 成交音效：開關沿用 src/lib/sounds.ts 的 soundEnabled／setSoundEnabled（'sj-pro-sound'，與桌面同一瀏覽器共用）；
 //   打開開關（使用者手勢內）時順便解鎖 iOS 的 AudioContext；「試聽」播放同音色的成交提示音。
+// - 語音播報：hooks/use-voice-broadcast（桌面同一套設定的「成交／委託」）；lib/voice 在本區塊掛載時下載，
+//   點開關與試聽才能在同一次手勢內解鎖 iOS 的語音。
 // - 震動：選配（lib/mobile-device-settings）；瀏覽器沒有 navigator.vibrate（iOS Safari）時停用並說明。
 // - 螢幕常亮：選配（lib/mobile-device-settings → hooks/use-wake-lock 在殼層啟停）；不支援 Wake Lock 時停用並說明，
 //   支援時顯示目前狀態（持有中、背景已釋放、系統暫停、失敗原因）。
@@ -10,8 +12,9 @@
 //   iOS 或不支援 navigator.vibrate 時停用並說明（與成交震動同一判斷；motion/haptics 另在 iOS 一律不執行）。
 // - 圖表長按選價下單：lib/mobile-device-settings 的 chartPricePick（預設關）；交易頁圖表即時套用（components/trade-chart.tsx）。
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { setSoundEnabled, soundEnabled } from '../../../lib/sounds';
+import { loadVoice, setVoiceEnabled, useVoiceEnabled } from '../../hooks/use-voice-broadcast';
 import { playFillSound, unlockFillAudio } from '../../lib/fill-audio';
 import { setMobileDeviceSettings, useMobileDeviceSettings, vibrationSupported, wakeLockSupported } from '../../lib/mobile-device-settings';
 import { isIOSWebKit, setMobileUiSettings, useMobileUiSettings } from '../../lib/ui-settings';
@@ -42,6 +45,57 @@ export function wakeLockHint(supported: boolean, enabled: boolean, status: WakeL
         case 'error': return `無法啟用：${status.error ?? '未知原因'}；觸控畫面後會再試一次。`;
         default: return '開啟後，本頁在前景時螢幕不會自動關閉（較耗電）。';
     }
+}
+
+/** 語音播報：沒有本機中文語音時停用並說明原因 */
+function VoiceRow() {
+    const enabled = useVoiceEnabled();
+    const voice = useRef<Awaited<ReturnType<typeof loadVoice>> | null>(null);
+    const [problem, setProblem] = useState<string | null>('檢查語音中…');
+    useEffect(() => {
+        let off = false;
+        let unwatch: (() => void) | null = null;
+        loadVoice().then(
+            v => {
+                if (off) return;
+                voice.current = v;
+                unwatch = v.watchVoiceProblem(setProblem);
+            },
+            () => { if (!off) setProblem('語音播報載入失敗，請重新整理頁面。'); },
+        );
+        return () => {
+            off = true;
+            unwatch?.();
+        };
+    }, []);
+    return (
+        <SettingRow
+            label='語音播報'
+            hint={problem ?? '用語音唸出成交與委託回報。只在本頁開著時有效，鎖屏或切到背景就不會播，回來也不補唸；只用裝置內建語音，內容不會送到外部。'}
+            testId='device-voice-row'
+        >
+            <button
+                type='button'
+                className={styles.smallButton}
+                disabled={problem !== null}
+                onClick={() => voice.current?.previewVoice()}
+                aria-label='試聽語音播報'
+                data-testid='device-voice-preview'
+            >
+                試聽
+            </button>
+            <Switch
+                checked={enabled}
+                disabled={problem !== null && !enabled}
+                onChange={(next) => {
+                    setVoiceEnabled(next);
+                    if (next) voice.current?.unlockVoice();
+                }}
+                label='語音播報'
+                testId='device-voice'
+            />
+        </SettingRow>
+    );
 }
 
 export function DeviceSettingsSection() {
@@ -82,6 +136,7 @@ export function DeviceSettingsSection() {
                 </button>
                 <Switch checked={sound} onChange={toggleSound} label='成交音效' testId='device-sound' />
             </SettingRow>
+            <VoiceRow />
             <SettingRow
                 label='成交震動'
                 hint={canVibrate

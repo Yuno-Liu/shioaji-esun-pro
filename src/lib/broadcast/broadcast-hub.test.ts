@@ -184,6 +184,19 @@ describe('broadcast-hub 的訂閱生命週期', TEST_TIMEOUT, () => {
         expect(mocks.speak).toHaveBeenCalledTimes(1);
     });
 
+    it('暫停時（手機在背景）直接丟掉句子，恢復後不補念', async () => {
+        const hub = await import('./broadcast-hub');
+        hub.setBroadcastPaused(true);
+        hub.broadcastMessage('背景時的句子');
+        await flush();
+        hub.setBroadcastPaused(false);
+        await flush();
+        expect(mocks.speak).not.toHaveBeenCalled();
+        hub.broadcastMessage('回到前景');
+        await flush();
+        expect(mocks.speak.mock.calls.map(([text]) => text)).toEqual(['回到前景']);
+    });
+
     it('移除商品時會解除行情 store 的訂閱（不留 listener 洩漏）', async () => {
         const hub = await import('./broadcast-hub');
         const settings = await import('./broadcast-settings');
