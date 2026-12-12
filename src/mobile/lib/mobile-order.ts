@@ -9,6 +9,7 @@
 // 送單函式的錯誤原樣丟出（UI 依 mutationNotStarted 判斷，其餘一律「結果未知」）。絕不重送。
 
 import { ORDER_CONTEXT_CHANGED_MESSAGE } from '../../hooks/use-order-context';
+import { holdManualExit, manualExitCheck, type ManualExitCheck, type ManualOrderShape } from '../../lib/conditional/exit-intent';
 import { getCachedContract } from '../../lib/contracts-cache';
 import { isEsunAccount } from '../../lib/esun';
 import { CREDIT_TEXT, creditLabel, lotLabel, orderQtyUnit, stockOrderProblem } from '../../lib/odd-lot';
@@ -22,7 +23,7 @@ import { placeFuturesOrder, placeStockOrder } from '../../lib/shioaji';
 import { assertTradingLive, OrderConfirmCancelled } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Trade } from '../../lib/types/order';
-import { notStarted } from './errors';
+import { isNotStarted, notStarted } from './errors';
 import { assertNoEnvSwitch, beginOrderDispatch } from './trading-activity';
 import type { MobileOrderInput } from './mobile-order-types';
 
@@ -68,6 +69,14 @@ export function assertDayTradeStillAllowed(contract: Pick<ContractInfo, 'code' |
     if (latest.day_trade !== 'Yes') throw notStarted(CREDIT_TEXT.daytradeStock);
 }
 
+/** 日虧上限的平倉判斷用的委託內容（同桌面 order-ticket.tsx 的 ticketShape） */
+export function manualOrderShapeOf(input: MobileOrderInput, account: MobileOrderInput['displayedAccount'] = input.displayedAccount): ManualOrderShape {
+    const base = { account, orderCode: input.contract.target_code || input.contract.code, action: input.action, quantity: input.quantity };
+    return input.isFutures
+        ? { ...base, octype: input.futuresOrder.octype }
+        : { ...base, orderLot: input.stockOrder.order_lot ?? 'Common', orderCond: input.stockOrder.order_cond, daytradeShort: input.stockOrder.daytrade_short === true };
+}
+
 /**
  * 送出一筆手機新單。
  * - resolve：券商已受理（Trade）。
@@ -107,9 +116,12 @@ async function submitGuarded(input: MobileOrderInput, guards: MobileOrderGuards)
     }
     // 3) 風控：鎖單、單筆上限、當日虧損上限。確認可能停留很久（期間可能鎖單、虧損越過上限，
     //    或其他同源分頁經 storage 事件同步鎖單），所以確認後與 beforeDispatch 再各檢查一次（比照 lib placeQuickOrder）
-    const assertRiskAllowed = () => {
-        const blocked = checkOrderAllowed(order.quantity, orderLot);
+    // 當日虧損上限不擋平倉：整筆都在可平量以內才放行（同桌面；規則在 lib manualExitCheck）
+    const assertRiskAllowed = (account = input.displayedAccount): ManualExitCheck | null => {
+        let exit: ManualExitCheck | null = null;
+        const blocked = checkOrderAllowed(order.quantity, orderLot, () => (exit = manualExitCheck(manualOrderShapeOf(input, account))));
         if (blocked) throw notStarted(blocked);
+        return exit;
     };
     assertRiskAllowed();
     // 4) 商品與券商規則：期權先拒絕玉山帳戶、再查期權條件；股票先玉山規則再上游規則
@@ -160,24 +172,42 @@ async function submitGuarded(input: MobileOrderInput, guards: MobileOrderGuards)
     // 7) 確認後重驗（確認可能停留很久）
     if (!sameServerMode()) throw notStarted(SERVER_MODE_CHANGED_MESSAGE);
     if (!isSelectedAccountUnchanged(orderAccount)) throw notStarted(ACCOUNT_CHANGED_MESSAGE);
-    assertRiskAllowed();
+    assertRiskAllowed(orderAccount);
+    // 靠「這筆是平倉」放行的委託，從送出前一刻起佔住可平量，直到持倉反映為止；否則連送兩筆會各算到同一份持倉。
+    // beforeDispatch 會被呼叫兩次（這裡與傳輸層送出前）：每次先放掉前一次的佔量再重新檢查，不會重複佔
+    let settleHold: ((orderId: string | null | undefined) => void) | null = null;
+    const holdIfExit = () => {
+        settleHold?.(null);
+        settleHold = null;
+        if (assertRiskAllowed(orderAccount)?.role === 'exit') settleHold = holdManualExit(manualOrderShapeOf(input, orderAccount));
+    };
     // 8) beforeDispatch：HTTP 送出前最後一刻同步重驗，丟出就不送（每一項都是 mutationNotStarted）
     const dispatch = {
         beforeDispatch: () => {
             assertNoEnvSwitch(orderAccount);
             guards.assertResumeReady();
             assertTradingLive();
-            assertRiskAllowed();
             if (!guards.isContextCurrent()) throw notStarted(ORDER_CONTEXT_CHANGED_MESSAGE);
             if (!sameServerMode()) throw notStarted(SERVER_MODE_CHANGED_MESSAGE);
             if (daytradeShort) assertDayTradeStillAllowed(input.contract);
             if (!isSelectedAccountUnchanged(orderAccount)) throw notStarted(ACCOUNT_CHANGED_MESSAGE);
             sameRoute();
+            // 風控放最後：前面任何一項擋下都不會留下佔量
+            holdIfExit();
         },
     };
     dispatch.beforeDispatch();
     // 9) 送出：玉山帳戶由 placeStockOrder 內部轉往 bridge；錯誤原樣丟出（不重送）
-    return input.isFutures
-        ? placeFuturesOrder(input.contract, input.futuresOrder, orderAccount, dispatch)
-        : placeStockOrder(input.contract, input.stockOrder, orderAccount, dispatch);
+    const settle = (orderId: string | null | undefined) => settleHold?.(orderId);
+    try {
+        const trade = await (input.isFutures
+            ? placeFuturesOrder(input.contract, input.futuresOrder, orderAccount, dispatch)
+            : placeStockOrder(input.contract, input.stockOrder, orderAccount, dispatch));
+        settle(trade?.order?.id);
+        return trade;
+    } catch (err) {
+        // 確定沒送出才放掉佔量；結果未知時保留一段時間
+        settle(isNotStarted(err) ? null : undefined);
+        throw err;
+    }
 }

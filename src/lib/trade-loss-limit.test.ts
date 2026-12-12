@@ -181,6 +181,17 @@ it('checked again right before dispatch: a position gone while the transport loa
     expect(await blocked(placeQuickOrder(FUT, 'Sell', null, 1, { account: F }))).toContain('屬於新倉');
 });
 
+it('股數平倉 covering today\'s 當沖先賣 goes out; more than that, or an odd part, sends nothing', async () => {
+    m.state = state({ trades: [dayShort(2)] });
+    await placeStockExitByShares(STK, 'Buy', 2000, S);
+    expect(m.stock.mock.calls.map(c => [c[1].action, c[1].quantity, c[1].order_lot ?? 'Common'])).toEqual([['Buy', 2, 'Common']]);
+    resetManualExitHolds();
+    m.stock.mockClear();
+    expect(await blocked(placeStockExitByShares(STK, 'Buy', 3000, S))).toContain('本筆 3000 股 超過可平倉量 2000 股');
+    expect(await blocked(placeStockExitByShares(STK, 'Buy', 1500, S))).toContain('屬於新倉');
+    expect(m.stock).not.toHaveBeenCalled();
+});
+
 it('股數平倉 beyond the shares held sends neither leg', async () => {
     m.state = state({ positions: [{ account: S, code: '2330', direction: 'Buy', quantity: 1000, cond: 'Cash' }] });
     const msg = await blocked(placeStockExitByShares(STK, 'Sell', 1500, S));

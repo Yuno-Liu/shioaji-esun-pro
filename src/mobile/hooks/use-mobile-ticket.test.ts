@@ -22,7 +22,9 @@ vi.mock('../../lib/order-account', () => ({ captureSelectedAccount: () => m.capt
 vi.mock('../../lib/account-tradable', () => ({ canTrade: (a: Account | null | undefined) => !!a && a.signed }));
 vi.mock('../../lib/esun', () => ({ isEsunAccount: (a?: { broker_id: string } | null) => !!a && m.esunBrokers.has(a.broker_id) }));
 vi.mock('../../lib/order-route', () => ({ esunStockLegProblem: m.esunLeg }));
-vi.mock('../../lib/risk', () => ({ checkOrderAllowed: m.risk, useRiskSettings: () => ({}) }));
+vi.mock('../../lib/risk', () => ({ checkOrderAllowed: m.risk, useRiskSettings: () => ({}), dailyLossLimitReached: () => x.limit }));
+const x = vi.hoisted(() => ({ limit: false, exit: { role: 'entry', unit: '張' } as Record<string, unknown>, shape: undefined as unknown }));
+vi.mock('../../lib/conditional/exit-intent', () => ({ manualExitCheck: (o: unknown) => { x.shape = o; return x.exit; } }));
 vi.mock('../../lib/trade', () => {
     class OrderConfirmCancelled extends Error {
         readonly mutationNotStarted = true as const;
@@ -65,6 +67,7 @@ import {
     stockOrderOf,
     TICKET_TEXT,
     ticketActionText,
+    ticketExitNote,
     ticketProblem,
     useMobileTicket,
     withinLimits,
@@ -105,10 +108,33 @@ beforeEach(() => {
     m.esunBrokers.clear();
 });
 
+describe('日虧上限下的平倉（上游 #478）', () => {
+    afterEach(() => { x.limit = false; x.exit = { role: 'entry', unit: '張' }; });
+
+    it('風控問的是這張面板的委託內容（帳戶、方向、數量、單位、信用條件、倉別）', () => {
+        m.risk.mockImplementation(((_q: number, _l: unknown, exit: () => unknown) => { exit(); return null; }) as never);
+        ticketProblem(check({ fields: fields({ action: 'Sell', quantity: 3, orderCond: 'MarginTrading' }) }));
+        expect(x.shape).toEqual({ account: stockAccount, orderCode: '2330', action: 'Sell', quantity: 3, orderLot: 'Common', orderCond: 'MarginTrading', daytradeShort: false });
+        ticketProblem(check({ contract: futures, account: futuresAccount, selected: futuresAccount, fields: fields({ action: 'Sell', priceText: '22800', octype: 'Cover' }) }));
+        expect(x.shape).toEqual({ account: futuresAccount, orderCode: 'TXFL6', action: 'Sell', quantity: 1, octype: 'Cover' });
+        m.risk.mockReset();
+    });
+
+    it('說明只在上限已到且這筆是平倉時出現，並寫出可平量', () => {
+        x.exit = { role: 'exit', room: 3, unit: '張' };
+        expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toBeNull();
+        x.limit = true;
+        expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toContain('可平 3 張');
+        expect(ticketExitNote(stock, undefined, fields({ action: 'Sell' }))).toBeNull();
+        x.exit = { role: 'entry', reason: 'over', room: 3, unit: '張' };
+        expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toBeNull();
+    });
+});
+
 describe('ticketProblem（§6.3 驗證順序）', () => {
     it('passes a valid stock order', () => {
         expect(ticketProblem(check())).toBeNull();
-        expect(m.risk).toHaveBeenCalledWith(1, 'Common');
+        expect(m.risk).toHaveBeenCalledWith(1, 'Common', expect.any(Function));
         expect(m.esunLeg).toHaveBeenCalledWith(stockAccount, stock, expect.objectContaining({ price: 100, order_lot: 'Common', price_type: 'LMT' }));
     });
 
@@ -160,7 +186,7 @@ describe('ticketProblem（§6.3 驗證順序）', () => {
         expect(ticketProblem(check({ fields: fields({ orderLot: 'IntradayOdd', priceType: 'MKT', orderType: 'IOC' }) }))).toMatch(/零股/);
         expect(ticketProblem(check({ fields: fields({ orderLot: 'IntradayOdd', quantity: 1000 }) }))).toMatch(/零股數量/);
         expect(ticketProblem(check({ contract: futures, account: futuresAccount, selected: futuresAccount, fields: fields({ priceText: '22800', octype: 'Bogus' as never }) }))).toMatch(/倉別/);
-        expect(m.risk).toHaveBeenLastCalledWith(1, undefined);
+        expect(m.risk).toHaveBeenLastCalledWith(1, undefined, expect.any(Function));
     });
 
     it('validates limit price: required, tick, limit band (stocks only), stale', () => {
@@ -343,7 +369,7 @@ describe('信用交易與盤後零股（Phase 2，比照桌面 order-ticket.tsx�
     it('盤後零股：order_lot Odd、限價 ROD、無 order_cond；風控以零股換算', () => {
         const odd = fields({ orderLot: 'Odd', quantity: 300 });
         expect(ticketProblem(check({ fields: odd }))).toBeNull();
-        expect(m.risk).toHaveBeenLastCalledWith(300, 'Odd');
+        expect(m.risk).toHaveBeenLastCalledWith(300, 'Odd', expect.any(Function));
         const input = buildMobileOrderInput(stock, stockAccount, { ...odd, action: 'Buy' });
         if (input.isFutures) throw new Error('expected stock input');
         expect(input.orderLot).toBe('Odd');

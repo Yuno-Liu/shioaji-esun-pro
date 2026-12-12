@@ -468,8 +468,20 @@ export async function placeStockExitByShares(
     const wholeExitBlocked = async (): Promise<string | null> => {
         if (!dailyLossLimitReached()) return null;
         const { manualExitCheck } = await import('./conditional/exit-intent');
-        return checkOrderAllowed(shares, 'IntradayOdd', () => manualExitCheck({ account: capturedAccount,
-            orderCode: contract.target_code || contract.code, action, quantity: shares, orderLot: 'IntradayOdd', orderCond }));
+        const exitOf = (quantity: number, orderLot: StockOrderLot) => manualExitCheck({ account: capturedAccount,
+            orderCode: contract.target_code || contract.code, action, quantity, orderLot, orderCond });
+        return checkOrderAllowed(shares, 'IntradayOdd', () => {
+            // Fork: today's 當沖先賣 are 整股 orders, and what is left to cover is counted per
+            // lot unit (accountCoverRoom), so a buy is checked leg by leg. Reported in shares.
+            if (action === 'Buy' && lots > 0) {
+                const whole = exitOf(lots, 'Common');
+                if (whole.role !== 'exit') return { ...whole, unit: '股',
+                    ...(whole.room === undefined ? {} : { room: whole.room * 1000 }), ...(whole.working === undefined ? {} : { working: whole.working * 1000 }) };
+                if (odd === 0) return whole;
+                return exitOf(odd, 'IntradayOdd');
+            }
+            return exitOf(shares, 'IntradayOdd');
+        });
     };
     const before = await wholeExitBlocked();
     if (before) throw mutationNotStartedError(`${before}；尚未送出任何分單`);

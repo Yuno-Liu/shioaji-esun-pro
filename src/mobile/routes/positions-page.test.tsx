@@ -1408,6 +1408,16 @@ describe('「詳細｜精簡」檢視', () => {
         expect(toggle.props['aria-expanded']).toBe(true);
     });
 
+    it('待對帳的持倉在列上標示：精簡列標籤、詳細卡片寫原因；其他列不標', async () => {
+        setPositions([stockPos({ reconcileReason: '成交資料不完整' }), futPos()]);
+        await render();
+        await pickView('compact');
+        expect(textOf(inCompact('2330', 'position-compact-reconcile'))).toBe('待對帳');
+        expect(textOf(compactRowOf('TXFL6'))).not.toContain('待對帳');
+        await click(inCompact('2330', 'position-compact-toggle'));
+        expect(textOf(inRow('2330', 'position-reconcile'))).toBe('待對帳：成交資料不完整。更新持倉後才能平倉');
+    });
+
     it('遮蔽金額：精簡列的淨損益與數量都遮蔽（報酬率不含金額照常）', async () => {
         m.privMoney = true;
         vi.stubGlobal('localStorage', fakeStorage({ [POSITIONS_VIEW_KEY]: 'compact' }));

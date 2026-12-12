@@ -157,6 +157,7 @@ export const POSITIONS_TEXT = {
     marketMismatch: '持倉單位與帳戶市場不符，未送出委託',
     badQuantity: '持倉數量或方向不明，未送出委託',
     reconciling: '此持倉待對帳，請先更新持倉再平倉；未送出委託',
+    reconcileTag: '待對帳',
     noContract: '商品資料（含漲跌停價）尚未載入，暫時無法平倉',
     contractMismatch: '商品與持倉帳戶市場不符，未送出委託',
     warrantOddLot: '權證沒有零股，未滿一張的部分無法平倉，未送出委託',
@@ -681,6 +682,7 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                 </span>
             </div>}
             {sel?.reason && <p className={styles.selectReason} data-testid='position-select-reason'>{sel.reason}</p>}
+            {p.reconcileReason && <p className={styles.reconcileNote} data-testid='position-reconcile'>{POSITIONS_TEXT.reconcileTag}：{p.reconcileReason}。更新持倉後才能平倉</p>}
             <div className={styles.rowMeta}>
                 <RouteBadge account={p.account} row />
                 {p.account && <span>{mobileAccountLabel(p.account, priv)}</span>}
@@ -908,6 +910,7 @@ function PositionCompactRow({ p, privMoney, rp, open, onToggle, detail, select, 
                     <span className={styles.compactMeta}>
                         {name && <span className={styles.compactCode}>{p.code}</span>}
                         <span className={`${styles.tag} ${styles.compactTag}`}>{positionCondText(p, contract)}</span>
+                        {p.reconcileReason && <span className={`${styles.tag} ${styles.compactTag}`} data-testid='position-compact-reconcile'>{POSITIONS_TEXT.reconcileTag}</span>}
                         <span className={styles.compactSide[p.direction === 'Buy' ? 'long' : 'short']} data-testid='position-compact-qty'>
                             {sideText(p.direction)} {maskMoney(positionQtyText(p), privMoney)}
                         </span>
