@@ -618,7 +618,7 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 即時驗證（任一不通過就顯示第一個原因並停用「預覽」）：
 
 1. 帳戶存在、`canTrade()`、市場相符（股票帳戶 `S`、期貨帳戶 `F`），且玉山帳戶不可用於期權。
-2. `checkOrderAllowed(qty, orderLot)`（風控鎖、單筆上限、當日虧損上限）。
+2. `checkOrderAllowed(qty, orderLot)`（風控鎖、單筆上限、當日虧損上限；虧損上限另傳 `manualExitCheck`，整筆是平倉時放行）。
 3. 期權：`futuresOrderProblem({ price_type, order_type, octype })`。
 4. 股票：`esunStockLegProblem(account, contract, order) ?? stockOrderProblem(order)`。
 5. 價格：限價 > 0、符合升降單位、在漲跌停內（股票）。
