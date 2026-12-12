@@ -6,11 +6,11 @@
 // - 委託類別徽章：價別、效期、倉別（期貨）、交易單位（零股等）、信用、當沖。
 // - 逐筆成交清單：攤平所有委託的 status.deals，附委託資訊；逐筆合計量少於 deal_quantity 時另列「未提供逐筆明細」的差額。
 // - 成交時間（dealFillTs）：玉山權威讀取（fromEsunOrderResult）的逐筆／彙總成交 ts 填的是委託時間（ord_date＋ord_time），
-//   bridge 的 esun_fills 沒有成交時間；只有 SSE 即時投影的成交帶 mat_time。所以玉山委託中 ts 等於 status.order_ts（或 ≤ 0）
-//   的成交、以及彙總成交一律視為「券商未提供成交時間」：不顯示成成交時間、排序排在有時間的成交之後（依委託時間）。
+//   舊版 bridge 的 esun_fills 沒有成交時間（新版帶 mat_ts）。所以玉山委託中 ts 等於 status.order_ts（或 ≤ 0）
+//   的成交、以及彙總成交一律視為「券商未提供成交時間」（esunDealUntimed，圖表成交標記與現沖回補順序共用）：不顯示成成交時間、排序排在有時間的成交之後（依委託時間）。
 //   同秒成交（IOC／市價）也會被當成沒有時間——只會少顯示，不會顯示錯誤的時間。永豐維持原本行為。
 
-import { esunAggregateDealSeq, isEsunBroker } from '../../lib/esun/order-mapping';
+import { esunAggregateDealSeq, esunDealUntimed } from '../../lib/esun/order-mapping';
 import { isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
 import type { AccountedTrade, Deal, FuturesPriceType, Trade } from '../../lib/types/order';
@@ -105,21 +105,13 @@ export function missingDealQuantity(trade: Trade): number {
     return Math.max(0, num(trade.status.deal_quantity) - listed);
 }
 
-/** 玉山委託（帳戶或委託帳戶的 broker_id 為玉山） */
-function isEsunTrade(trade: Trade): boolean {
-    const broker = (trade as AccountedTrade).account?.broker_id || trade.order.account?.broker_id;
-    return isEsunBroker(broker);
-}
-
 /**
  * 逐筆成交的「成交時間」（秒或毫秒，同 deal.ts）；券商沒有提供時回 0。
  * 彙總成交、ts ≤ 0，以及玉山委託中 ts 等於委託時間（status.order_ts）的成交都回 0（見檔頭說明）。
  */
 export function dealFillTs(trade: Trade, deal: Pick<Deal, 'seq' | 'ts'>): number {
     const ts = num(deal.ts);
-    if (ts <= 0 || isAggregateDeal(trade, deal)) return 0;
-    if (isEsunTrade(trade) && ts === num(trade.status.order_ts)) return 0;
-    return ts;
+    return ts <= 0 || esunDealUntimed(trade, { seq: deal.seq, ts }) ? 0 : ts;
 }
 
 /** 成交時間軸：成交時間由舊到新；沒有成交時間的排最後（保持券商回傳順序） */

@@ -26,6 +26,8 @@ import {
     esunQuantityHoldOpenOf,
     esunTransactionCondOf,
     isEsunAccount,
+    esunDealUntimed,
+    esunTimedDeals,
     isEsunBroker,
     isEsunRealizedTransaction,
     isEstimatedEsunSettlement,
@@ -705,6 +707,21 @@ describe('fromEsunOrderResult per-fill deals (esun_fills)', () => {
             { seq: '000417', price: 25.5, quantity: 1 },
             { seq: '000418', price: 25.3, quantity: 1 },
         ]);
+    });
+
+    it('keeps each fill\'s own time (mat_ts); without one the fill is marked as untimed', () => {
+        const trade = fromEsunOrderResult(row({ esun_fills: [
+            { mkt_seq_num: '1', mat_qty_share: 1000, mat_price: 25.5, mat_ts: '2026-10-23T09:30:15.123+08:00' },
+            { mkt_seq_num: '2', mat_qty_share: 1000, mat_price: 25.5 }, // 舊版 bridge
+        ] }) as EsunOrderResult, esunAccount)!;
+        const [first, second] = trade.status.deals;
+        expect(first!.ts).toBe(Date.parse('2026-10-23T09:30:15.123+08:00') / 1000);
+        expect(second!.ts).toBe(trade.status.order_ts);
+        expect([esunDealUntimed(trade, first!), esunDealUntimed(trade, second!)]).toEqual([false, true]);
+        expect(esunTimedDeals(trade)).toEqual([first]);
+        // 其他券商的成交不受影響
+        const sj = { ...trade, account: { broker_id: '9A95' } };
+        expect(esunTimedDeals(sj)).toBe(sj.status.deals);
     });
 
     it('adds only the part of the fill quantity the fills do not cover as `${id}:agg`', () => {

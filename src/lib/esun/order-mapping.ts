@@ -574,6 +574,27 @@ export function esunAggregateDealSeq(orderId: string): string {
 }
 
 /**
+ * 玉山委託的這筆成交沒有真正的成交時間：彙總成交，或 ts 就是委託時間（舊版 bridge 的 esun_fills 沒有時間，
+ * fromEsunOrderResult 以委託時間代替）。需要「何時成交」的用途（圖表標記、現沖回補順序、成交時間軸）不能拿它當成交時間。
+ */
+export function esunDealUntimed(trade: Pick<Trade, 'order' | 'status'> & { account?: Pick<Account, 'broker_id'> }, deal: { seq: string; ts: number }): boolean {
+    if (!isEsunBroker(trade.account?.broker_id || trade.order.account?.broker_id)) return false;
+    return deal.seq === esunAggregateDealSeq(trade.order.id) || !(deal.ts > 0) || deal.ts === trade.status.order_ts;
+}
+
+/** 有成交時間的成交；全部都有時回傳原陣列（不產生新物件） */
+export function esunTimedDeals(trade: Parameters<typeof esunDealUntimed>[0]): Trade['status']['deals'] {
+    const deals = Array.isArray(trade.status.deals) ? trade.status.deals : [];
+    return deals.some(d => esunDealUntimed(trade, d)) ? deals.filter(d => !esunDealUntimed(trade, d)) : deals;
+}
+
+/** bridge 記下的成交時間（ISO 8601 含時區）→ epoch 秒；沒有或格式不符 → null */
+function esunFillTime(value: unknown): number | null {
+    const ms = typeof value === 'string' ? Date.parse(value) : NaN;
+    return Number.isFinite(ms) && ms > 0 ? ms / 1000 : null;
+}
+
+/**
  * projectTradeDeal 的 floor 規則（委託列來自讀取，數量可能已含這筆成交）假設明細可能少於 deal_quantity；
  * 玉山列的差額已由彙總成交補齊，直接相加會重複計入。先從彙總成交扣掉這筆的數量（扣到 0 就移除）。
  * 沒有彙總成交的列原樣回傳。
@@ -611,7 +632,7 @@ function esunFillDeals(raw: Record<string, unknown>, apCode: string, fallbackPri
         if (!Number.isInteger(quantity)) continue;
         const matPrice = finiteNumber(f.mat_price);
         seen.add(seq);
-        deals.push({ seq, price: matPrice !== null && matPrice > 0 ? matPrice : fallbackPrice, quantity, ts });
+        deals.push({ seq, price: matPrice !== null && matPrice > 0 ? matPrice : fallbackPrice, quantity, ts: esunFillTime(f.mat_ts) ?? ts });
     }
     return { deals, covered };
 }

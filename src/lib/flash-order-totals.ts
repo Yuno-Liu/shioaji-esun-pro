@@ -13,6 +13,7 @@ import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type Trade } from './types/
 import type { ContractBase } from './types/contract';
 import { stockDayStart, stockOrderConditions, type StockOrderConditions } from './stock-order-conditions';
 import { tradingDayStart } from './futures-fifo';
+import { esunDealUntimed } from './esun/order-mapping';
 import { isOddLot } from './odd-lot';
 
 export interface SideTotals {
@@ -202,7 +203,7 @@ function dealFills(t: Trade, deal: number, kind: Fill['kind'], out: Fill[]): num
         if (!ok(d.quantity) || d.quantity === 0) continue;
         const qty = Math.min(left, d.quantity);
         left -= qty;
-        if (typeof d.ts === 'number' && Number.isFinite(d.ts) && d.ts > 0) out.push({ ts: d.ts, kind, qty });
+        if (typeof d.ts === 'number' && Number.isFinite(d.ts) && d.ts > 0 && !esunDealUntimed(t, d)) out.push({ ts: d.ts, kind, qty });
         else untimed += qty;
     }
     return untimed + left;
