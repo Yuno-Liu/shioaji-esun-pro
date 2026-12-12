@@ -192,11 +192,11 @@ describe('美股報價摘要列', () => {
         expect(text('us-trade-last')).toBe('—');
     });
 
-    it('徽章：暫停交易、行情延遲', async () => {
+    it('徽章：暫停交易；不再有行情新鮮度徽章（上游 v0.1.62 移除）', async () => {
         m.tick = usTick();
-        recordUsTick({ key: 'US:AAPL', price: '191.25', session: 'Regular', freshness: 'Delayed', ts: Date.UTC(2026, 10, 24, 15, 15, 30), volume: 1 });
+        recordUsTick({ key: 'US:AAPL', price: '191.25', session: 'Regular', ts: Date.UTC(2026, 10, 24, 15, 15, 30), volume: 1 });
         await render({ ...apple, trading_suspended: true } as ContractInfo);
         expect(text('us-trade-suspended')).toBe('暫停交易');
-        expect(text('us-trade-fresh')).toBe('行情延遲');
+        expect(all('us-trade-fresh')).toHaveLength(0);
     });
 });

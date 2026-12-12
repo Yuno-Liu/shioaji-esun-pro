@@ -134,7 +134,7 @@ const wrap = () => view!.root.findByProps({ 'data-testid': 'trade-chart' });
 const ptr = (x: number, y: number) => ({ pointerType: 'touch', button: 0, clientX: x, clientY: y });
 
 function meta(over: Partial<UsTickMeta> & { ts: number }): UsTickMeta {
-    return { key: 'US:AAPL', price: '100', session: 'Regular', freshness: 'Realtime', volume: 10, ...over };
+    return { key: 'US:AAPL', price: '100', session: 'Regular', volume: 10, ...over };
 }
 async function emit(over: Partial<UsTickMeta> & { ts: number }) {
     await act(async () => { recordUsTick(meta(over)); });

@@ -2,12 +2,18 @@
 
 import { createContainer, globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../theme.css';
+import { tint } from '../ui/tint';
 
 const COLS = '3rem 1fr 4.8rem 1fr 3rem';
 // #216 外側觸買／觸賣欄：觸價 | 委託 | 量 | 價格 | 量 | 委託 | 觸價
-const COLS7 = '1.9rem 2rem minmax(0, 1fr) 3.9rem minmax(0, 1fr) 2rem 1.9rem';
-// 最窄的面板放不下固定欄寬：全部改成比例。買量／賣量同時是限價下單的點擊區，不能收成 0
-const COLS7_MINIMAL = 'minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, 1.6fr) minmax(0, 3.2fr) minmax(0, 1.6fr) minmax(0, 1.3fr) minmax(0, 1.4fr)';
+// 寬面板時固定欄先長到上限（與原本相同）；變窄時固定欄先縮，量欄至少 3.5rem（102,529 放得下）
+const COLS7 = 'minmax(1.4rem, 1.9rem) minmax(1.5rem, 2rem) minmax(3.5rem, 1fr) minmax(3.4rem, 3.9rem) minmax(3.5rem, 1fr) minmax(1.5rem, 2rem) minmax(1.4rem, 1.9rem)';
+// 五欄在 ≤ FLASH_COLLAPSE_PX 的欄寬：委託欄、價格欄收窄，量欄保留寬度
+const COLS5_NARROW = 'minmax(1.2rem, 1.7rem) minmax(2.5rem, 1fr) minmax(2.9rem, 3.4rem) minmax(2.5rem, 1fr) minmax(1.2rem, 1.7rem)';
+
+/** 七欄的最小欄寬（約 259px）放不下的面板寬：收起觸買／觸賣欄，梯子、表頭、合計改五欄（觸價改 Alt＋點）。
+ * 點法跟著變，所以由 flash-order.tsx 量面板寬度決定；CSS 用同一個值換五欄的窄欄寬 */
+export const FLASH_COLLAPSE_PX = 262;
 
 const flashContainer = createContainer();
 
@@ -16,12 +22,15 @@ const flashContainer = createContainer();
 //   > 460px  動作列一列排完
 //   ≤ 460px  帳戶縮窄讓出位置，數量與齒輪不換行；市價買／賣獨佔一列，
 //            平倉／全刪／停損停利固定在下一列
+//   ≤ 339px  表頭改一個字（觸 單 量 價 量 單 觸，全名在 tooltip）；價格欄不顯示最後一筆的量
 //   ≤ 300px  個股期對照列收掉百分比（1口=N張固定靠右，不換行）
-//   ≤ 230px  七欄價格梯全部改比例欄寬，七欄都留得下（最小寬的面板內寬約 204px）
-// 仍放不下時才截斷，全文在 tooltip。
+//   ≤ 262px  收起觸買／觸賣欄改五欄（觸價改 Alt＋點），量欄保留寬度（最小寬的面板內寬約 204px）
+// 量欄的數字由 FitVol 依欄寬挑放得下的寫法（完整 → 萬 → …），不切位數；價格一律完整。
+// 其他仍放不下時才截斷，全文在 tooltip。
 const NARROW = `${flashContainer} (max-width: 460px)`;
+const SHORT = `${flashContainer} (max-width: 339px)`;
 const TIGHT = `${flashContainer} (max-width: 300px)`;
-const MINIMAL = `${flashContainer} (max-width: 230px)`;
+const COLLAPSE = `${flashContainer} (max-width: ${FLASH_COLLAPSE_PX}px)`;
 
 export const wrap = style({
     display: 'flex',
@@ -182,9 +191,9 @@ export const armBtn = styleVariants({
     on: [
         armBase,
         {
-            color: '#1a1304',
-            borderColor: vars.color.amber,
-            background: vars.color.amber,
+            color: vars.color.warningSolidForeground,
+            borderColor: vars.color.warning,
+            background: vars.color.warning,
             animation: 'pulse-glow 1.4s infinite',
         },
     ],
@@ -231,8 +240,8 @@ export const oddBanner = style({
     padding: `2px ${vars.space.sm}`,
     fontFamily: vars.font.body,
     fontSize: '0.62rem',
-    color: vars.color.amber,
-    background: 'rgba(224, 164, 60, 0.08)',
+    color: vars.color.warningForeground,
+    background: vars.color.warningBg,
     borderBottom: `1px solid ${vars.color.border}`,
     lineHeight: 1.35,
     flexShrink: 0,
@@ -324,9 +333,9 @@ export const flatBtn = style([
     {
         flex: '0 0 auto',
         padding: '3px 10px',
-        color: vars.color.amber,
-        borderColor: vars.color.amber,
-        background: 'rgba(224, 164, 60, 0.08)',
+        color: vars.color.warning,
+        borderColor: vars.color.warning,
+        background: tint('warning', 0.08),
         // 跟全刪一樣：停用時看起來不能按
         ':disabled': {
             opacity: 0.4,
@@ -417,7 +426,7 @@ const rowBase = style({
     gridTemplateColumns: COLS,
     height: '22px',
     alignItems: 'stretch',
-    borderBottom: `1px solid rgba(127, 127, 127, 0.07)`,
+    borderBottom: `1px solid ${vars.color.border}`,
 });
 
 export const row = styleVariants({
@@ -465,7 +474,7 @@ export const orderChip = styleVariants({
             color: vars.color.up,
             borderColor: vars.color.up,
             background: vars.color.upDim,
-            ':hover': { color: '#fff', background: vars.color.up },
+            ':hover': { color: vars.color.upForeground, background: vars.color.upSolid, borderColor: vars.color.upSolid },
         },
     ],
     sell: [
@@ -474,7 +483,7 @@ export const orderChip = styleVariants({
             color: vars.color.down,
             borderColor: vars.color.down,
             background: vars.color.downDim,
-            ':hover': { color: '#fff', background: vars.color.down },
+            ':hover': { color: vars.color.downForeground, background: vars.color.downSolid, borderColor: vars.color.downSolid },
         },
     ],
 });
@@ -490,13 +499,12 @@ const fillBase = style({
     padding: '3px 3px',
     textAlign: 'center',
     borderRadius: vars.radius.sm,
-    color: '#fff',
     cursor: 'default',
 });
 
 export const fillBadge = styleVariants({
-    buy: [fillBase, { background: vars.color.up, opacity: 0.85 }],
-    sell: [fillBase, { background: vars.color.down, opacity: 0.85 }],
+    buy: [fillBase, { background: vars.color.upSolid, color: vars.color.upForeground, opacity: 0.85 }],
+    sell: [fillBase, { background: vars.color.downSolid, color: vars.color.downForeground, opacity: 0.85 }],
 });
 
 export const buyCell = style([
@@ -547,6 +555,9 @@ export const priceCell = style([
     cellBase,
     {
         justifyContent: 'center',
+        // 放不下時靠左（safe），價格不從兩邊被切。放在 @supports 裡：同一條規則寫兩個值時壓縮會
+        // 只留後面那個，不認得 safe 的舊 WebView 就連置中都沒有
+        '@supports': { '(justify-content: safe center)': { justifyContent: 'safe center' } },
         gap: '4px',
         fontWeight: 600,
         borderLeft: `1px solid ${vars.color.border}`,
@@ -556,27 +567,35 @@ export const priceCell = style([
 
 // limit-up/down rows: price cell filled solid in the limit color
 export const bandUp = style({
-    background: vars.color.up,
-    color: '#fff',
+    background: vars.color.upSolid,
+    color: vars.color.upForeground,
     fontWeight: 700,
 });
 export const bandDown = style({
-    background: vars.color.down,
-    color: '#fff',
+    background: vars.color.downSolid,
+    color: vars.color.downForeground,
     fontWeight: 700,
 });
 
 // average-cost marker on the price cell
 export const avgMark = style({
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 });
 
+// 價格一律完整：不縮
+export const priceText = style({ flexShrink: 0 });
+
 // inherits the cell color so it stays readable on filled limit rows
+// 放不下時先縮這個並省略（×1,2…），價格不會被擠掉；台股梯子 ≤339px 整個不顯示（見 cols5 下方）
 export const lastVol = style({
     fontSize: '0.58rem',
     fontWeight: 400,
     color: 'inherit',
     opacity: 0.75,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
 });
 
 const volBarBase = style({
@@ -597,6 +616,25 @@ export const cellText = style({
     zIndex: 1,
 });
 
+// 漲停價上面／跌停價下面的「市價」列：量只顯示、不能點（沒有游標手指與底色變化）
+export const mktVol = styleVariants({
+    buy: [cellBase, { justifyContent: 'flex-end', paddingRight: vars.space[4], color: vars.color.up, cursor: 'default' }],
+    sell: [cellBase, { justifyContent: 'flex-start', paddingLeft: vars.space[4], color: vars.color.down, cursor: 'default' }],
+});
+// 「市價」兩字用同側顏色（買紅賣綠，同五檔的市價列），不用灰字
+const mktPriceBase = style({ fontSize: vars.fontSize[2], cursor: 'default' });
+export const mktPrice = styleVariants({
+    buy: [mktPriceBase, { color: vars.color.up }],
+    sell: [mktPriceBase, { color: vars.color.down }],
+});
+// 市價列不在畫面上時，提示列寫「市價買／市價賣 N」
+// 和鎖漲停標示擠在同一行時讓的是量：數字照量欄的寫法縮（萬、…），不切位數
+const mktNoteBase = style({ display: 'inline-flex', alignItems: 'baseline', minWidth: 0 });
+export const mktNote = styleVariants({
+    buy: [mktNoteBase, { color: vars.color.up }],
+    sell: [mktNoteBase, { color: vars.color.down }],
+});
+
 // floating "back to last price" pill when price leaves the window
 const jumpBase = style({
     position: 'absolute',
@@ -612,7 +650,7 @@ const jumpBase = style({
     color: vars.color.accent,
     border: `1px solid ${vars.color.accent}`,
     background: vars.color.panelRaised,
-    boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
     whiteSpace: 'nowrap',
 });
 
@@ -652,7 +690,7 @@ export const hint = style({
 
 // ---- 信用條件（整股：現股／融資／融券＋現股當沖先賣）----
 
-const amberDim = 'rgba(224, 164, 60, 0.08)';
+const amberDim = tint('warning', 0.08);
 
 // 數量旁的「張·融資」按鈕：單位＋信用條件的快速下拉
 // static: the menu is placed against the controls row (position: relative),
@@ -684,7 +722,7 @@ export const unitBtn = styleVariants({
 });
 
 export const unitCredit = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 700,
 });
 
@@ -710,7 +748,7 @@ export const unitMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
 });
 
 const menuItemBase = style({
@@ -733,7 +771,7 @@ const menuItemBase = style({
 
 export const menuItem = styleVariants({
     off: [menuItemBase],
-    on: [menuItemBase, { color: vars.color.amber, fontWeight: 600 }],
+    on: [menuItemBase, { color: vars.color.warning, fontWeight: 600 }],
 });
 
 export const menuDesc = style({
@@ -769,7 +807,7 @@ const creditTagBase = style({
 });
 
 export const creditTag = styleVariants({
-    ok: [creditTagBase, { color: vars.color.amber, borderColor: vars.color.amber, background: amberDim }],
+    ok: [creditTagBase, { color: vars.color.warningForeground, borderColor: vars.color.warning, background: vars.color.warningBg }],
     bad: [creditTagBase, { color: vars.color.danger, borderColor: vars.color.danger, textDecoration: 'line-through' }],
 });
 
@@ -786,8 +824,8 @@ const creditBannerBase = style({
 });
 
 export const creditBanner = styleVariants({
-    ok: [creditBannerBase, { color: vars.color.amber, background: amberDim }],
-    bad: [creditBannerBase, { color: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
+    ok: [creditBannerBase, { color: vars.color.warningForeground, background: vars.color.warningBg }],
+    bad: [creditBannerBase, { color: vars.color.danger, background: tint('danger', 0.08) }],
 });
 
 // 這個信用條件不能送的那一邊：整欄變淡
@@ -824,7 +862,25 @@ const menuSegBase = style({
 
 export const menuSegBtn = styleVariants({
     off: [menuSegBase, { ':hover': { background: vars.color.muted } }],
-    on: [menuSegBase, { color: vars.color.amber, borderColor: vars.color.amber, background: 'rgba(224, 164, 60, 0.08)', fontWeight: 600 }],
+    on: [menuSegBase, { color: vars.color.warning, borderColor: vars.color.warning, background: tint('warning', 0.08), fontWeight: 600 }],
+});
+
+// 自動停損停利的單位（檔／%）、試算方向（買進／賣出）：一個框裡兩格，選中的那格有底色。
+// 不用琥珀色框：那是「套用」這種主要動作的顏色，單位不該比它搶眼
+const protectUnitBase = style({
+    fontFamily: vars.font.body,
+    fontSize: '0.62rem',
+    lineHeight: 1.5,
+    padding: '0 5px',
+    border: 'none',
+    borderRadius: vars.radius.sm,
+    background: 'transparent',
+    cursor: 'pointer',
+    ':disabled': { opacity: 0.5, cursor: 'default' },
+});
+export const protectUnit = styleVariants({
+    off: [protectUnitBase, { color: vars.color.mutedForeground, selectors: { '&:hover:not(:disabled)': { color: vars.color.foreground } } }],
+    on: [protectUnitBase, { color: vars.color.foreground, background: vars.color.borderBright, fontWeight: 700 }],
 });
 
 // 商品列最左邊的種類標籤：「整股｜張」「零股｜股」「股期｜口」
@@ -949,18 +1005,18 @@ const markBase = style({
 export const mark = styleVariants({
     triggerBuy: [markBase, { color: vars.color.up, borderColor: vars.color.up, borderStyle: 'dashed', background: vars.color.panel, cursor: 'grab' }],
     triggerSell: [markBase, { color: vars.color.down, borderColor: vars.color.down, borderStyle: 'dashed', background: vars.color.panel, cursor: 'grab' }],
-    stop: [markBase, { color: vars.color.amber, borderColor: vars.color.amber, background: amberDim, cursor: 'help' }],
-    take: [markBase, { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim, cursor: 'help' }],
+    stop: [markBase, { color: vars.color.warning, borderColor: vars.color.warning, background: amberDim, cursor: 'help' }],
+    take: [markBase, { color: vars.color.up, borderColor: vars.color.up, background: vars.color.upDim, cursor: 'help' }],
 });
 
 export const markLocked = style({ cursor: 'help' });
 export const markPaused = style({ opacity: 0.45 });
-export const markPending = style({ background: amberDim, borderColor: vars.color.amber, color: vars.color.amber });
+export const markPending = style({ background: amberDim, borderColor: vars.color.warning, color: vars.color.warning });
 export const markDragging = style({ opacity: 0.35 });
 
 // 拖曳中的目標列
 export const dropRow = styleVariants({
-    ok: { outline: `1px dashed ${vars.color.amber}`, outlineOffset: -1, background: amberDim },
+    ok: { outline: `1px dashed ${vars.color.warning}`, outlineOffset: -1, background: amberDim },
     bad: { outline: `1px dashed ${vars.color.danger}`, outlineOffset: -1 },
 });
 
@@ -991,8 +1047,8 @@ const protectBase = style({
 
 export const protectStrip = styleVariants({
     off: [protectBase, { color: vars.color.mutedForeground, background: 'transparent', ':hover': { color: vars.color.foreground } }],
-    on: [protectBase, { color: vars.color.success, background: 'rgba(34, 197, 94, 0.07)' }],
-    bad: [protectBase, { color: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
+    on: [protectBase, { color: vars.color.accent, background: vars.color.accentDim }],
+    bad: [protectBase, { color: vars.color.danger, background: tint('danger', 0.08) }],
 });
 
 export const protectLabel = style({ fontWeight: 700, whiteSpace: 'nowrap' });
@@ -1018,7 +1074,7 @@ export const protectMenu = style({
     background: vars.color.panelRaised,
     border: `1px solid ${vars.color.borderBright}`,
     borderRadius: vars.radius.md,
-    boxShadow: '0 12px 30px rgba(0, 0, 0, 0.35)',
+    boxShadow: vars.shadow.popover,
 });
 
 export const protectHead = style({
@@ -1030,18 +1086,60 @@ export const protectHead = style({
     borderBottom: `1px solid ${vars.color.border}`,
 });
 
-export const protectRow = style({
-    display: 'flex',
+// 停損、停利、移動停損每格一行：｜勾選＋名稱｜輸入框｜檔｜%｜市價出場｜；移動停損標題一行、底下兩行，輸入框對齊、不折行
+export const protectGrid = style({
+    display: 'grid',
+    gridTemplateColumns: 'max-content max-content max-content minmax(0, 1fr)',
     alignItems: 'center',
-    gap: 4,
+    gap: '4px 4px',
     padding: '2px 4px',
     whiteSpace: 'nowrap',
+    // 窄面板：欄距少 1px，最右邊的「≈0.008%」才放得下
+    '@container': { [`${flashContainer} (max-width: 285px)`]: { columnGap: 3 } },
+});
+// 移動停損底下兩行的說明字：靠右貼著輸入框
+export const protectLead = style({ textAlign: 'right', color: vars.color.mutedForeground });
+export const protectFullRow = style({ gridColumn: '1 / -1' });
+// 窄面板放不下整句：「啟動時機：獲利達」收成「啟動：獲利」、「從最高獲利價回吐」收成「獲利回吐」（買賣都對）
+export const protectLeadExtra = style({ '@container': { [`${flashContainer} (max-width: 285px)`]: { display: 'none' } } });
+// 沒有勾選框的那一列（停損一定有）：留勾選框的寬度＋間距（同 protectCheck），三個名稱對齊
+export const protectNoCheck = style({ paddingLeft: `calc(${vars.fontSize[4]} + ${vars.space[2]})` });
+
+// 每一列最後的小字（用 % 時大約幾檔）、標題旁的「觸發後以市價出場」
+export const protectHint = style({ display: 'inline-block', fontSize: '0.6rem', fontWeight: 400, color: vars.color.mutedForeground });
+// 每一列最後的換算（≈230 檔、≈0.02%）：比標題旁的小字再小一號；放不下就換行，不要被切掉變成錯的數字
+export const protectRowHint = style([protectHint, { fontSize: '0.54rem', whiteSpace: 'normal', lineHeight: 1.15 }]);
+// 說明：左邊標籤（一般字色）、右邊一句（淡色），兩欄對齊
+export const protectNoteGrid = style({ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)', gap: '2px 8px', marginTop: 3 });
+export const protectNoteLabel = style({ color: vars.color.foreground });
+// 黃色的字在淺色主題對比不夠：提醒的字用一般顏色、只有圖示上色；到 0 以下（擋單）整行紅
+export const protectNotice = styleVariants({
+    warn: { padding: '1px 4px', fontSize: '0.6rem', lineHeight: 1.35, color: vars.color.foreground },
+    bad: { padding: '1px 4px', fontSize: '0.6rem', lineHeight: 1.35, color: vars.color.danger },
+});
+export const protectNoticeIcon = styleVariants({ warn: { color: vars.color.warning }, bad: {} });
+// 按鈕列左邊的提示（套用後解除點價即下單）
+export const protectActionsNote = style({ marginRight: 'auto', alignSelf: 'center', fontSize: '0.6rem', lineHeight: 1.3, color: vars.color.mutedForeground });
+
+// 「檔｜%」兩個按鈕黏在一起，不會一個在行尾、一個掉到下一行
+export const protectUnitGroup = style({
+    justifySelf: 'start',
+    display: 'inline-flex',
+    flexShrink: 0,
+    whiteSpace: 'nowrap',
+    padding: 1,
+    gap: 1,
+    borderRadius: vars.radius.sm,
+    border: `1px solid ${vars.color.border}`,
+    background: vars.color.inset,
 });
 
-export const protectSub = style({
-    padding: '0 4px 2px 22px',
-    lineHeight: 1.8,
-    color: vars.color.mutedForeground,
+// 勾選框用 controls.css.ts 的 checkbox（寬 fontSize[4]）：框＋間距＝停損那一列的縮排（protectNoCheck），三個名稱對齊
+export const protectCheck = style({
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: vars.space[2],
+    cursor: 'pointer',
 });
 
 export const protectInput = style({
@@ -1059,6 +1157,13 @@ export const protectInput = style({
     ':disabled': { opacity: 0.4 },
 });
 
+// 照現價檢查有問題的那一格：黃＝超出漲跌停（不會觸發），紅＝到 0 以下（等於沒有設）。
+// 放在 protectInput 後面才蓋得過它；正在輸入那一格也看得到顏色，另加一圈看出焦點在哪
+export const protectInputFlag = styleVariants({
+    warn: { borderColor: vars.color.warning, background: tint('warning', 0.12), ':focus': { borderColor: vars.color.warning, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
+    bad: { borderColor: vars.color.danger, background: tint('danger', 0.12), ':focus': { borderColor: vars.color.danger, boxShadow: `0 0 0 1px ${vars.color.accent}` } },
+});
+
 export const protectError = style({
     padding: '2px 4px',
     fontSize: '0.62rem',
@@ -1073,14 +1178,23 @@ export const protectActions = style({
 });
 
 // #216 觸價欄：琥珀色虛線框、hover 顯示「觸≥／觸≤」預覽，跟限價的買量／賣量格分開
-export const cols7 = style({
-    gridTemplateColumns: COLS7,
-    '@container': { [MINIMAL]: { gridTemplateColumns: COLS7_MINIMAL } },
-});
+export const cols7 = style({ gridTemplateColumns: COLS7 });
 // narrower cells in the 7-column ladder: volumes keep their digits
 globalStyle(`${cols7} [data-side='buy']`, { paddingRight: 4 });
 globalStyle(`${cols7} [data-side='sell']`, { paddingLeft: 4 });
+globalStyle(`${cols7} [data-mkt='buy']`, { paddingRight: 4 });
+globalStyle(`${cols7} [data-mkt='sell']`, { paddingLeft: 4 });
 globalStyle(`${cols7} > span, ${cols7} > button`, { whiteSpace: 'nowrap', overflow: 'hidden' });
+/** 五欄（Alt＋點，或面板 ≤ FLASH_COLLAPSE_PX 收起觸價欄）：梯子、市價列、表頭、合計共用 */
+export const cols5 = style({
+    gridTemplateColumns: COLS,
+    '@container': { [COLLAPSE]: { gridTemplateColumns: COLS5_NARROW } },
+});
+// 窄欄時量欄內距同七欄的 4px，量多留一位數
+globalStyle(`${cols5} [data-side='buy'], ${cols5} [data-mkt='buy']`, { '@container': { [COLLAPSE]: { paddingRight: 4 } } });
+globalStyle(`${cols5} [data-side='sell'], ${cols5} [data-mkt='sell']`, { '@container': { [COLLAPSE]: { paddingLeft: 4 } } });
+// ≤339px 價格欄不顯示最後一筆的量，價格一律完整（美股梯子的價格欄較寬，照舊）
+globalStyle(`${cols7} ${lastVol}, ${cols5} ${lastVol}`, { '@container': { [SHORT]: { display: 'none' } } });
 
 export const trigCell = style([
     cellBase,
@@ -1091,20 +1205,20 @@ export const trigCell = style([
         borderLeft: `1px dashed ${vars.color.border}`,
         borderRight: `1px dashed ${vars.color.border}`,
         selectors: {
-            '&:hover': { outline: `1px dashed ${vars.color.amber}`, outlineOffset: -2 },
+            '&:hover': { outline: `1px dashed ${vars.color.warning}`, outlineOffset: -2 },
             '&:hover:empty::after': {
                 content: 'attr(data-preview)',
                 fontFamily: vars.font.body,
                 fontSize: '0.58rem',
                 fontWeight: 700,
-                color: vars.color.amber,
+                color: vars.color.warning,
             },
         },
     },
 ]);
 
 export const headTrigger = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 700,
 });
 
@@ -1124,6 +1238,15 @@ const headPriceBase = style({
 export const headPrice = styleVariants({
     on: [headPriceBase, { color: vars.color.accent }],
     off: [headPriceBase, { color: vars.color.mutedForeground, ':hover': { color: vars.color.foreground } }],
+});
+
+// ≤339px 表頭改一個字：觸 單 量 價 量 單 觸；買方紅、賣方綠，價格照原色（全名在 tooltip）
+export const headWide = style({ '@container': { [SHORT]: { display: 'none' } } });
+const headShortBase = style({ display: 'none', '@container': { [SHORT]: { display: 'inline' } } });
+export const headShort = styleVariants({
+    buy: [headShortBase, { color: vars.color.up }],
+    sell: [headShortBase, { color: vars.color.down }],
+    price: [headShortBase],
 });
 
 const gearBase = style({
@@ -1165,10 +1288,10 @@ const protectChipBase = style({
 export const protectChipText = style({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' });
 export const protectChip = styleVariants({
     off: [protectChipBase, { color: vars.color.mutedForeground, borderColor: vars.color.border, background: 'transparent' }],
-    on: [protectChipBase, { color: vars.color.success, borderColor: vars.color.success, background: 'rgba(34, 197, 94, 0.08)' }],
-    bad: [protectChipBase, { color: vars.color.danger, borderColor: vars.color.danger, background: 'rgba(239, 68, 68, 0.08)' }],
+    on: [protectChipBase, { color: vars.color.accent, borderColor: vars.color.accent, background: vars.color.accentDim }],
+    bad: [protectChipBase, { color: vars.color.danger, borderColor: vars.color.danger, background: tint('danger', 0.08) }],
 });
-export const protectChipAnchor = style({ position: 'static', display: 'inline-flex', minWidth: 0, marginLeft: 'auto' });
+export const protectChipAnchor = style({ position: 'static', display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, marginLeft: 'auto' });
 
 // several marks in one 觸價 cell: no minimum width, tight padding
 export const markCrowded = style({ gap: 1 });
@@ -1176,10 +1299,11 @@ globalStyle(`${markCrowded} > *`, { minWidth: 0, padding: '0 2px' });
 
 // ---- 梯子底部合計列（對齊梯子的欄）----
 // 觸買｜買單＝我的買委託（成交）｜買量＝五檔買量合計｜價格＝現沖先賣回補狀態｜
-// 賣量＝五檔賣量合計｜賣單＝我的賣委託（成交）｜觸賣。欄寬與梯子共用 COLS／cols7
-// （含 ≤230px 的比例欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
-// 我的委託兩行：委託量在上、(成交量) 小字在下；≤230px 收掉成交量（在 tooltip）。
-// 回補狀態：圖示＋短字（待補 N／補齊／待確認）；≤230px 只留圖示＋待補數量。
+// 賣量＝五檔賣量合計｜賣單＝我的賣委託（成交）｜觸賣。欄寬與梯子共用 cols7／cols5
+// （含 ≤262px 的窄欄寬），不另外估。不寫「買／賣」字樣，靠欄位與紅綠色。
+// 五檔量合計由 FitVol 挑放得下的寫法（完整 → 萬 → …），完整數字在 tooltip。
+// 我的委託兩行：委託量在上、(成交量) 小字在下；≤262px 收掉成交量（在 tooltip）。
+// 回補狀態：圖示＋短字（待補 N／補齊／待確認）；≤262px 只留圖示＋待補數量。
 export const totGrid = style({
     display: 'grid',
     alignItems: 'stretch',
@@ -1193,8 +1317,6 @@ export const totGrid = style({
     background: vars.color.panel,
     flexShrink: 0,
 });
-/** 五欄（Alt＋點觸價）；七欄直接用 cols7（含 ≤230px 的比例欄寬） */
-export const totCols5 = style({ gridTemplateColumns: COLS });
 /** 有「我的委託合計」時兩行高 */
 export const totGridTall = style({ height: 28 });
 const totCell = style({ display: 'flex', alignItems: 'center', minWidth: 0, overflow: 'hidden', whiteSpace: 'nowrap' });
@@ -1206,6 +1328,8 @@ export const totVol = styleVariants({
 });
 globalStyle(`${cols7} > ${totVol.bid}`, { paddingRight: 4 });
 globalStyle(`${cols7} > ${totVol.ask}`, { paddingLeft: 4 });
+globalStyle(`${cols5} > ${totVol.bid}`, { '@container': { [COLLAPSE]: { paddingRight: 4 } } });
+globalStyle(`${cols5} > ${totVol.ask}`, { '@container': { [COLLAPSE]: { paddingLeft: 4 } } });
 const totMineBase = style([totCell, {
     flexDirection: 'column',
     justifyContent: 'center',
@@ -1222,7 +1346,7 @@ export const totMineFill = style({
     fontWeight: 500,
     color: vars.color.foreground,
     opacity: 0.8,
-    '@container': { [MINIMAL]: { display: 'none' } },
+    '@container': { [COLLAPSE]: { display: 'none' } },
 });
 const totCoverBase = style([totCell, {
     justifyContent: 'center',
@@ -1233,20 +1357,15 @@ const totCoverBase = style([totCell, {
 }]);
 export const totCover = styleVariants({
     // 待回補是提醒不是錯誤：amber；錯誤才用 danger
-    open: [totCoverBase, { color: vars.color.amber }],
+    open: [totCoverBase, { color: vars.color.warning }],
     done: [totCoverBase, { color: vars.color.mutedForeground, fontWeight: 500 }],
     unknown: [totCoverBase, { color: vars.color.mutedForeground, fontWeight: 500, cursor: 'help' }],
     none: [totCoverBase],
 });
 export const totCoverLabel = style({
     fontFamily: vars.font.body,
-    '@container': { [MINIMAL]: { display: 'none' } },
+    '@container': { [COLLAPSE]: { display: 'none' } },
 });
-
-// 數字的寬窄兩種寫法：>230px 用千分位；≤230px 欄寬改比例，改用不含逗號／萬為單位的短寫
-export const totWide = style({ '@container': { [MINIMAL]: { display: 'none' } } });
-export const totNarrow = style({ display: 'none', '@container': { [MINIMAL]: { display: 'inline' } } });
-globalStyle(`${totGrid}`, { '@container': { [MINIMAL]: { fontSize: '0.58rem' } } });
 
 // 買全刪／賣全刪：合計格本身是按鈕；不改對齊與高度，只加游標與 hover／focus
 const totMineBtnBase = style({

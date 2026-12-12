@@ -76,10 +76,11 @@ const esunAccount: Account = {
     person_id: 'A123456789',
 };
 
-let mockAccounts: Account[] = [sinopacAccount, esunAccount];
-let mockSelectedAccount: Account | null = sinopacAccount;
-let mockSelectedStock: Account | null = sinopacAccount;
-let mockSelectedFutures: Account | null = null;
+// trading-state 載入時就會讀帳戶清單（早於本檔的初始化）：以 var 宣告，那時是 undefined，mock 回空清單
+// eslint-disable-next-line no-var
+var mockAccounts: Account[] = [sinopacAccount, esunAccount];
+// eslint-disable-next-line no-var
+var mockSelectedAccount: Account | null = sinopacAccount, mockSelectedStock: Account | null = sinopacAccount, mockSelectedFutures: Account | null = null;
 
 vi.mock('../lib/account-store', () => ({
     useAccounts: () => ({
@@ -107,8 +108,9 @@ vi.mock('../lib/account-store', () => ({
     },
     // esunTradeService 採用 bridge 帳號時會同步到帳戶清單；這裡的帳號清單由各測試直接控制
     replaceExternalAccountsForBroker: vi.fn(),
+    subscribeAccounts: () => () => undefined,
     getAccountState: () => ({
-        accounts: mockAccounts,
+        accounts: mockAccounts ?? [],
         selectedAccount: mockSelectedAccount,
         selectedStock: mockSelectedStock,
         selectedFutures: mockSelectedFutures,

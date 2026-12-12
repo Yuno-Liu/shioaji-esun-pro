@@ -103,7 +103,15 @@ const FILL_COLOR: Record<FillTone, string> = {
     up: vars.color.up,
     down: vars.color.down,
     accent: vars.color.accent,
-    danger: vars.color.danger,
+    danger: vars.color.dangerSolid,
+};
+
+/** 實心底上的字：accent 依強調色深淺取 accentForeground（標準深色的強調色接近白），其餘白字 */
+const FILL_TEXT: Record<FillTone, string> = {
+    up: '#ffffff',
+    down: '#ffffff',
+    accent: vars.color.accentForeground,
+    danger: '#ffffff',
 };
 
 const INK_VAR: Record<FillInk, string> = { strong: sj.inkStrong, large: sj.inkLarge };
@@ -136,10 +144,11 @@ const fillPressDarken = style({
 function fillClass(tone: FillTone, ink: FillInk) {
     return style([fillPressDarken, {
         backgroundColor: FILL_COLOR[tone],
-        backgroundImage: inkLayer[ink],
+        // accent 不疊黑：accentForeground 已依底色挑深或淺字，疊黑反而會降低深色字的對比
+        ...(tone === 'accent' ? {} : { backgroundImage: inkLayer[ink] }),
         // 疊層也鋪到 border 底下，透明框線時不露出未加深的一圈
         backgroundOrigin: 'border-box',
-        color: '#ffffff',
+        color: FILL_TEXT[tone],
     }]);
 }
 

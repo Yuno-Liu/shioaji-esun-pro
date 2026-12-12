@@ -9,7 +9,7 @@ const h = vi.hoisted(() => {
 });
 vi.mock('../lib/account-store', () => {
     const state = () => ({ accounts: h.accounts, selectedStock: h.account, selectedFutures: null, loaded: true });
-    return { useAccounts: state, getAccountState: state, selectAccount: vi.fn() };
+    return { useAccounts: state, getAccountState: state, subscribeAccounts: () => () => undefined, selectAccount: vi.fn() };
 });
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: vi.fn(), accountConfirmLabel: () => 'synthetic' }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: vi.fn(), getRiskSettings: () => ({ confirmManualOrders: true }) }));

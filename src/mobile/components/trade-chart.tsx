@@ -574,10 +574,10 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         const unpriced = new WeakSet<Candle>();
         /** 走勢的基準：台股＝合約參考價（原本行為）；美股＝usRef */
         const refPrice = () => (mk.us ? usRef : contractRef.current.reference);
-        /** 美股走勢：依時段交易日套用基準線（參考價晚到時由 flush 再試）；沒有參考價時線為中性色 */
+        /** 美股走勢：依時段交易日（框架結束那天；全時段從前一天 21:00 開始）套用基準線（參考價晚到時由 flush 再試）；沒有參考價時線為中性色 */
         const syncUsBase = () => {
             if (!mk.us || !isLine || !win) return;
-            const next = usLineReference(code, contractRef.current, dateOfWallClock(win.start)) ?? NaN;
+            const next = usLineReference(code, contractRef.current, dateOfWallClock(win.end)) ?? NaN;
             if (next === usRef || (Number.isNaN(next) && Number.isNaN(usRef))) return;
             usRef = next;
             const has = next > 0;

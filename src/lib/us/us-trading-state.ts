@@ -20,6 +20,7 @@ import { reportBody } from '../portfolio-projection';
 import { usReportLedger } from '../report-ledger';
 import { getApiBase } from '../runtime';
 import { getServerModeVersion, subscribeServerInfo } from '../server-info-store';
+import { serverReadsReady, subscribeServerIdentity } from '../server-identity';
 import { ensureStream, getStreamStatus, onAnyTick, onOrderEvent, onUsTickStreamReset, subscribeStatusStore } from '../stream';
 import { retainQuote } from '../quote-ownership';
 import { usLinkKey } from '../contract-key';
@@ -52,11 +53,13 @@ export interface UsTradingState {
     positionsError: string | null;
     /** 每次庫存查詢成功就加一：SDK 每次查詢會重新編 id，庫存明細快取要跟著換 */
     positionsVersion: number;
+    /** 最後一次庫存查詢成功的時間（dock 只看美股時的狀態列用）；尚未成功為 null */
+    positionsUpdatedAt: number | null;
 }
 
 const initial = (): UsTradingState => ({
     trades: [], loading: false, updatedAt: null, error: null, hint: null,
-    positions: [], positionsStatus: 'idle', positionsError: null, positionsVersion: 0,
+    positions: [], positionsStatus: 'idle', positionsError: null, positionsVersion: 0, positionsUpdatedAt: null,
 });
 let state: UsTradingState = initial();
 const listeners = new Set<() => void>();
@@ -231,6 +234,8 @@ function keepMonotonic(merged: AccountedUsTrade[], account: Account): AccountedU
  * 回來後重新套用，晚到的快照不會蓋掉較新的回報。
  */
 export function refreshUsAccount(account: Account): Promise<void> {
+    // 伺服器未經 boot 確認（未啟動、已停止、啟動中）：查詢只會連線失敗，不查也不報錯
+    if (!serverReadsReady()) return Promise.resolve();
     const k = keyOf(account);
     const existing = accountInFlight.get(k);
     if (existing) {
@@ -277,6 +282,7 @@ export function refreshUsAccount(account: Account): Promise<void> {
 
 /** 所有 H 帳戶重新查詢；成功後檢查回報快取健康度決定是否保留提示 */
 export function refreshUsTrades(): Promise<void> {
+    if (!serverReadsReady()) return Promise.resolve();
     if (allInFlight) {
         allQueued ??= allInFlight.catch(() => undefined).then(() => {
             allQueued = null;
@@ -624,6 +630,7 @@ function retryPositionsSoon() {
 let positionsSeq = 0;
 
 export async function refreshUsPositions(): Promise<void> {
+    if (!serverReadsReady()) return;
     const seq = ++positionsSeq;
     const queriedAt = Date.now();
     const accounts = usAccounts();
@@ -665,7 +672,7 @@ export async function refreshUsPositions(): Promise<void> {
     // 查詢回來的 market_price 是後端參考價（不一定是最後成交）：依計價時段偏好用即時成交重算
     serverPositions = rows;
     serverPositionsAt = queriedAt;
-    publish({ positions: rows.map(markFromServer), positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1 });
+    publish({ positions: rows.map(markFromServer), positionsStatus: 'ready', positionsError: null, positionsVersion: state.positionsVersion + 1, positionsUpdatedAt: queriedAt });
     syncPositionQuotes();
     loadRegularSnapshots();
 }
@@ -888,20 +895,30 @@ export function startUsTradingState() {
         }, 1500);
         gapTimers.add(timer);
     });
+    // 與台股相同：boot 確認伺服器之前，串流連上不算第一次連線，斷線也不提示漏收
     const statusChanged = () => {
         const live = getStreamStatus() === 'live';
+        const confirmed = serverReadsReady();
         if (live && !wasLive) {
+            if (!confirmed) return;
             wasLive = true;
             // 第一次連上或重連：回報不重播，H 帳戶一律重查
             if (hadDown) { raiseHint(); clearUsTickMarks(); }
             void refreshUsTrades().catch(() => undefined);
         } else if (!live && wasLive) {
             wasLive = false;
-            hadDown = true;
+            if (confirmed) hadDown = true;
             clearUsTickMarks(); // 與台股相同：斷線期間的成交可能漏收
         }
     };
     const stopStatus = subscribeStatusStore(statusChanged);
+    // boot 確認伺服器後補上被略過的第一次查詢（委託由 statusChanged、庫存在此）
+    const stopIdentity = subscribeServerIdentity(() => {
+        statusChanged();
+        if (serverReadsReady() && usAccounts().length && state.positionsStatus === 'idle') {
+            void refreshUsPositions().catch(() => undefined);
+        }
+    });
     // 美股行情走獨立 SSE：它單獨斷線／重連時也作廢即時價（主串流狀態看不到）
     const stopUsTickReset = onUsTickStreamReset(clearUsTickMarks);
     // 帳戶清單晚到（或模式切換後）也要查一次
@@ -942,7 +959,7 @@ export function startUsTradingState() {
     }, 60_000);
     import.meta.hot?.dispose(() => {
         stopServerInfo(); clearInterval(dayTimer); if (modeTimer) clearTimeout(modeTimer);
-        stopEvents(); stopTicks(); stopPnlSession(); stopGaps(); stopStatus(); stopUsTickReset(); stopAccounts(); gapTimers.forEach(clearTimeout);
+        stopEvents(); stopTicks(); stopPnlSession(); stopGaps(); stopStatus(); stopIdentity(); stopUsTickReset(); stopAccounts(); gapTimers.forEach(clearTimeout);
         releasePositionQuotes();
         refetchTimers.forEach(clearTimeout); refetchTimers.clear();
         clearDealPositionsTimers();

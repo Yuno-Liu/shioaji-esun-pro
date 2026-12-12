@@ -215,7 +215,8 @@ export async function removeSelected(get: () => MobileWatchlist, codes: readonly
         if (wl.loading || wl.structureBusy) return { removed, reason: '自選清單更新中' };
         if (!has(code)) continue;
         try {
-            await wl.removeSymbol(code);
+            // 上游 hook 的伺服器移除失敗不丟錯（自己發通知），以 false 回報：停止，不再送後面的
+            if (await wl.removeSymbol(code) === false) return { removed, reason: '與伺服器同步時發生錯誤' };
         } catch (e) {
             return { removed, reason: errText(e) };
         }

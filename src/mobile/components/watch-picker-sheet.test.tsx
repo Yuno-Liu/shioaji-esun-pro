@@ -215,6 +215,12 @@ describe('applyWatchPicks：目前清單移出的前置檢查（hook 忙碌時 r
         expect(result).toEqual({ added: 0, removed: 0, failed: [{ name: '主要', add: false, reason: '自選清單更新中，請稍後再試' }] });
     });
 
+    it('伺服器移除失敗（hook 回報 false）：記為失敗、不回報已移出', async () => {
+        const wl = fake({ removeSymbol: vi.fn(async () => false) });
+        const result = await applyWatchPicks(wl, contract('B'), removeB);
+        expect(result).toEqual({ added: 0, removed: 0, failed: [{ name: '主要', add: false, reason: '與伺服器同步時發生錯誤' }] });
+    });
+
     it('狀態正常：呼叫 removeSymbol 並記為移出', async () => {
         const wl = fake({});
         const result = await applyWatchPicks(wl, contract('B'), removeB);

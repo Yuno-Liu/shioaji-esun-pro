@@ -11,7 +11,7 @@ export const settleNote = style({
     fontFamily: vars.font.body,
     fontSize: '0.62rem',
     lineHeight: 1.6,
-    color: vars.color.amber,
+    color: vars.color.warning,
     padding: `0 ${vars.space.xs}`,
 });
 
@@ -40,8 +40,8 @@ export const badge = style({
 });
 
 export const badgeWarn = style({
-    color: vars.color.amber,
-    borderColor: vars.color.amber,
+    color: vars.color.warning,
+    borderColor: vars.color.warning,
 });
 
 // 權限狀態值（標籤文字，不是數字）

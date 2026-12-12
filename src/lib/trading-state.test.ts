@@ -5,9 +5,12 @@ import { normalizeOrderEvent, type OrderEventReport } from './order-report';
 import schema from './fixtures/order-callback-openapi-1.7.5.json';
 import type { TradeObservation } from './trade-observations';
 import type { Account } from './types/portfolio';
+import { remainingWorkingOrderQuantity } from './working-order-quantity';
 
 const mocks = vi.hoisted(() => ({
     extraAccounts: [] as Account[],
+    accountsLoaded: true,
+    accountsChanged: new Set<() => void>(),
     status: 'live', order: null as ((r: OrderEventReport) => void) | null,
     statusChanged: null as (() => void) | null,
     tick: null as ((t: { code: string; close: string; simtrade?: boolean }) => void) | null,
@@ -16,8 +19,8 @@ const mocks = vi.hoisted(() => ({
     positions: vi.fn(), trades: vi.fn(), balance: vi.fn(), margin: vi.fn(), subscribe: vi.fn(), health: vi.fn(),
     account: { account_type: 'S', broker_id: 'fixture', account_id: 'a', person_id: 'fixture', signed: true, username: 'fixture' },
 }));
-vi.mock('./account-store', () => ({ useAccounts: () => ({ accounts: [mocks.account, ...mocks.extraAccounts], selectedStock: mocks.account, selectedFutures: null }), getAccountState: () => ({ accounts: [mocks.account, ...mocks.extraAccounts] }), refreshAccounts: vi.fn(), subscribeAccounts: () => () => undefined }));
-vi.mock('./runtime', () => ({ getApiBase: () => 'http://fixture.invalid' }));
+vi.mock('./account-store', () => ({ useAccounts: () => ({ accounts: [mocks.account, ...mocks.extraAccounts], selectedStock: mocks.account, selectedFutures: null }), getAccountState: () => ({ accounts: mocks.accountsLoaded ? [mocks.account, ...mocks.extraAccounts] : [], loaded: mocks.accountsLoaded }), refreshAccounts: vi.fn(), subscribeAccounts: (listener: () => void) => { mocks.accountsChanged.add(listener); return () => mocks.accountsChanged.delete(listener); } }));
+vi.mock('./runtime', () => ({ getApiBase: () => 'http://fixture.invalid', isTauri: false }));
 vi.mock('./boot', () => ({ subscribeTradeReports: mocks.subscribe }));
 vi.mock('./trade-observations', () => ({ onTradeResponse: (cb: typeof mocks.response) => { mocks.response = cb; return vi.fn(); } }));
 vi.mock('./contracts-cache', () => ({ ensureContract: mocks.ensure, getCachedContract: mocks.cached }));
@@ -48,6 +51,18 @@ let root: ReactTestRenderer | undefined;
 let store: typeof import('./trading-state');
 async function flush() { await act(async () => { await Promise.resolve(); }); }
 async function emit(report: OrderEventReport) { await act(async () => { mocks.order!(report); vi.advanceTimersByTime(50); }); }
+function stockFill(fields: Record<string, unknown> = {}) {
+    return normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: {
+        trade_id: 'new', seqno: 'new', ordno: 'new', exchange_seq: 'f1', broker_id: 'fixture', account_id: 'a',
+        code: '2330', action: 'Buy', price: 101, quantity: 1, order_lot: 'Common', order_cond: 'Cash', ts: epoch + 10, ...fields,
+    } } })!;
+}
+async function stockOrder(fields: Record<string, unknown> = {}) {
+    const wire = order().raw as { data: { StockOrder: { order: Record<string, unknown> } } };
+    Object.assign(wire.data.StockOrder.order, fields);
+    await emit(normalizeOrderEvent(wire)!);
+}
+async function recovery() { await act(async () => { await vi.advanceTimersByTimeAsync(300); }); }
 beforeEach(async () => {
     vi.resetModules(); vi.clearAllMocks(); vi.useFakeTimers(); vi.setSystemTime(epoch * 1000);
     vi.stubGlobal('navigator', { locks: { request: (_name: string, _options: unknown, callback: (lock: object) => unknown) => callback({}) } });
@@ -56,6 +71,8 @@ beforeEach(async () => {
     mocks.account.account_id = 'a'; mocks.account.broker_id = 'fixture';
     mocks.account.signed = true;
     mocks.extraAccounts = [];
+    mocks.accountsLoaded = true;
+    mocks.accountsChanged.clear();
     mocks.positions.mockReset().mockImplementation(async () => [baseline()]);
     mocks.trades.mockReset().mockResolvedValue([]); mocks.balance.mockReset().mockResolvedValue({ acc_balance: 100, date: '2026-09-12', errmsg: '' });
     mocks.subscribe.mockReset().mockResolvedValue(undefined);
@@ -67,6 +84,302 @@ beforeEach(async () => {
     await act(async () => { root = create(createElement(Consumer)); });
 });
 afterEach(async () => { await act(async () => { root?.unmount(); }); root = undefined; vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+describe('#401 real-time position books', () => {
+    it('does not reuse fills or their identities across a simulation/production mode change', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        mocks.positions.mockResolvedValue([]);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        await stockOrder();
+        await emit(stockFill());
+        expect(store.getTradingState().positions[0]!.quantity).toBe(1000);
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().positions).toEqual([]);
+        await stockOrder();
+        // Same identifiers can be reused in the other environment.
+        await emit(stockFill());
+        expect(store.getTradingState().positions[0]!.quantity).toBe(1000);
+    });
+    it('keeps an unclassified fill uncertain when an empty recovery snapshot cannot prove inclusion', async () => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValue([]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        const old = (order().raw as { data: { StockOrder: { order: object } } }).data.StockOrder;
+        await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...old,
+            order: { ...old.order, oc_type: 'New' },
+            contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        } } })!);
+        let reject!: (reason: Error) => void;
+        const metadata = new Promise<never>((_resolve, fail) => { reject = fail; });
+        mocks.cached.mockReturnValue(undefined);
+        mocks.ensure.mockReturnValue(metadata);
+        await emit(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: 'new', seqno: 'new', ordno: 'new', exchange_seq: 'f1', broker_id: 'fixture', account_id: 'a',
+            code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts: epoch + 10,
+        } } })!);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(true);
+        await recovery();
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(true);
+        await act(async () => { reject(new Error('metadata offline')); });
+        await flush();
+        expect(store.getTradingState().positionIssues).toEqual([expect.objectContaining({ reason: 'metadata-missing' })]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(true);
+    });
+    it('projects partial day-short fills and later cash covers using the recorded request flag', async () => {
+        const { noteStockOrderConditions } = await import('./stock-order-conditions');
+        noteStockOrderConditions(mocks.account, { seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
+        await stockOrder({ id: 'short', seqno: 'short', ordno: 'short', action: 'Sell' });
+        const sell = { trade_id: 'short', seqno: 'short', ordno: 'short', action: 'Sell' };
+        await emit(stockFill({ ...sell, exchange_seq: 's1', ts: epoch + 3 }));
+        await emit(stockFill({ ...sell, exchange_seq: 's2', ts: epoch + 4 }));
+        expect(store.getTradingState().positions.map(p => [p.direction, p.quantity])).toEqual([['Buy', 1000], ['Sell', 2000]]);
+        await stockOrder();
+        await emit(stockFill({ exchange_seq: 'c1', ts: epoch + 5 }));
+        expect(store.getTradingState().positions.map(p => [p.direction, p.quantity])).toEqual([['Buy', 1000], ['Sell', 1000]]);
+        await emit(stockFill({ exchange_seq: 'c2', ts: epoch + 6 }));
+        expect(store.getTradingState().positions).toEqual([expect.objectContaining({ direction: 'Buy', quantity: 1000 })]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        expect(mocks.positions).toHaveBeenCalledOnce();
+    });
+    it.each(['Odd', 'IntradayOdd', 'Common', 'Fixing', 'BlockTrade'])('projects %s quantities in shares', async order_lot => {
+        await stockOrder({ order_lot });
+        await emit(stockFill({ order_lot, quantity: 2 }));
+        expect(store.getTradingState().positions[0]!.quantity).toBe(['Odd', 'IntradayOdd'].includes(order_lot) ? 1002 : 3000);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+    });
+    it.each(['MarginTrading', 'ShortSelling'])('projects partial %s fills without touching cash', async order_cond => {
+        const action = order_cond === 'MarginTrading' ? 'Buy' : 'Sell';
+        await stockOrder({ action, order_cond });
+        await emit(stockFill({ action, order_cond, exchange_seq: 'open1' }));
+        await emit(stockFill({ action, order_cond, exchange_seq: 'open2', ts: epoch + 11 }));
+        await stockOrder({ id: 'close', seqno: 'close', ordno: 'close', action: action === 'Buy' ? 'Sell' : 'Buy', order_cond });
+        await emit(stockFill({ trade_id: 'close', seqno: 'close', ordno: 'close', action: action === 'Buy' ? 'Sell' : 'Buy',
+            order_cond, exchange_seq: 'close1', ts: epoch + 12 }));
+        expect(store.getTradingState().positions).toEqual([expect.objectContaining({ direction: 'Buy', quantity: 1000 }),
+            expect.objectContaining({ direction: action, quantity: 1000, cond: order_cond })]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        expect(mocks.positions).toHaveBeenCalledOnce();
+    });
+    it('replays an out-of-order cover and short by fill time and ignores duplicate delivery', async () => {
+        const { noteStockOrderConditions } = await import('./stock-order-conditions');
+        noteStockOrderConditions(mocks.account, { seqno: 'short', ordno: 'short' }, { order_cond: 'Cash', daytrade_short: true });
+        await stockOrder({ id: 'short', seqno: 'short', ordno: 'short', action: 'Sell' });
+        await stockOrder();
+        const cover = stockFill({ ts: epoch + 5 });
+        await emit(cover);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2000);
+        const short = stockFill({ trade_id: 'short', seqno: 'short', ordno: 'short', action: 'Sell', exchange_seq: 's1', ts: epoch + 3 });
+        await emit(short); await emit(cover); await emit(short);
+        expect(store.getTradingState().positions).toEqual([expect.objectContaining({ direction: 'Buy', quantity: 1000, price: 100 })]);
+        expect(mocks.positions).toHaveBeenCalledOnce();
+    });
+    it.each([false, true])('adopts a raced manual snapshot (already includes fill: %s) and queries once without double counting', async included => {
+        await stockOrder();
+        const pending = deferred<unknown[]>();
+        mocks.positions.mockImplementationOnce(() => pending.promise).mockResolvedValueOnce([{ ...baseline(), quantity: 2000 }]);
+        vi.advanceTimersByTime(1500);
+        let refresh!: Promise<void>;
+        await act(async () => { refresh = store.refreshTradingState('positions'); });
+        await emit(stockFill());
+        await act(async () => { pending.resolve([{ ...baseline(), quantity: included ? 2000 : 1000, price: 99 }]); await refresh; });
+        expect(store.getTradingState().positions[0]).toMatchObject({ quantity: included ? 2000 : 1000, price: 99 });
+        expect(store.getTradingState().queries.positions.reasons).toContain('snapshot-boundary');
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2000);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        await emit(stockFill()); await recovery();
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2000);
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
+    });
+    it('keeps another account and condition current while an unknown cash sell queries only its own account', async () => {
+        const b = { ...mocks.account, account_id: 'b' };
+        mocks.extraAccounts = [b];
+        mocks.positions.mockImplementation(async () => [baseline()]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        await stockOrder({ action: 'Sell' });
+        const before = mocks.positions.mock.calls.length;
+        await emit(stockFill({ action: 'Sell' }));
+        expect(store.getTradingState().positionIssues).toEqual([expect.objectContaining({ account: mocks.account, code: '2330' })]);
+        expect(store.getTradingState().positions.find(p => p.account?.account_id === 'a')).toHaveProperty('reconcileReason');
+        expect(store.getTradingState().positions.find(p => p.account?.account_id === 'b')).not.toHaveProperty('reconcileReason');
+        await stockOrder({ account: b });
+        await emit(stockFill({ account_id: 'b', exchange_seq: 'b1' }));
+        expect(store.getTradingState().positions.find(p => p.account?.account_id === 'b')!.quantity).toBe(2000);
+        await recovery();
+        expect(mocks.positions.mock.calls.slice(before).map(c => c[1].account_id)).toEqual(['a']);
+        expect(store.getTradingState().positions.find(p => p.account?.account_id === 'b')!.quantity).toBe(2000);
+    });
+    it('coalesces unsafe credit closes into one query and does not retry a failed recovery', async () => {
+        await stockOrder({ action: 'Sell', order_cond: 'MarginTrading' });
+        mocks.positions.mockRejectedValueOnce(new Error('offline'));
+        const report = stockFill({ action: 'Sell', order_cond: 'MarginTrading' });
+        await emit(report); await emit(report);
+        await emit(stockFill({ action: 'Sell', order_cond: 'MarginTrading', exchange_seq: 'f2' }));
+        expect(store.getTradingState().positions[0]!.quantity).toBe(1000);
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(2);
+        expect(store.getTradingState().queries.positions.reasons).toContain('query-failed');
+        await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+        expect(mocks.positions).toHaveBeenCalledTimes(2);
+    });
+    it('does not discard account A snapshot when account B fills during the read', async () => {
+        const b = { ...mocks.account, account_id: 'b' }; mocks.extraAccounts = [b];
+        const pending = deferred<unknown[]>();
+        mocks.positions.mockImplementation(async (_t: string, a: Account) => a.account_id === 'a' ? pending.promise : [baseline()]);
+        vi.advanceTimersByTime(1500);
+        let refresh!: Promise<void>;
+        await act(async () => { refresh = store.refreshTradingState('positions'); });
+        await stockOrder({ account: b });
+        await emit(stockFill({ account_id: 'b' }));
+        await act(async () => { pending.resolve([{ ...baseline(), quantity: 500 }]); await refresh; });
+        expect(store.getTradingState().positions.find(p => p.account?.account_id === 'a')!.quantity).toBe(500);
+        expect(store.getTradingState().positions.find(p => p.account?.account_id === 'b')!.quantity).toBe(2000);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
+    });
+    it('keeps a second raced recovery visibly uncertain and stops after one follow-up', async () => {
+        await stockOrder();
+        const first = deferred<unknown[]>(), second = deferred<unknown[]>();
+        mocks.positions.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+        vi.advanceTimersByTime(1500);
+        let refresh!: Promise<void>;
+        await act(async () => { refresh = store.refreshTradingState('positions'); });
+        await emit(stockFill());
+        await act(async () => { first.resolve([{ ...baseline(), quantity: 2000 }]); await refresh; });
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
+        await emit(stockFill({ exchange_seq: 'f2', ts: epoch + 11 }));
+        await act(async () => { second.resolve([{ ...baseline(), quantity: 3000 }]); });
+        await flush();
+        expect(store.getTradingState().positions[0]!.quantity).toBe(3000);
+        expect(store.getTradingState().queries.positions.reasons).toContain('snapshot-boundary');
+        await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+        expect(mocks.positions).toHaveBeenCalledTimes(3);
+    });
+    it('does not apply subaccount futures fills to a parent book or claim that a parent snapshot reconciles them', async () => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValue([{ id: 1, code: 'TXFI6', direction: 'Buy', quantity: 2, price: 100, last_price: 100, pnl: 0 }]);
+        mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        await emit(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: 'sub', exchange_seq: 'sub1', broker_id: 'fixture', account_id: 'a', subaccount: 'child',
+            code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts: epoch + 10,
+        } } })!);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2);
+        expect(store.getTradingState().positions[0]).not.toHaveProperty('reconcileReason');
+        await recovery();
+        expect(store.getTradingState().positionIssues).toEqual([expect.objectContaining({ subaccount: 'child', code: 'TXFI6' })]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(true);
+        expect(store.getTradingState().positions[0]!.quantity).toBe(2);
+    });
+    it.each(['DayTrade', 'missing-multiplier', 'combo'])('reconciles unprojectable futures %s once', async path => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValue([]);
+        mocks.cached.mockReturnValue({ code: 'TXFI6', ...(path !== 'missing-multiplier' ? { multiplier: 200 } : {}) });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        const wire = order().raw as { data: { StockOrder: Record<string, unknown> } };
+        const old = wire.data.StockOrder;
+        await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...old,
+            order: { ...(old.order as object), oc_type: path === 'DayTrade' ? 'DayTrade' : 'New' },
+            contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        } } })!);
+        const fill = normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: 'new', seqno: 'new', ordno: 'new', exchange_seq: 'fut1', broker_id: 'fixture', account_id: 'a',
+            code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts: epoch + 10, combo: path === 'combo',
+        } } })!;
+        await emit(fill); await emit(fill);
+        expect(store.getTradingState().positions).toEqual([]);
+        expect(store.getTradingState().positionIssues).toHaveLength(1);
+        const before = mocks.positions.mock.calls.length;
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(before + 1);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(before + 1);
+    });
+    it('replays out-of-order futures fills from the snapshot to preserve FIFO cost and deduplicates each fill', async () => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValue([]);
+        mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        const wire = order().raw as { data: { StockOrder: Record<string, unknown> } };
+        const old = wire.data.StockOrder;
+        for (const [id, action, oc_type] of [['open', 'Buy', 'New'], ['close', 'Sell', 'Cover']]) {
+            await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...old,
+                order: { ...(old.order as object), id, seqno: id, ordno: id, action, oc_type },
+                contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+            } } })!);
+        }
+        const fill = (id: string, seq: string, action: string, ts: number, price: number) => normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: id, seqno: id, ordno: id, exchange_seq: seq, broker_id: 'fixture', account_id: 'a',
+            code: 'TXF', full_code: 'TXFI6', action, price, quantity: 1, ts: epoch + ts,
+        } } })!;
+        const late = fill('open', 'b2', 'Buy', 5, 120), early = fill('open', 'b1', 'Buy', 3, 100), close = fill('close', 's1', 'Sell', 6, 125);
+        await emit(late); await emit(close); await emit(early);
+        await emit(early); await emit(late); await emit(close);
+        expect(store.getTradingState().positions).toEqual([expect.objectContaining({ direction: 'Buy', quantity: 1, price: 120 })]);
+        expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
+        expect(mocks.positions).toHaveBeenCalledTimes(2);
+    });
+});
+
+it('retains an unsafe fill until recovery even when a later fill in the same book projects', async () => {
+    await stockOrder();
+    await emit(stockFill({ exchange_seq: 'unsafe', order_lot: undefined }));
+    await emit(stockFill({ exchange_seq: 'safe', ts: epoch + 11 }));
+    expect(store.getTradingState().positions[0]!.quantity).toBe(2000);
+    expect(store.getTradingState().queries.positions.reasons).toContain('unknown-fill');
+    expect(store.getTradingState().positions[0]).toHaveProperty('reconcileReason');
+    await recovery();
+    expect(mocks.positions).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])('reconciles opposing same-timestamp stock fills rather than guessing cost or gross exposure (short=%s)', async daytrade_short => {
+    const { noteStockOrderConditions } = await import('./stock-order-conditions');
+    noteStockOrderConditions(mocks.account, { seqno: 'sell', ordno: 'sell' }, { order_cond: 'Cash', daytrade_short });
+    await stockOrder({ id: 'sell', seqno: 'sell', ordno: 'sell', action: 'Sell' });
+    await stockOrder();
+    await emit(stockFill({ trade_id: 'sell', seqno: 'sell', ordno: 'sell', action: 'Sell', exchange_seq: 'sell1', price: 110 }));
+    const before = store.getTradingState().positions;
+    await emit(stockFill({ exchange_seq: 'buy1', price: 120 }));
+    expect(store.getTradingState().positions.map(p => [p.direction, p.quantity, p.price])).toEqual(before.map(p => [p.direction, p.quantity, p.price]));
+    expect(store.getTradingState().queries.positions.reasons).toContain('unknown-fill');
+    await recovery();
+    expect(mocks.positions).toHaveBeenCalledTimes(2);
+});
+
+it('resolving one futures metadata report retains another pending report in the same book', async () => {
+    mocks.account.account_type = 'F';
+    mocks.positions.mockResolvedValue([]);
+    mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    const futFill = (id: string, ts: number) => normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+        trade_id: id, seqno: id, ordno: id, exchange_seq: id, broker_id: 'fixture', account_id: 'a',
+        code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts,
+    } } })!;
+    await emit(futFill('first', epoch + 10));
+    await emit(futFill('second', epoch + 11));
+    const old = (order().raw as { data: { StockOrder: { order: object } } }).data.StockOrder;
+    await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...old,
+        order: { ...old.order, id: 'first', seqno: 'first', ordno: 'first', oc_type: 'New' },
+        contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+    } } })!);
+    expect(store.getTradingState().positions[0]!.quantity).toBe(1);
+    expect(store.getTradingState().queries.positions.reasons).toContain('metadata-missing');
+    expect(store.getTradingState().positionIssues).toHaveLength(1);
+    await recovery();
+    expect(mocks.positions).toHaveBeenCalledTimes(3);
+});
 
 it('revokes a popout trading snapshot when the main window announces pagehide', async () => {
     const channels: Array<{ name: string; fire: (data: unknown) => void }> = [];
@@ -93,6 +406,283 @@ it('mode discovery rereads positions, orders and funds despite the initial snaps
     const calls = [mocks.positions, mocks.trades, mocks.balance].map(fn => fn.mock.calls.length);
     await act(async () => { await store.refreshTradingStateForModeChange(); });
     expect([mocks.positions, mocks.trades, mocks.balance].map(fn => fn.mock.calls.length)).toEqual(calls.map(n => n + 1));
+});
+
+describe('orders snapshot environment provenance', () => {
+    async function mirrorFixture() {
+        const channels: Array<{ name: string; fire: (data: unknown) => void }> = [];
+        class Channel {
+            listener?: (event: { data: unknown }) => void;
+            constructor(public name: string) { channels.push(this); }
+            addEventListener(_name: string, listener: (event: { data: unknown }) => void) { this.listener = listener; }
+            postMessage(_data: unknown) { /* supplied by this fixture */ }
+            fire(data: unknown) { this.listener?.({ data }); }
+        }
+        vi.resetModules();
+        vi.stubGlobal('location', { search: '?popout=chart' });
+        vi.stubGlobal('BroadcastChannel', Channel);
+        const mirror = await import('./trading-state');
+        const info = await import('./server-info-store');
+        const channel = channels.find(candidate => candidate.name.startsWith('sj-trading-state:'))!;
+        const observe = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+        const frame = (updatedAt: number) => ({ kind: 'state', state: { ...store.getTradingState(),
+            ordersSnapshotEnv: 'http://fixture.invalid|simulation',
+            queries: { ...store.getTradingState().queries, orders: { ...store.getTradingState().queries.orders, updatedAt } },
+        } });
+        return { mirror, info, channel, observe, frame };
+    }
+
+    it.each(['mode round trip', 'unknown mode', 'main gone', 'account change'] as const)('rejects delayed mirror provenance after %s and accepts a newer authoritative read', async cause => {
+        const { mirror, info, channel, observe, frame } = await mirrorFixture();
+        observe(true);
+        await Promise.resolve(); // 得知模式那一輪通知結束：之後的帳戶變化是另一件事
+        const old = frame(Date.now());
+        channel.fire(old);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        vi.advanceTimersByTime(10);
+        if (cause === 'main gone') channel.fire({ kind: 'main-gone' });
+        else if (cause === 'account change') {
+            mocks.extraAccounts = [{ ...mocks.account, account_id: 'b' }];
+            mocks.accountsChanged.forEach(listener => listener());
+        } else {
+            if (cause === 'unknown mode') info.forgetServerInfo('http://fixture.invalid');
+            else observe(false);
+            observe(true);
+        }
+        channel.fire(old);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBeNull();
+        channel.fire(frame(Date.now())); // same-millisecond completion is ambiguous
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBeNull();
+        vi.advanceTimersByTime(1);
+        channel.fire(frame(Date.now()));
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+    });
+
+    it.each([false, true])('a mirror that re-learns its mode after the main window re-read keeps accepting that read (accounts change too: %s)', async accountsToo => {
+        const { mirror, info, channel, observe, frame } = await mirrorFixture();
+        observe(true);
+        channel.fire(frame(Date.now()));
+        vi.advanceTimersByTime(10);
+        info.forgetServerInfo('http://fixture.invalid'); // stream lost: mode unknown here
+        vi.advanceTimersByTime(10);
+        const reread = frame(Date.now()); // the main window's authoritative read after the reconnect
+        vi.advanceTimersByTime(10);
+        observe(true); // this window's /info answers later than the main window's read
+        if (accountsToo) {
+            mocks.extraAccounts = [{ ...mocks.account, account_id: 'b' }];
+            mocks.accountsChanged.forEach(listener => listener());
+        }
+        await Promise.resolve();
+        channel.fire(reread);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+    });
+
+    it('accepts an existing snapshot when a new mirror first discovers its mode and accounts', async () => {
+        mocks.accountsLoaded = false;
+        const { mirror, channel, observe, frame } = await mirrorFixture();
+        const old = frame(Date.now() - 1000);
+        channel.fire(old);
+        observe(true);
+        mocks.accountsLoaded = true;
+        mocks.accountsChanged.forEach(listener => listener());
+        channel.fire(old);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+    });
+
+    it('after the first discovery, a later change of the eligible accounts revokes the mirror snapshot', async () => {
+        mocks.accountsLoaded = false;
+        const { mirror, channel, observe, frame } = await mirrorFixture();
+        const old = frame(Date.now() - 1000);
+        channel.fire(old);
+        observe(true);
+        mocks.accountsLoaded = true;
+        mocks.accountsChanged.forEach(listener => listener()); // first discovery keeps the main window's snapshot
+        channel.fire(old);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        mocks.extraAccounts = [{ ...mocks.account, account_id: 'b' }];
+        mocks.accountsChanged.forEach(listener => listener()); // from now on the account list is known: any change revokes
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
+
+    it('tells subscribers at the moment the provenance is revoked (so a chart hides stale fills immediately)', async () => {
+        const info = await import('./server-info-store');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo); });
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        const seen: Array<string | null | undefined> = [];
+        const stop = store.subscribeTradingState(() => seen.push(store.getTradingState().ordersSnapshotEnv));
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo); });
+        expect(seen).toContain(null);
+        stop();
+    });
+
+    it('invalidates retained simulation rows when an unqueried account becomes eligible in production', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        await emit(order()); await emit(deal());
+        const b = { ...mocks.account, account_id: 'b', signed: false };
+        const old = store.getTradingState().trades[0]!;
+        const simB = { ...old, account: b, order: { ...old.order, account: b } };
+        mocks.extraAccounts = [b];
+        mocks.accountsChanged.forEach(listener => listener());
+        mocks.trades.mockImplementation(async (_type: string, account: Account) => account.account_id === 'b' ? [simB] : []);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+        mocks.trades.mockResolvedValue([]);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|production');
+        const retained = store.getTradingState().trades;
+        expect(retained.some(t => t.account?.account_id === 'b')).toBe(true);
+        mocks.extraAccounts = [{ ...b, signed: true }];
+        await act(async () => { mocks.accountsChanged.forEach(listener => listener()); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+        expect(store.getTradingState().trades).toBe(retained);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|production');
+        expect(store.getTradingState().trades).toEqual([]);
+    });
+
+    it('keeps provenance for selection or account-label updates with the same eligible identities', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        await act(async () => { mocks.accountsChanged.forEach(listener => listener()); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|production');
+    });
+
+    it('stamps the snapshot with currentProtectionEnv() itself, so the chart comparison cannot drift from a second key builder', async () => {
+        vi.resetModules();
+        vi.doMock('./protection-env', async (importOriginal) => ({
+            ...await importOriginal<typeof import('./protection-env')>(),
+            currentProtectionEnv: () => 'sentinel-env',
+        }));
+        try {
+            const info = await import('./server-info-store');
+            const fresh = await import('./trading-state');
+            info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+            await act(async () => { await fresh.refreshTradingStateForModeChange(); });
+            expect(fresh.getTradingState().ordersSnapshotEnv).toBe('sentinel-env');
+        } finally { vi.doUnmock('./protection-env'); }
+    });
+
+    it('does not restamp a snapshot when its eligible-account scope changes during the read', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+        const pending = deferred<[]>();
+        mocks.trades.mockImplementationOnce(() => pending.promise);
+        let run!: Promise<void>;
+        await act(async () => { run = store.refreshTradingStateForModeChange(); });
+        mocks.extraAccounts = [{ ...mocks.account, account_id: 'b' }];
+        mocks.accountsChanged.forEach(listener => listener());
+        pending.resolve([]);
+        await act(async () => { await run; });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
+
+    it('invalidates retained fills immediately across mode changes and only restamps a successful authoritative snapshot', async () => {
+        const info = await import('./server-info-store');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo); });
+        await emit(order());
+        await emit(deal());
+        const simulated = store.getTradingState().trades;
+        mocks.trades.mockResolvedValue(simulated);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        // LiveCandleChart compares this stamp with currentProtectionEnv(); the two builders must never drift apart.
+        expect(store.getTradingState().ordersSnapshotEnv).toBe((await import('./protection-env')).currentProtectionEnv());
+
+        const retained = store.getTradingState().trades;
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+        expect(store.getTradingState().trades).toBe(retained);
+        mocks.trades.mockRejectedValue(new Error('orders unavailable'));
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+        expect(store.getTradingState().trades).toBe(retained);
+
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+        mocks.trades.mockResolvedValue(simulated);
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        await act(async () => { info.forgetServerInfo('http://fixture.invalid'); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
+
+    it.each(['positions', 'account'] as const)('does not establish orders provenance after refreshing only %s', async scope => {
+        const info = await import('./server-info-store');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo); });
+        vi.advanceTimersByTime(1600);
+        await act(async () => { await store.refreshTradingState(scope); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
+
+    it('does not stamp an unknown-mode or partly failed multi-account orders snapshot', async () => {
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+        const info = await import('./server-info-store');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo); });
+        mocks.extraAccounts = [{ ...mocks.account, account_id: 'b' }];
+        mocks.trades.mockImplementation(async (_type: string, account: Account) => {
+            if (account.account_id === 'b') throw new Error('second account unavailable');
+            return [];
+        });
+        vi.advanceTimersByTime(1600);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(store.getTradingState().queries.orders.reasons).toContain('query-failed');
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+        mocks.trades.mockResolvedValue([]);
+        vi.advanceTimersByTime(1600);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|production');
+    });
+
+    it('does not stamp orders whose snapshot has a disconnect problem', async () => {
+        const info = await import('./server-info-store');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo); });
+        mocks.status = 'stale';
+        vi.advanceTimersByTime(1600);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(store.getTradingState().queries.orders.reasons).toContain('disconnect');
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
+
+    it('cache-only upsert cannot restore provenance lost on a mode change', async () => {
+        const info = await import('./server-info-store');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo); });
+        await act(async () => { await store.refreshTradingStateForModeChange(); });
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo); });
+        mocks.trades.mockClear();
+        await act(async () => { mocks.status = 'stale'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await flush();
+        expect(mocks.trades).toHaveBeenCalledWith('S', mocks.account, { refresh: false });
+        expect(store.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
+
+    it('invalidates mirrored provenance on a mode change even before the mirror starts', async () => {
+        const channels: Array<{ name: string; fire: (data: unknown) => void }> = [];
+        class Channel {
+            listener?: (event: { data: unknown }) => void;
+            constructor(public name: string) { channels.push(this); }
+            addEventListener(_name: string, listener: (event: { data: unknown }) => void) { this.listener = listener; }
+            postMessage(_data: unknown) { /* owner state is supplied below */ }
+            fire(data: unknown) { this.listener?.({ data }); }
+        }
+        vi.resetModules();
+        vi.stubGlobal('location', { search: '?popout=chart' });
+        vi.stubGlobal('BroadcastChannel', Channel);
+        const mirror = await import('./trading-state');
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        const channel = channels.find(candidate => candidate.name.startsWith('sj-trading-state:'))!;
+        channel.fire({ kind: 'state', state: { ...store.getTradingState(), ordersSnapshotEnv: 'http://fixture.invalid|simulation' } });
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBeNull();
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        expect(mirror.getTradingState().ordersSnapshotEnv).toBeNull();
+    });
 });
 
 it('retries a mode-change snapshot if production reconnects while it is still reading', async () => {
@@ -776,6 +1366,12 @@ describe('read-back confirmed cancellation (#120 / #116)', () => {
         const { remainingWorkingOrderQuantity } = await import('./working-order-quantity');
         expect(remainingWorkingOrderQuantity(row)).toBe(0);
     });
+    it('a confirmed read-back without deals leaves the row a deals array', async () => {
+        await emit(order()); const old = store.getTradingState().trades[0]!;
+        const { observeTradeMutation, markConfirmedCancellation } = await import('./trade-mutations');
+        await act(async () => { await observeTradeMutation(old.order.id, async () => markConfirmedCancellation(cancelled(old, { deals: undefined }))); vi.advanceTimersByTime(50); });
+        expect(store.getTradingState().trades[0]!.status).toMatchObject({ status: 'Cancelled', deals: [] });
+    });
     it('falls back to 改刪待確認 when the local row already knows more fills than the read-back', async () => {
         await emit(order()); const old = store.getTradingState().trades[0]!;
         const { observeTradeMutation, markConfirmedCancellation } = await import('./trade-mutations');
@@ -910,6 +1506,52 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         } finally { hints.setOrderCodeHint(null); }
     });
 
+    // #489: place_order reply lost (timed out), the order actually filled.
+    // Native New without full_code parks; the fill waits for its order, and
+    // its own recovery snapshot cannot classify it.
+    async function timedOutFill() {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        await deliver(byId('v1:FD:FSTREAM:RESET1:8'));
+        await recovery();
+        expect(mocks.positions).toHaveBeenCalledTimes(1);
+        expect(reasons('positions')).toContain('metadata-missing');
+        expect(store.getTradingState().positions.filter(p => p.code === 'TXFJ6')).toEqual([]);
+        const filled = response(byId('v1:FO:FSTREAM:RESET1:12'), futures).trade;
+        filled.contract.code = 'TXFJ6';
+        filled.status = { ...filled.status, status: 'Filled', deal_quantity: 1, deals: [{ seq: '000001', price: 48284, quantity: 1, ts: 1789200060 }] };
+        mocks.trades.mockImplementation(async (type: string) => type === 'F' ? [filled] : []);
+        // Broker accounting now contains the fill.
+        mocks.positions.mockImplementation(async (type: string) => type === 'F'
+            ? [{ id: 1, code: 'TXFJ6', direction: 'Buy', quantity: 1, price: 48284, last_price: 48284, pnl: 0 }] : []);
+        vi.advanceTimersByTime(1500);
+    }
+    async function expectReconciled() {
+        // The fill is classified now; one recovery read decides inclusion.
+        expect(reasons('positions')).not.toContain('metadata-missing');
+        await recovery();
+        expect(store.getTradingState().positions.filter(p => p.code === 'TXFJ6')).toEqual([expect.objectContaining({ quantity: 1, direction: 'Buy' })]);
+        expect(store.getTradingState().positionIssues).toEqual([]);
+        expect(reasons('positions')).toEqual([]);
+        expect(reasons('orders')).toEqual([]);
+    }
+    it('#489 更新委託 supplies the timed-out order and applies its parked fill', async () => {
+        await timedOutFill();
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(mocks.trades).toHaveBeenCalledWith('F', expect.anything(), { refresh: true });
+        expect(store.getTradingState().trades.find(t => t.order.id === 'fx05')!.status).toMatchObject({ status: 'Filled', deal_quantity: 1 });
+        await expectReconciled();
+    });
+    it('#489 更新持倉 also reads orders while a fill waits for its order', async () => {
+        await timedOutFill();
+        await act(async () => { await store.refreshTradingState('positions'); });
+        expect(mocks.trades).toHaveBeenCalledWith('F', expect.anything(), { refresh: true });
+        await expectReconciled();
+        // Nothing waits any more: the next 更新持倉 reads positions only.
+        mocks.trades.mockClear();
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        expect(mocks.trades).not.toHaveBeenCalled();
+    });
     it('keeps deal-before-order as metadata-missing and clears only that reason on replay', async () => {
         await deliver({ state: 'StockOrder', data: { StockOrder: { ...body(byId('v1:SO:SSTREAM:RESET1:1')), event_id: 'opaque-report' } } });
         expect(reasons('orders')).toEqual(expect.arrayContaining(['untrackable-event']));
@@ -1029,6 +1671,46 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         expect(mocks.subscribe).toHaveBeenCalledTimes(1);
     });
 
+    // SDK 1.8.1 (!527): placements rejected before an order id was assigned
+    // (e.g. 74009 outside order time) are listed as separate trades, all with
+    // an empty id. Neither the authoritative read nor a cache-only resync may
+    // fold them into one row.
+    it('keeps rejected trades without an order id as separate rows, in order, also across a cache-only resync', async () => {
+        const trade = (id: string, code: string, price: number, ts: number, status = 'Failed') => ({
+            contract: { code, security_type: 'STK', exchange: 'TSE', target_code: null },
+            order: { id, seqno: id, ordno: id, account: stock, action: 'Buy', price, quantity: 1, order_lot: 'Common', order_cond: 'Cash', price_type: 'LMT', order_type: 'ROD' },
+            status: { id, status, status_code: id ? '00' : '74009', msg: id ? '' : 'outside order time', order_ts: ts,
+                order_quantity: 0, deal_quantity: status === 'Filled' ? 1 : 0, cancel_quantity: 0, modified_price: 0, deals: [] },
+        }) as unknown as import('./types/order').Trade;
+        const a = trade('', '2884', 30, epoch + 1), b = trade('s1', '2330', 100, epoch + 2, 'Filled'), c = trade('', '2890', 20, epoch + 3);
+        let rows = [a, b, c];
+        mocks.trades.mockImplementation(async (type: string) => type === 'S' ? rows : []);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState(); });
+        const listed = () => store.getTradingState().trades.filter(t => t.account?.account_id === stock.account_id).map(t => `${t.order.id || '-'}:${t.contract.code}`);
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        const resync = async () => {
+            await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+            await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+            await vi.waitFor(() => expect(reasons('orders')).not.toContain('disconnect'));
+            expect(mocks.trades.mock.calls.at(-1)?.[2]).toEqual({ refresh: false });
+        };
+        // Same rows from the cache: nothing folds, nothing moves.
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        // A cache that lacks some of them keeps the local rows.
+        rows = [c];
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        rows = [];
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890']);
+        // A new rejection without an id is added after the known ones.
+        rows = [a, b, c, trade('', '2890', 20, epoch + 9)];
+        await resync();
+        expect(listed()).toEqual(['-:2884', 's1:2330', '-:2890', '-:2890']);
+    });
+
     it('treats a lost subscription after reconnect as a restarted sidecar: resubscribe, no cache resync', async () => {
         mocks.health.mockResolvedValue({ state: 'Unknown', reasons: [{ event_type: 'FuturesOrder', reason: 'NotSubscribed' }] });
         await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
@@ -1137,6 +1819,252 @@ describe('Shioaji 1.7.6 report identity and cache health', () => {
         expect(reasons('orders')).toEqual(expect.arrayContaining(['disconnect', 'projection-failed']));
         expect(store.hasOrdersBaseline()).toBe(false);
         expect(store.tradeCacheContinuous()).toBe(false);
+    });
+    // The cache may hold the order but not its deals; a cache-only resync must not
+    // silently drop fills the App already projected from SSE (that empties the list).
+    async function cacheResyncAfterDrop() {
+        await act(async () => { mocks.status = 'down'; mocks.statusChanged!(); });
+        await act(async () => { mocks.status = 'live'; mocks.statusChanged!(); });
+        await vi.waitFor(() => expect(mocks.trades).toHaveBeenCalledWith('S', expect.anything(), { refresh: false }));
+        await act(async () => { await Promise.resolve(); vi.advanceTimersByTime(50); });
+    }
+    async function observeSimulation() {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+    }
+    // The resync completed (it resolved the drop) and kept the simulation snapshot.
+    function expectCleanResync() {
+        expect(reasons('orders')).toEqual([]);
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+        expect(store.getTradingState().ordersSnapshotEnv).toBe('http://fixture.invalid|simulation');
+    }
+    // deal() is fixed to account 'a'; this describe's stock account differs.
+    const stockDeal = (seq: string) => normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: {
+        trade_id: 'new', seqno: 'new', ordno: 'new', exchange_seq: seq, broker_id: mocks.account.broker_id, account_id: mocks.account.account_id,
+        action: 'Buy', code: '2330', price: 101, quantity: 1, order_lot: 'Common', order_cond: 'Cash', ts: epoch + 2,
+    } } })!;
+    it('a cache-only resync keeps fills the App already holds when the cache row omits their deals', async () => {
+        await observeSimulation();
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        // The App holds the fill from an authoritative read; the cache later omits its deals.
+        const filled = { seq: 'fill-1', price: 101, quantity: 1, ts: epoch + 2 };
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 1, deals: [filled] } };
+        mocks.trades.mockResolvedValue([reported]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(held().status.deals.map(d => d.seq)).toEqual(['fill-1']);
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, deals: [] } }]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deals.map(d => d.seq)).toEqual(['fill-1']);
+        expectCleanResync();
+    });
+    it('a cache row without a deals key still applies its status and keeps the held fill', async () => {
+        await observeSimulation();
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        const filled = { seq: 'fill-1', price: 101, quantity: 1, ts: epoch + 2 };
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 1, deals: [filled] } };
+        mocks.trades.mockResolvedValue([reported]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        // Without a deals array the merge must still complete: status moves, the fill stays.
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, status: 'Filled', deals: undefined } }]);
+        await cacheResyncAfterDrop();
+        expect(held().status.status).toBe('Filled');
+        expect(held().status.deals.map(d => d.seq)).toEqual(['fill-1']);
+        expectCleanResync();
+    });
+    // The chart checks deal_quantity against deals itself; the store raises no
+    // global cause for it (only an authoritative read could clear one).
+    it('a cache row that reports filled quantity without any deals raises no cause; an authoritative read later adds the fill', async () => {
+        await observeSimulation();
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 1, deals: [] } };
+        mocks.trades.mockResolvedValue([reported]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deal_quantity).toBe(1);
+        expect(held().status.deals).toEqual([]);
+        expect(reasons('orders')).toEqual([]);
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, deals: [{ seq: 'fill-1', price: 101, quantity: 1, ts: epoch + 2 }] } }]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(held().status.deals.map(d => d.seq)).toEqual(['fill-1']);
+        expect(reasons('orders')).toEqual([]);
+    });
+    it('rows without deals (cache known/new row, authoritative read) store an empty array, so a later SSE deal still projects', async () => {
+        await emit(order());
+        const row = (id: string) => store.getTradingState().trades.find(t => t.order.id === id)!;
+        const bare = (id: string) => ({ ...row('new'), order: { ...row('new').order, id }, status: { ...row('new').status, id, deals: undefined } });
+        mocks.trades.mockResolvedValue([bare('new'), bare('cache-only')]);
+        await cacheResyncAfterDrop();
+        expect(row('new').status.deals).toEqual([]);
+        expect(row('cache-only').status.deals).toEqual([]);
+        expect(reasons('orders')).toEqual([]);
+        mocks.trades.mockResolvedValue([bare('new')]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(row('new').status.deals).toEqual([]);
+        await emit(stockDeal('000001'));
+        expect(row('new').status.deals.map(d => d.seq)).toEqual(['000001']);
+    });
+    it('an order response row without deals still takes a later SSE deal', async () => {
+        await act(async () => { mocks.response!({ account: stock, trade: { contract: { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null },
+            order: { id: 'new', seqno: 'new', ordno: 'new', account: stock, action: 'Buy', price: 100, quantity: 3 },
+            status: { id: 'new', status: 'Submitted', status_code: '', msg: '', order_quantity: 3, deal_quantity: 0, cancel_quantity: 0, modified_price: 0 } } as unknown as import('./types/order').Trade }); });
+        await emit(stockDeal('000001'));
+        expect(store.getTradingState().trades.find(t => t.order.id === 'new')!.status.deals.map(d => d.seq)).toEqual(['000001']);
+    });
+    it('a cache row repeating a fill SSE already projected keeps it once', async () => {
+        await emit(order());
+        await emit(stockDeal('000001'));
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        expect(held().status.deals.map(d => d.seq)).toEqual(['000001']);
+        mocks.trades.mockResolvedValue([held()]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deals.map(d => d.seq)).toEqual(['000001']);
+        expect(held().status.deal_quantity).toBe(1);
+        expect(reasons('orders')).toEqual([]);
+    });
+    // REST and the cache may spell one fill's seq differently: the row's deals
+    // already cover deal_quantity, so the held spelling is not added again.
+    it('a cache row whose deals already cover deal_quantity is not padded with a differently keyed held fill', async () => {
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        const fill = (seq: string) => ({ seq, price: 101, quantity: 1, ts: epoch + 2 });
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 1, deals: [fill('rest-1')] } };
+        mocks.trades.mockResolvedValue([reported]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(held().status.deals.map(d => d.seq)).toEqual(['rest-1']);
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, deals: [fill('sse-1')] } }]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deals.map(d => d.seq)).toEqual(['sse-1']);
+        expect(reasons('orders')).toEqual([]);
+    });
+    it('a cache row with only part of its deals is filled up to deal_quantity from held fills', async () => {
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        const fill = (seq: string, price: number) => ({ seq, price, quantity: 1, ts: epoch + 2 });
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 2, deals: [fill('a', 101), fill('b', 102)] } };
+        mocks.trades.mockResolvedValue([reported]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, deals: [fill('a', 101)] } }]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deals.map(d => d.seq)).toEqual(['a', 'b']);
+        expect(reasons('orders')).toEqual([]);
+    });
+    it('one fill spelled with another seq (REST vs SSE) is not added twice; the fill really missing still is', async () => {
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 2,
+            deals: [{ seq: '1', price: 101, quantity: 1, ts: epoch + 2.004 }, { seq: '2', price: 102, quantity: 1, ts: epoch + 5 }] } };
+        mocks.trades.mockResolvedValue([reported]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        // The cache lists the first fill under its own seq spelling and lacks the second.
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, deals: [{ seq: '000001', price: 101, quantity: 1, ts: epoch + 2 }] } }]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deals.map(d => d.seq)).toEqual(['000001', '2']);
+    });
+    it('two fills that cannot be told apart leave the gap open rather than guess (the chart then reports missing deals)', async () => {
+        await emit(order());
+        const held = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+        const fill = (seq: string) => ({ seq, price: 101, quantity: 1, ts: epoch + 2 });
+        const reported = { ...held(), status: { ...held().status, status: 'PartFilled', deal_quantity: 2, deals: [fill('a'), fill('b')] } };
+        mocks.trades.mockResolvedValue([reported]);
+        vi.advanceTimersByTime(60_000);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        mocks.trades.mockResolvedValue([{ ...reported, status: { ...reported.status, deals: [fill('a')] } }]);
+        await cacheResyncAfterDrop();
+        expect(held().status.deals.map(d => d.seq)).toEqual(['a']);
+        expect(held().status.deal_quantity).toBe(2);
+        expect(reasons('orders')).toEqual([]);
+    });
+    // An order placed in another window or the desktop App: this window never sees its HTTP
+    // response, and a simulation New carries no full_code, so the report is parked.
+    const otherWindowFill = () => {
+        const fill = body(byId('v1:FD:FSTREAM:RESET1:8')) as { exchange_seq: string; price: number; quantity: number; ts: number };
+        const row = response(byId('v1:FO:FSTREAM:RESET1:12'), futures).trade;
+        return { ...row, status: { ...row.status, status: 'Filled', deal_quantity: 1, deals: [{ seq: fill.exchange_seq, price: fill.price, quantity: 1, ts: fill.ts }] } };
+    };
+    it('an order placed in another window is resolved from the cache shortly after, without a manual update', async () => {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        await deliver(byId('v1:FD:FSTREAM:RESET1:8'));
+        expect(reasons('orders')).toEqual(expect.arrayContaining(['pending-report']));
+        expect(reasons('orders')).not.toContain('sequence-gap');
+        mocks.trades.mockClear().mockImplementation(async (type: string) => type === 'F' ? [otherWindowFill()] : []);
+        mocks.health.mockClear();
+        await act(async () => { vi.advanceTimersByTime(1500); });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); vi.advanceTimersByTime(50); });
+        await vi.waitFor(() => expect(reasons('orders')).toEqual([]));
+        expect(mocks.health).toHaveBeenCalled();
+        expect(mocks.trades.mock.calls.every(c => c[2]?.refresh === false)).toBe(true);
+        const row = store.getTradingState().trades.find(t => t.order.id === 'fx05')!;
+        expect(row.status.deals.map(d => d.seq)).toEqual(['000001']);
+        expect(row.status.deal_quantity).toBe(1);
+    });
+    it('a parked report is checked again when a racing report discarded the first cache resync (at most 3 checks)', async () => {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        await deliver(byId('v1:FD:FSTREAM:RESET1:8'));
+        let raced = false;
+        mocks.trades.mockClear().mockImplementation(async (type: string) => {
+            // the first cache read races an unrelated report: that resync is discarded
+            if (!raced) { raced = true; mocks.order!(order('unrelated', 100, epoch + 9)); }
+            return type === 'F' ? [otherWindowFill()] : store.getTradingState().trades.filter(t => t.order.id === 'unrelated');
+        });
+        mocks.health.mockClear();
+        for (let i = 0; i < 4; i += 1) await act(async () => { vi.advanceTimersByTime(1500); await Promise.resolve(); await Promise.resolve(); vi.advanceTimersByTime(50); });
+        await vi.waitFor(() => expect(reasons('orders')).toEqual([]));
+        expect(raced).toBe(true);
+        expect(mocks.trades.mock.calls.every(c => c[2]?.refresh === false)).toBe(true);
+        expect(store.getTradingState().trades.find(t => t.order.id === 'fx05')!.status.deal_quantity).toBe(1);
+    });
+    it('a report the cache never resolves stops after 3 checks (no polling)', async () => {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        mocks.trades.mockClear().mockResolvedValue([]);
+        // the cache is not Healthy: no resync, the report stays parked
+        mocks.health.mockClear().mockResolvedValue({ state: 'Unhealthy', reasons: [] });
+        for (let i = 0; i < 10; i += 1) await act(async () => { vi.advanceTimersByTime(1500); await Promise.resolve(); await Promise.resolve(); vi.advanceTimersByTime(50); });
+        expect(reasons('orders')).toContain('pending-report');
+        // health is read once per tradable account per check
+        expect(mocks.health.mock.calls.length).toBe(3 * 2);
+    });
+    // Review repro: a 2-lot order from another window, its first 1-lot fill arrives before the
+    // order is known. The automatic cache read must never count that fill twice, whatever the
+    // cache already shows (it reached the cache before or after the read).
+    it.each([
+        ['the cache counts the fill without its detail', 1, false],
+        ['the cache lists the fill (real shape)', 1, true],
+        ['the cache has not seen the fill yet', 0, false],
+    ] as const)('another window, fill before order: the automatic read counts it once when %s', async (_label, cacheDq, listed) => {
+        const fill = body(byId('v1:FD:FSTREAM:RESET1:8')) as { exchange_seq: string; price: number; quantity: number; ts: number };
+        const row = response(byId('v1:FO:FSTREAM:RESET1:12'), futures).trade;
+        const cacheRow = { ...row, order: { ...row.order, quantity: 2 }, status: { ...row.status, status: cacheDq ? 'PartFilled' : 'Submitted', order_quantity: 2,
+            deal_quantity: cacheDq, deals: listed ? [{ seq: fill.exchange_seq, price: fill.price, quantity: 1, ts: fill.ts }] : [] } };
+        mocks.trades.mockClear().mockImplementation(async (type: string) => type === 'F' ? [cacheRow] : []);
+        mocks.health.mockClear();
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        await deliver(byId('v1:FD:FSTREAM:RESET1:8'));
+        await act(async () => { vi.advanceTimersByTime(1500); });
+        for (let i = 0; i < 10; i += 1) await act(async () => { await Promise.resolve(); vi.advanceTimersByTime(50); });
+        await vi.waitFor(() => expect(reasons('orders')).toEqual([]));
+        const traded = store.getTradingState().trades.find(t => t.order.id === 'fx05')!;
+        expect(traded.status).toMatchObject({ deal_quantity: 1, status: 'PartFilled' });
+        expect(traded.status.deals.map(d => d.seq)).toEqual(['000001']);
+        expect(mocks.trades.mock.calls.every(c => c[2]?.refresh === false)).toBe(true);
+    });
+    it('a parked report this window resolves itself (its own order response) triggers no read', async () => {
+        await deliver(byId('v1:FO:FSTREAM:RESET1:12'));
+        expect(reasons('orders')).toContain('pending-report');
+        await act(async () => { mocks.response!(response(byId('v1:FO:FSTREAM:RESET1:12'), futures)); });
+        expect(reasons('orders')).not.toContain('pending-report');
+        mocks.health.mockClear(); mocks.trades.mockClear();
+        await act(async () => { vi.advanceTimersByTime(1600); });
+        expect(mocks.health).not.toHaveBeenCalled();
+        expect(mocks.trades).not.toHaveBeenCalled();
     });
     it('backs off gap-triggered health reads while every cache stays Healthy', async () => {
         mocks.health.mockResolvedValue({ state: 'Healthy', reasons: [] });
@@ -1348,18 +2276,22 @@ it('clears the cost estimate once the flagged holding goes flat', async () => {
     expect(store.getTradingState().positions.find(r => r.code === 'TXFI6')).toBeUndefined();
     expect(costReasons()).not.toContain('cost-estimate');
 });
-it('keeps the cost estimate when a racing report makes the refresh skip the snapshot', async () => {
+it('adopts a manual snapshot and clears its cost estimate even when an order report arrives during refresh', async () => {
     await aggregatePartialClose();
     const pending = deferred<unknown[]>();
-    mocks.positions.mockImplementationOnce(() => pending.promise);
+    // The partial close also queues one recovery read; a manual refresh no
+    // longer joins it, so every read in this test waits for the broker answer.
+    mocks.positions.mockImplementation(() => pending.promise);
     vi.advanceTimersByTime(1500);
     let refresh!: Promise<void>;
     await act(async () => { refresh = store.refreshTradingState('positions'); });
     await flush();
     await emit(order('other', 100, epoch + 5)); // a report during the read
     await act(async () => { pending.resolve([{ id: 1, code: 'TXFI6', direction: 'Buy', quantity: 1, price: 120, last_price: 110, pnl: -2000 }]); await refresh; });
-    expect(store.getTradingState().positions.find(r => r.code === 'TXFI6')).toMatchObject({ costUncertain: true });
-    expect(costReasons()).toContain('cost-estimate');
+    expect(store.getTradingState().positions.find(r => r.code === 'TXFI6')).toMatchObject({ quantity: 1, price: 120, pnl: -2000 });
+    expect(store.getTradingState().positions.find(r => r.code === 'TXFI6')).not.toHaveProperty('costUncertain');
+    expect(costReasons()).not.toContain('cost-estimate');
+    expect(store.getTradingState().queries.positions.needsReconcile).toBe(false);
 });
 
 // review P2: one account's refresh must not retire another account's fresh tick.
@@ -1459,5 +2391,249 @@ describe('持倉／期貨保證金的券商暫時性失敗（TKAP01 6044、503�
         expect(state.funds![0]!.errorKind).toBeUndefined();
         expect(state.queries.account.failure).toBeNull();
         expect(state.queries.account.error).toContain('餘額查詢失敗');
+    });
+
+    // 403：金鑰沒有權限（sw 擋下），模擬／正式都說明原因，不當暫時性也不當一般失敗
+    const forbidden = (message = "403 Token doesn't have permission") => Object.assign(new Error(message), { status: 403 });
+    it('持倉 403：標沒有權限、保留上次資料', async () => {
+        await read('positions');
+        mocks.positions.mockRejectedValueOnce(forbidden());
+        const state = await read('positions');
+        expect(state.positions).toHaveLength(1);
+        expect(state.queries.positions.failure).toEqual({ kind: 'permission', raw: "403 Token doesn't have permission" });
+        expect(state.queries.positions.error).toContain('此金鑰沒有帳務查詢權限，無法查詢持倉');
+        expect(state.queries.positions.error).not.toContain('持倉查詢失敗');
+    });
+    it('證券餘額 403：標沒有權限', async () => {
+        mocks.balance.mockRejectedValueOnce(forbidden('403 Forbidden'));
+        const state = await read('account');
+        expect(state.funds![0]!.errorKind).toBe('permission');
+        expect(state.queries.account.failure).toEqual({ kind: 'permission', raw: '403 Forbidden' });
+        expect(state.queries.account.error).toContain('此金鑰沒有帳務查詢權限，無法查詢餘額');
+    });
+    it('模擬環境的 403 也說明沒有權限', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+        mocks.positions.mockRejectedValueOnce(forbidden());
+        const state = await read('positions');
+        expect(state.queries.positions.failure).toMatchObject({ kind: 'permission' });
+        info.forgetServerInfo('http://fixture.invalid');
+    });
+    it('回報訂閱 403：狀態寫沒有交易權限，不叫使用者重試', async () => {
+        mocks.subscribe.mockRejectedValueOnce(forbidden());
+        const state = await read('positions');
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toContain('此金鑰沒有交易權限，無法訂閱委託回報');
+        expect(state.queries.positions.error).not.toContain('重試');
+    });
+});
+
+// A deal that beat its order is parked in pendingDeals. A later read-back row
+// (cache resync, update_status, HTTP response) can already count that fill in
+// deal_quantity without listing it in status.deals; replaying the parked fill
+// must then only add its detail, never count it again.
+describe('parked deal-before-order replayed onto a read-back row', () => {
+    const fill = (seq: string) => normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: {
+        trade_id: 'new', seqno: 'new', ordno: 'new', exchange_seq: seq, broker_id: 'fixture', account_id: 'a',
+        action: 'Buy', code: '2330', price: 101, quantity: 1, order_lot: 'Common', order_cond: 'Cash', ts: epoch + 2,
+    } } })!;
+    const detail = (seq: string) => ({ seq, ts: epoch + 2, quantity: 1, price: 101 });
+    const readRow = (quantity: number, dealQuantity: number, deals: ReturnType<typeof detail>[] = []) => ({
+        contract: { code: '2330', security_type: 'STK', exchange: 'TSE', target_code: null },
+        order: { id: 'new', seqno: 'new', ordno: 'new', action: 'Buy', price: 100, quantity, account: mocks.account },
+        status: { id: 'new', status: dealQuantity >= quantity ? 'Filled' : dealQuantity ? 'PartFilled' : 'Submitted', status_code: '', msg: '',
+            order_quantity: quantity, deal_quantity: dealQuantity, cancel_quantity: 0, modified_price: 0, deals },
+    }) as unknown as import('./types/order').Trade;
+    const row = () => store.getTradingState().trades.find(t => t.order.id === 'new')!;
+    const seqs = () => row().status.deals.map(d => d.seq);
+    const held = (code = '2330') => store.getTradingState().positions.find(p => p.code === code)?.quantity;
+    const reasons = () => [...store.getTradingState().queries.orders.reasons, ...store.getTradingState().queries.positions.reasons];
+    const futuresFill = (id: string, seq: string) => normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+        trade_id: id, seqno: id, ordno: id, exchange_seq: seq, broker_id: 'fixture', account_id: 'a',
+        code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 200, quantity: 1, ts: epoch + 4,
+    } } })!;
+
+    it.each([
+        // review repro: quantity 2, the cache row counts the parked fill (dq 1) with deals []
+        { name: 'counted without detail (review repro)', quantity: 2, parked: ['000001'], readDq: 1, listed: [] as string[], status: 'PartFilled', dq: 1 },
+        { name: 'not counted yet', quantity: 2, parked: ['000001'], readDq: 0, listed: [], status: 'PartFilled', dq: 1 },
+        { name: 'detail already listed', quantity: 2, parked: ['000001'], readDq: 1, listed: ['000001'], status: 'PartFilled', dq: 1 },
+        { name: 'partial: two parked, one counted', quantity: 3, parked: ['000001', '000002'], readDq: 1, listed: [], status: 'PartFilled', dq: 2 },
+        { name: 'filled row without details', quantity: 2, parked: ['000001', '000002'], readDq: 2, listed: [], status: 'Filled', dq: 2 },
+    ])('cache resync: $name', async ({ quantity, parked, readDq, listed, status, dq }) => {
+        for (const seq of parked) await emit(fill(seq));
+        expect(reasons()).toContain('metadata-missing');
+        expect(held()).toBe(1000 + 1000 * parked.length); // stock fills hold at once
+        mocks.trades.mockResolvedValue([readRow(quantity, readDq, listed.map(detail))]);
+        await act(async () => { await store.checkTradeCacheHealth('gap'); vi.advanceTimersByTime(50); });
+        expect(mocks.trades).toHaveBeenLastCalledWith('S', mocks.account, { refresh: false });
+        expect(row().status).toMatchObject({ status, deal_quantity: dq });
+        expect(seqs()).toEqual(parked);
+        expect(remainingWorkingOrderQuantity(row())).toBe(quantity - dq);
+        expect(held()).toBe(1000 + 1000 * parked.length);
+        expect(reasons()).toEqual([]);
+    });
+
+    it('a live fill still adds to a read-back row whose deal_quantity exceeds its details', async () => {
+        mocks.trades.mockResolvedValue([readRow(2, 1)]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(fill('000002'));
+        expect(row().status).toMatchObject({ status: 'Filled', deal_quantity: 2 });
+        expect(seqs()).toEqual(['000002']);
+        expect(remainingWorkingOrderQuantity(row())).toBe(0);
+        expect(held()).toBe(2000);
+        expect(reasons()).toEqual([]);
+    });
+
+    it('order response: a parked fill the response row already counts only adds its detail', async () => {
+        await emit(fill('000001'));
+        await act(async () => { mocks.response!({ trade: readRow(2, 1), account: mocks.account }); vi.advanceTimersByTime(50); });
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['000001']);
+        expect(remainingWorkingOrderQuantity(row())).toBe(1);
+        expect(held()).toBe(2000);
+        expect(reasons()).toEqual([]);
+    });
+
+    // Review repro (#431): quantity 2, fills A then B. The late order response reflects A only
+    // (deal_quantity 1, deals []), while B's report beat the response and was parked.
+    const sized = (seq: string, quantity: number, ts = epoch + 2) => {
+        const raw = fill(seq).raw as { data: { StockDeal: Record<string, unknown> } };
+        return normalizeOrderEvent({ state: 'StockDeal', data: { StockDeal: { ...raw.data.StockDeal, quantity, ts } } })!;
+    };
+    const respond = async (trade: import('./types/order').Trade) => {
+        await act(async () => { mocks.response!({ trade, account: mocks.account }); vi.advanceTimersByTime(50); });
+    };
+    it('response late, report first: parked B replays as 1 lot, A arriving after makes 2 (never 3, never stuck at 1)', async () => {
+        await emit(sized('B', 1, epoch + 3));
+        await respond(readRow(2, 1));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['B']);
+        await emit(sized('A', 1, epoch + 2));
+        expect(row().status).toMatchObject({ status: 'Filled', deal_quantity: 2 });
+        expect(seqs()).toEqual(['B', 'A']);
+        expect(remainingWorkingOrderQuantity(row())).toBe(0);
+        expect(held()).toBe(3000);
+        expect(reasons()).toEqual([]);
+    });
+    it.each([3, 4].flatMap(quantity => [
+        { name: 'both parked, reports reversed (B then A)', before: ['B', 'A'], after: [] as string[] },
+        { name: 'both parked in order (A then B)', before: ['A', 'B'], after: [] as string[] },
+        { name: 'B parked, A after the response', before: ['B'], after: ['A'] },
+        { name: 'nothing parked, A and B after the response', before: [] as string[], after: ['A', 'B'] },
+    ].map(c => ({ ...c, quantity }))))('unequal fills (A 2 lots, B 1 lot), order of $quantity, response counts A only: $name ends at 3 without overfill', async ({ before, after, quantity }) => {
+        const fills = { A: sized('A', 2, epoch + 2), B: sized('B', 1, epoch + 3) } as Record<string, OrderEventReport>;
+        for (const seq of before) await emit(fills[seq]!);
+        await respond(readRow(quantity, 2));
+        for (const seq of after) await emit(fills[seq]!);
+        expect(row().status).toMatchObject({ deal_quantity: 3, status: quantity === 3 ? 'Filled' : 'PartFilled' });
+        expect([...seqs()].sort()).toEqual(['A', 'B']);
+        expect(held()).toBe(4000);
+        expect(reasons()).toEqual([]);
+    });
+    it('response counts A, A arrives after it: counted once (was 2 on main)', async () => {
+        await respond(readRow(2, 1));
+        await emit(sized('A', 1));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['A']);
+        await emit(sized('B', 1, epoch + 3));
+        expect(row().status).toMatchObject({ status: 'Filled', deal_quantity: 2 });
+        expect(reasons()).toEqual([]);
+    });
+    it('a read that still omits the counted fill keeps the floor: A arriving after it counts once', async () => {
+        await respond(readRow(2, 1));
+        mocks.trades.mockResolvedValue([readRow(2, 1)]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(sized('A', 1));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['A']);
+    });
+    it('once a read lists every fill it counts, live fills add again', async () => {
+        await respond(readRow(3, 1));
+        mocks.trades.mockResolvedValue([readRow(3, 1, [detail('A')])]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(sized('B', 1, epoch + 3));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 2 });
+    });
+
+    it('order report after update_status: a parked fill the read counted only adds its detail', async () => {
+        await emit(fill('000001'));
+        mocks.trades.mockResolvedValue([readRow(3, 1)]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        // #489: the read supplied the order the fill waited for, so it replays it: detail only.
+        expect(seqs()).toEqual(['000001']);
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        await emit(order('new', 105, epoch + 3, 'UpdatePrice'));
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(seqs()).toEqual(['000001']);
+        expect(remainingWorkingOrderQuantity(row())).toBe(2);
+        expect(held()).toBe(2000);
+        expect(reasons()).toEqual([]);
+    });
+
+    it('contract metadata replay: a parked futures fill counted by a read-back row adds its detail and holds once', async () => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValueOnce([]); mocks.margin.mockResolvedValue({ equity: 1000 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState(); });
+        const metadata = deferred<{ code: string; multiplier: number }>();
+        mocks.ensure.mockImplementation(() => metadata.promise); mocks.cached.mockReturnValue(undefined);
+        await emit(futuresFill('new', 'f1')); // order unknown: parked, not held yet
+        expect(held('TXFI6')).toBeUndefined();
+        // orders-only update_status: the row counts f1 without its detail
+        const read = readRow(2, 1);
+        mocks.trades.mockResolvedValue([{ ...read, contract: { code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX', target_code: null },
+            order: { ...read.order, octype: 'New' } }]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        // another order's fill on the same contract starts the metadata lookup
+        const body = (order('other').raw as { data: { StockOrder: Record<string, Record<string, unknown>> } }).data.StockOrder;
+        await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...body, order: { ...body.order, oc_type: 'New' },
+            contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' } } } })!);
+        await emit(futuresFill('other', 'f2'));
+        expect(mocks.ensure).toHaveBeenCalledWith('TXFI6');
+        await act(async () => { mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 }); metadata.resolve({ code: 'TXFI6', multiplier: 200 }); await metadata.promise; });
+        expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+        expect(remainingWorkingOrderQuantity(row())).toBe(1);
+        expect(seqs()).toEqual(['f1']);
+        // The parked f1 queued main's scoped position recovery read, so it now sits across that
+        // snapshot: positions hold only f2 and ask for one reconcile, never count f1 twice.
+        expect(held('TXFI6')).toBe(1);
+        expect(store.getTradingState().queries.orders.reasons).toEqual([]);
+        expect(store.getTradingState().queries.positions.reasons).toEqual(['snapshot-boundary']);
+    });
+
+    it('code hints: a parked New re-projected onto a read-back row replays the parked fill as detail only', async () => {
+        mocks.account.account_type = 'F';
+        mocks.positions.mockResolvedValueOnce([]); mocks.margin.mockResolvedValue({ equity: 1000 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState(); });
+        mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+        const hints = await import('./order-code-hints');
+        try {
+            // a background engine's New without full_code: no code hint yet, so it is parked
+            const body = (order('new').raw as { data: { StockOrder: Record<string, Record<string, unknown>> } }).data.StockOrder;
+            await emit(normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: { ...body, order: { ...body.order, oc_type: 'New' },
+                contract: { code: 'TXF', security_type: 'FUT', exchange: 'TAIFEX' } } } })!);
+            expect(reasons()).toContain('pending-report');
+            await emit(futuresFill('new', 'f1')); // order unknown: parked
+            const read = readRow(3, 1);
+            mocks.trades.mockResolvedValue([{ ...read, contract: { code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX', target_code: null },
+                order: { ...read.order, octype: 'New' } }]);
+            vi.advanceTimersByTime(1500);
+            await act(async () => { await store.refreshTradingState('orders'); });
+            // #489: the read replays the fill that waited for this order: detail only.
+            expect(seqs()).toEqual(['f1']);
+            expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+            hints.setOrderCodeHint(id => id === 'new' ? 'TXFI6' : null);
+            await act(async () => { hints.orderCodeHintsChanged(); vi.advanceTimersByTime(50); });
+            expect(seqs()).toEqual(['f1']);
+            expect(row().status).toMatchObject({ status: 'PartFilled', deal_quantity: 1 });
+            expect(remainingWorkingOrderQuantity(row())).toBe(2);
+        } finally { hints.setOrderCodeHint(null); }
     });
 });

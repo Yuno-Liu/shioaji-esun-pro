@@ -142,10 +142,10 @@ const toastBase = style({
 /** 單則外層 className 只放這組（狀態用 data-front／data-depth／data-leaving） */
 export const toast = styleVariants({
     deal: [thick, toastBase, { borderLeftColor: vars.color.accent }],
-    ok: [thick, toastBase, { borderLeftColor: vars.color.success }],
+    ok: [thick, toastBase, { borderLeftColor: vars.color.foreground }],
     err: [thick, toastBase, { borderLeftColor: vars.color.danger }],
     /** 結果未知：琥珀色條與圖示（文字仍為 foreground，§4.8 規則 4），與確定未送出的紅色區分 */
-    warn: [thick, toastBase, { borderLeftColor: vars.color.amber }],
+    warn: [thick, toastBase, { borderLeftColor: vars.color.warning }],
     info: [thick, toastBase, { borderLeftColor: vars.color.borderBright }],
 });
 
@@ -163,9 +163,9 @@ const iconBase = style({
 
 export const icon = styleVariants({
     deal: [iconBase, { color: vars.color.accent }],
-    ok: [iconBase, { color: vars.color.success }],
+    ok: [iconBase, { color: vars.color.foreground }],
     err: [iconBase, { color: vars.color.danger }],
-    warn: [iconBase, { color: vars.color.amber }],
+    warn: [iconBase, { color: vars.color.warning }],
     info: [iconBase, { color: vars.color.foreground }],
 });
 

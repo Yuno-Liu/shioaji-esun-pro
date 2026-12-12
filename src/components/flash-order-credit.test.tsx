@@ -17,7 +17,7 @@ const accounts: Account[] = [
     { account_type: 'F', broker_id: 'BR', account_id: 'F5678', signed: true, person_id: '', username: '' },
 ];
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined, useAccounts: () => ({ loaded: true, accounts, selectedStock: accounts[0], selectedFutures: accounts[1] }) }));
-vi.mock('../hooks/use-stream', () => ({ useQuote: () => undefined, useTradingLive: () => true }));
+vi.mock('../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: () => undefined, useTradingLive: () => true }));
 vi.mock('../hooks/use-display-book', () => ({ useDisplayBook: () => ({ quote: { tick: { close: '100', volume: 1 } }, snapshot: { close: 100 }, book: undefined }) }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: vi.fn(), cancelOrders: vi.fn() }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify, placeQuickOrder: mocks.place, placeStockExitByShares: mocks.exit }));
@@ -580,4 +580,15 @@ it('a cached 0 does not block all day: the click re-queries a blocked answer and
     expect(mocks.place.mock.calls[0]![4]).toMatchObject({ orderCond: 'MarginTrading' });
     // the fresh answer reaches the panel: no longer shown as blocked
     expect(text(banner(r)!)).not.toContain('目前不能融資買進');
+});
+
+it('a flatten rejected with 403 explains the missing trade permission, not "maybe partly sent"', async () => {
+    const position = { code: '2330', direction: 'Buy', quantity: 2000, price: 100, pnl: 0, last_price: 100, cond: 'Cash', account: accounts[0] };
+    mocks.exit.mockRejectedValue(Object.assign(new Error('403 Forbidden'), { status: 403 }));
+    const r = await mount(stk, { positions: [position] });
+    await arm(r);
+    await act(async () => { button(r, '平倉')!.props.onClick(); });
+    await flush();
+    expect(operationNotice(mocks.notify, '⚡ 平倉失敗：此金鑰沒有交易權限')).toMatchObject({ kind: 'err', body: expect.stringContaining('API 管理頁') });
+    expect(mocks.notify.mock.calls.flat().map(x => JSON.stringify(x)).join()).not.toMatch(/未完整確認|Forbidden/);
 });

@@ -216,6 +216,8 @@ export function toEsunReportWire(event: string, payload: unknown, ctx: EsunRepor
             quantity,
             order_lot: orderLot,
             order_cond: cond,
+            // 上游投影現股賣出時要知道是不是當沖先賣，缺少旗標就不投影（待對帳＋重查持倉）
+            ...(str(raw.trade) ? { daytrade_short: daytradeShort } : {}),
             broker_id: account.broker_id,
             account_id: account.account_id,
             seqno: tradeId,

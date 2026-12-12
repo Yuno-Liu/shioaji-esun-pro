@@ -30,17 +30,16 @@ const { mocks } = vi.hoisted(() => {
 vi.mock('../lib/sounds', () => ({ playOrder: vi.fn(), playDeal: vi.fn(), playError: vi.fn(), playAlert: vi.fn() }));
 
 import type { Account } from '../lib/types/portfolio';
-import { ESUN_BROKER_CODE } from '../lib/esun';
 
-// 測試用佔位帳號（不是真實帳號）
-const esunAccount: Account = {
+// 測試用佔位帳號（不是真實帳號）。trading-state 載入時就會讀帳戶清單，所以放在 vi.hoisted
+const esunAccount = vi.hoisted((): Account => ({
     account_type: 'S',
-    broker_id: ESUN_BROKER_CODE,
+    broker_id: '8840',
     account_id: '0000001',
     signed: true,
     username: '玉山證券',
     person_id: 'A123456789',
-};
+}));
 
 vi.mock('../lib/account-store', () => ({
     useAccounts: () => ({ accounts: [esunAccount], selectedAccount: esunAccount, selectedStock: esunAccount, selectedFutures: null }),
@@ -50,6 +49,7 @@ vi.mock('../lib/account-store', () => ({
     ensureAccounts: vi.fn(),
     registerExternalAccounts: vi.fn(),
     replaceExternalAccountsForBroker: vi.fn(),
+    subscribeAccounts: () => () => undefined,
     getAccountState: () => ({ accounts: [esunAccount], selectedAccount: esunAccount, selectedStock: esunAccount, selectedFutures: null }),
 }));
 vi.mock('../lib/server-info-store', async (importOriginal) => {

@@ -571,7 +571,7 @@ describe('resync without a cache refresh (PB2-3 / PB5-2)', () => {
         expect(reasons('positions')).toEqual([]);
     });
 
-    it('the delayed positions read is retried when a read in flight for another tab absorbed it', async () => {
+    it('the delayed positions read runs once right after a read in flight for another tab (upstream queues the missing scope)', async () => {
         mocks.positions.mockClear();
         await act(async () => { vi.advanceTimersByTime(1600); });
         await signal({ kind: 'resync', reason: 'ws_reconnected', cacheRefreshed: true, wsOpen: true });
@@ -589,10 +589,10 @@ describe('resync without a cache refresh (PB2-3 / PB5-2)', () => {
         expect(mocks.positions).not.toHaveBeenCalled();
         slow.resolve([row()]);
         await act(async () => { await ordersRead; await vi.advanceTimersByTimeAsync(100); });
-        expect(mocks.positions).not.toHaveBeenCalled();                    // 那次讀取沒有讀持倉
-        expect(reasons('positions')).toEqual(['sequence-gap']);
+        expect(mocks.positions).toHaveBeenCalledTimes(1);                  // 上游排隊的持倉讀取接著執行
+        expect(reasons('positions')).toEqual([]);
         await act(async () => { await vi.advanceTimersByTimeAsync(dispatch.ESUN_POSITIONS_REREAD_RETRY_MS); });
-        expect(mocks.positions).toHaveBeenCalledTimes(1);                  // 冷卻後補讀
+        expect(mocks.positions).toHaveBeenCalledTimes(1);                  // 已解除：不再補讀
         expect(reasons('positions')).toEqual([]);
     });
 

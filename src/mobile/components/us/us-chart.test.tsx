@@ -1,4 +1,4 @@
-// 美股交易頁的 K 線外框（美股唯讀看盤第 2 期）：週期列、「一般盤｜含盤前盤後」（本機紀錄）、日 K 固定一般盤；
+// 美股交易頁的 K 線外框（美股唯讀看盤第 2 期）：週期列、「一般盤｜全時段」（本機紀錄）、日 K 固定一般盤；
 // 交給 TradeChart 的 lines 一律是空的（沒有漲跌停、持倉、委託線）。TradeChart 以替身取代（圖表本身見 trade-chart-us.test.tsx）。
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -46,10 +46,10 @@ describe('UsChart', () => {
         expect(last().contract).toBe(apple);
     });
 
-    it('切到含盤前盤後：存本機、圖表帶 usExtended；重新掛載沿用', async () => {
+    it('切到全時段：存本機、圖表帶 usExtended；重新掛載沿用', async () => {
         await render();
         await act(async () => { button('5分').props.onClick(); });
-        await act(async () => { button('含盤前盤後').props.onClick(); });
+        await act(async () => { button('全時段').props.onClick(); });
         expect(last()).toMatchObject({ period: '5m', usExtended: true });
         expect(data.get(US_SESSION_KEY)).toBe('ext');
         expect(data.get(US_PERIOD_KEY)).toBe('5m');
@@ -63,11 +63,11 @@ describe('UsChart', () => {
         await render();
         await act(async () => { button('日').props.onClick(); });
         expect(last()).toMatchObject({ period: '1D', usExtended: false });
-        expect(button('含盤前盤後').props.disabled).toBe(true);
+        expect(button('全時段').props.disabled).toBe(true);
         expect(button('一般盤').props['aria-pressed']).toBe(true);
         expect(textOf(view!.root.findByProps({ 'data-testid': 'us-chart' }))).toContain(US_DAILY_REGULAR_NOTE);
         await act(async () => { button('1分').props.onClick(); });
         expect(last()).toMatchObject({ period: '1m', usExtended: true });
-        expect(button('含盤前盤後').props.disabled).toBe(false);
+        expect(button('全時段').props.disabled).toBe(false);
     });
 });

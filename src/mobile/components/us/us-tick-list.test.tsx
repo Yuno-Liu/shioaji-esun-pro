@@ -33,7 +33,7 @@ function hist(tsUs: number, price: number, volume: number, tickType = 1): UsHist
     return { ts: Math.floor(tsUs / 1000), tsUs, time: nyTimeFromUs(tsUs), price, volume, bid: null, ask: null, tickType, session: 'Regular', oddLot: false };
 }
 function meta(tsUs: number, price: string, volume: number, over: Partial<UsTickMeta> = {}): UsTickMeta {
-    return { key: KEY, price, session: 'Regular', freshness: 'Realtime', ts: Math.floor(tsUs / 1000), tsUs, volume, tickType: 1, updatesLast: true, ...over };
+    return { key: KEY, price, session: 'Regular', ts: Math.floor(tsUs / 1000), tsUs, volume, tickType: 1, updatesLast: true, ...over };
 }
 
 let view: ReactTestRenderer | undefined;

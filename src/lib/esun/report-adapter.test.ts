@@ -319,6 +319,18 @@ describe('MAT → projected fill', () => {
     });
 });
 
+describe('MAT 的當沖先賣旗標（fork：讓現股賣出成交可投影，不進待對帳）', () => {
+    const fillOf = (over: Record<string, unknown>) => {
+        const report = normalizeOrderEvent(wire('deal', mat(1, over)));
+        return positionFill(report!, [account], []);
+    };
+    it('現股賣出帶 false、當沖先賣帶 true；沒有 trade 欄位時不猜', () => {
+        expect(fillOf({ buy_sell: 'S', trade: '0' })).toMatchObject({ action: 'Sell', condition: 'Cash', daytradeShort: false });
+        expect(fillOf({ buy_sell: 'S', trade: 'A' })).toMatchObject({ action: 'Sell', daytradeShort: true });
+        expect(fillOf({ buy_sell: 'S', trade: undefined })?.daytradeShort).toBeUndefined();
+    });
+});
+
 describe('MAT the bridge marks as covered by an earlier order snapshot (RC1)', () => {
     const body = (w: Record<string, unknown>) => (w.data as Record<string, Record<string, unknown>>).StockDeal!;
     const covered = { mkt_seq_num: '000417', mat_qty: 1, mat_qty_share: 1000, esun_covered_by_snapshot: true };

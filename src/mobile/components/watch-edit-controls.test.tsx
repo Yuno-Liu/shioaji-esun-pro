@@ -125,7 +125,7 @@ describe('removeSelected（真的 useWatchlist）', () => {
         });
         api.log.length = 0;
         const result = await run(removeSelected(() => state, ['A', 'B', 'C'], () => undefined));
-        expect(result).toEqual({ removed: 1, reason: 'HTTP 500' });
+        expect(result).toEqual({ removed: 1, reason: '與伺服器同步時發生錯誤' });
         expect(api.log).toEqual(['DELETE main A', 'GET', 'DELETE main B']);
     });
 

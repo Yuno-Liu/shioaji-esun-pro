@@ -14,7 +14,6 @@ import type { ReactNode } from 'react';
 import { useQuote } from '../../../hooks/use-stream';
 import { useUsMarketClock } from '../../../hooks/use-us-market-clock';
 import type { ContractInfo } from '../../../lib/types/contract';
-import { getUsTickMeta } from '../../../lib/us/us-quotes';
 import { fmtPct } from '../../../lib/utils/format';
 import { useMobileUsSnapshot } from '../../hooks/use-mobile-us-snapshot';
 import { useResumeGate } from '../../hooks/use-resume-gate';
@@ -24,7 +23,7 @@ import { usHeaderStats } from '../../lib/us-header-view';
 import { usRowView } from '../../lib/us-row-view';
 import * as styles from '../../styles/trade.css';
 import * as wl from '../../styles/watchlist.css';
-import { US_FRESHNESS_LABEL, US_SUSPENDED_LABEL, usExtText } from '../us-row-meta';
+import { US_SUSPENDED_LABEL, usExtText } from '../us-row-meta';
 
 /** 主價來自快照（尚未收到即時成交）的徽章 */
 export const US_SNAPSHOT_BADGE = '快照';
@@ -44,8 +43,6 @@ export function UsQuoteHeader({ code, contract }: { code: string; contract: Cont
     const v = usRowView(contract ?? {}, tick, snap.row ?? undefined, clock);
     const stats = usHeaderStats(contract ?? {}, tick, snap.row, v);
     const fmt = v.fmt!;
-    const freshness = getUsTickMeta(code)?.freshness;
-    const fresh = freshness ? US_FRESHNESS_LABEL[freshness] : undefined;
     const arrow = v.dir === 'up' ? '▲' : v.dir === 'down' ? '▼' : '';
     const change = v.changeNote ?? (v.chg !== undefined ? `${arrow}${fmt(Math.abs(v.chg))}${v.pct !== undefined ? ` (${fmtPct(v.pct)})` : ''}` : null);
     const extDir = v.ext?.chg === undefined || v.ext.chg === 0 ? 'flat' : v.ext.chg > 0 ? 'up' : 'down';
@@ -68,7 +65,6 @@ export function UsQuoteHeader({ code, contract }: { code: string; contract: Cont
     const badges: ReactNode[] = [];
     if (snapshotOnly) badges.push(<span key='snap' className={styles.badge} data-testid='us-trade-snapshot'>{US_SNAPSHOT_BADGE}</span>);
     if (suspended) badges.push(<span key='susp' className={styles.badge} data-testid='us-trade-suspended'>{US_SUSPENDED_LABEL}</span>);
-    if (fresh) badges.push(<span key='fresh' className={styles.badge} data-testid='us-trade-fresh'>{`行情${fresh}`}</span>);
     return (
         <>
             <div className={styles.priceRow} data-testid='trade-price'>

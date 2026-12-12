@@ -333,7 +333,7 @@ export const status = style({
 export const reservation = style({
     padding: '0 0.375rem',
     borderRadius: RADIUS.sm,
-    border: `1px solid ${vars.color.amber}`,
+    border: `1px solid ${vars.color.warning}`,
     ...TEXT.footnote,
     fontWeight: 600,
     lineHeight: 1.5,
@@ -346,7 +346,7 @@ export const msg = style({
     ...TEXT.subhead,
     color: vars.color.foreground,
     paddingLeft: SPACE.s1_5,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
     overflowWrap: 'anywhere',
 });
 
@@ -376,7 +376,7 @@ export const badge = styleVariants({
     tif: [badgeBase],
     octype: [badgeBase, { color: vars.color.foreground }],
     lot: [badgeBase, { color: vars.color.foreground }],
-    credit: [badgeBase, { borderColor: vars.color.amber, color: vars.color.foreground }],
+    credit: [badgeBase, { borderColor: vars.color.warning, color: vars.color.foreground }],
     daytrade: [badgeBase, { borderColor: vars.color.accent, color: vars.color.foreground }],
 });
 
@@ -566,9 +566,9 @@ const resultBase = style({
 });
 
 /** 每筆結果：foreground 文字＋狀態色圓點（不只靠顏色，文字即結果） */
-export const resultOk = style([resultBase, { selectors: { '&::before': { background: vars.color.success } } }]);
+export const resultOk = style([resultBase, { selectors: { '&::before': { background: vars.color.foreground } } }]);
 export const resultErr = style([resultBase, { selectors: { '&::before': { background: vars.color.danger } } }]);
-export const resultWarn = style([resultBase, { selectors: { '&::before': { background: vars.color.amber } } }]);
+export const resultWarn = style([resultBase, { selectors: { '&::before': { background: vars.color.warning } } }]);
 
 // ---- 委託明細面板 ----
 

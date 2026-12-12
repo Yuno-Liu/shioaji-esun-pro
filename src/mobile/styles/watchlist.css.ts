@@ -503,7 +503,7 @@ export const simBadge = style({
     flex: '0 0 auto',
     padding: '0 0.25rem',
     borderRadius: RADIUS.xs,
-    border: `1px solid ${vars.color.amber}`,
+    border: `1px solid ${vars.color.warning}`,
     ...TEXT.caption,
     color: vars.color.foreground,
 });

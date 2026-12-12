@@ -88,6 +88,15 @@ export function lotProblem(t: { futures: boolean; lot: StockLot }, quantities: n
     return quantities.every(q => Number.isSafeInteger(q) && q >= 1 && q <= ODD_MAX) ? null : `零股數量須為 1～${ODD_MAX} 股`;
 }
 const lotFields = (t: { futures: boolean; lot: StockLot }) => (!t.futures && t.lot === 'IntradayOdd' ? { orderLot: 'IntradayOdd' as const } : {});
+/** #403 a 現股 order that only closes what is held now (a sell within the
+ * shares held, a buy within today's 當沖先賣 to cover) is an exit, as on the
+ * flash ladder: no `role` (no opening risk checks). Otherwise an entry.
+ * Loaded on create: it reads the trading state (positions / orders). */
+async function exitOrEntry(t: Pick<Target, 'contract' | 'account' | 'futures' | 'lot'>, action: 'Buy' | 'Sell', quantity: number): Promise<{ role?: 'entry' }> {
+    if (t.futures || !t.contract) return { role: 'entry' };
+    const { panelRoleFields } = await import('../lib/conditional/exit-intent');
+    return panelRoleFields({ account: t.account, orderCode: t.contract.target_code || t.contract.code, ...lotFields(t), action, quantity });
+}
 
 type Target = ReturnType<typeof useTarget>;
 
@@ -379,7 +388,7 @@ function TriggerForm({ target, onClose, defaults }: { target: Target; onClose: (
     const create = () => void submit(async () => {
         if (problem || !target.contract || !target.account || p === null || typeof sendValue === 'string' || typeof validityValue === 'string') return false;
         const made = await addTrigger({ code: target.contract.code, condition, price: p, action, quantity: q, kind: kindFor(condition, action),
-            role: 'entry', ...lotFields(target), ...(cross ? { cross: true } : {}), ...(source === 'opposite' && !odd ? { source } : {}),
+            ...(await exitOrEntry(target, action, q)), ...lotFields(target), ...(cross ? { cross: true } : {}), ...(source === 'opposite' && !odd ? { source } : {}),
             ...(sendValue.type !== 'MKT' ? { send: sendValue } : {}), ...(validityValue ? { validity: validityValue } : {}) },
             target.contract, { account: target.account });
         if (made) onClose();
@@ -457,11 +466,11 @@ function OcoForm({ target, onClose, defaults }: { target: Target; onClose: () =>
     const create = () => void submit(async () => {
         if (problem || !target.contract || !target.account || pu === null || pd === null || typeof sendValue === 'string' || typeof validityValue === 'string') return false;
         const group = `oco:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
-        const base = { code: target.contract.code, role: 'entry' as const, group, ocoMode: mode, ...lotFields(target), ...(validityValue ? { validity: validityValue } : {}),
+        const base = { code: target.contract.code, group, ocoMode: mode, ...lotFields(target), ...(validityValue ? { validity: validityValue } : {}),
             ...(sendValue.type !== 'MKT' ? { send: sendValue } : {}) };
         const made = await addTriggerGroup([
-            { ...base, condition: 'above', price: pu, action: up.action, quantity: qu, kind: kindFor('above', up.action) },
-            { ...base, condition: 'below', price: pd, action: down.action, quantity: qd, kind: kindFor('below', down.action) },
+            { ...base, ...(await exitOrEntry(target, up.action, qu)), condition: 'above', price: pu, action: up.action, quantity: qu, kind: kindFor('above', up.action) },
+            { ...base, ...(await exitOrEntry(target, down.action, qd)), condition: 'below', price: pd, action: down.action, quantity: qd, kind: kindFor('below', down.action) },
         ], target.contract, { account: target.account });
         if (made) onClose();
         return !!made;
@@ -541,7 +550,8 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
     const [tiers, setTiers] = useState<TierRow[]>([{ ticks: '', qty: '3', trail: false }]);
     const [trailOn, setTrailOn] = useState(false);
     // 移動停損距離不預填：第一次使用由使用者填（說明用範例在 placeholder）
-    const [trail, setTrail] = useState({ activate: '', distance: '', step: '' });
+    // 調整方式：每 N 檔移動（原本的），或每跳動點（最高、最低價每多一檔就調整，stepTicks 1）
+    const [trail, setTrail] = useState<{ activate: string; distance: string; step: string; mode: 'n' | 'tick' }>({ activate: '', distance: '', step: '', mode: 'n' });
     const [beOn, setBeOn] = useState(false);
     const [beOffset, setBeOffset] = useState('0');
     const [validity, setValidity] = useState<ValidityState>({ type: defaults.validity, date: '' });
@@ -557,7 +567,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
     const plan: BracketEntryPlan = {
         tiers: tiers.map(t => ({ quantity: int(t.qty), takeTicks: t.trail ? null : int(t.ticks) })),
         stopTicks: st,
-        trail: trailOn ? { activateTicks: int(trail.activate), distanceTicks: int(trail.distance), stepTicks: int(trail.step) } : null,
+        trail: trailOn ? { activateTicks: int(trail.activate), distanceTicks: int(trail.distance), stepTicks: trail.mode === 'tick' ? 1 : int(trail.step) } : null,
         breakeven: beOn ? { afterTier: 1, offsetTicks: int(beOffset) } : null,
     };
     const tierSum = plan.tiers.reduce((s, t) => s + (Number.isFinite(t.quantity) ? t.quantity : 0), 0);
@@ -679,14 +689,23 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                     距最{action === 'Buy' ? '高' : '低'}
                     <input className={styles.inputNarrow} value={trail.distance} inputMode='numeric' aria-label='移動停損距離檔數' placeholder='例：15'
                         disabled={!trailOn} onChange={e => setTrail({ ...trail, distance: e.target.value })} />
-                    檔，
+                    檔
                 </span>
-                <span className={styles.group}>
-                    每
-                    <input className={styles.inputNarrow} value={trail.step} inputMode='numeric' aria-label='移動停損步長檔數' placeholder='例：5'
-                        disabled={!trailOn} onChange={e => setTrail({ ...trail, step: e.target.value })} />
-                    檔移動
-                </span>
+            </div>
+            {/* 調整方式自己一列：窄的對話框、字級放大時也不會把「每 N 檔移動」擠到下一行的最左邊 */}
+            <div className={styles.formRow}>
+                <span className={styles.label} />
+                <Seg label='移動停損調整方式' value={trail.mode} onChange={mode => setTrail({ ...trail, mode })}
+                    options={[{ id: 'n', label: '每 N 檔', disabled: !trailOn },
+                        { id: 'tick', label: '每跳動點', disabled: !trailOn, title: `最${action === 'Buy' ? '高' : '低'}價每多一個跳動點，停損就跟著調整` }]} />
+                {trail.mode === 'n' && (
+                    <span className={styles.group}>
+                        每
+                        <input className={styles.inputNarrow} value={trail.step} inputMode='numeric' aria-label='移動停損步長檔數' placeholder='例：5'
+                            disabled={!trailOn} onChange={e => setTrail({ ...trail, step: e.target.value })} />
+                        檔移動
+                    </span>
+                )}
             </div>
             <div className={styles.formRow}>
                 <span className={styles.label}>保本</span>
@@ -706,7 +725,7 @@ function BracketForm({ target, onClose, defaults }: { target: Target; onClose: (
                         成交後停損在成本 {action === 'Buy' ? '−' : '+'}{Number.isFinite(st) && st > 0 ? st : '?'} 檔；
                         {plan.tiers.map((t, i) => t.takeTicks === null ? null
                             : `${action === 'Buy' ? '+' : '−'}${Number.isFinite(t.takeTicks) ? t.takeTicks : '?'} 檔停利 ${Number.isFinite(t.quantity) ? t.quantity : '?'} ${unit}${i < plan.tiers.length - 1 ? '、' : '；'}`)}
-                        {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（距最${action === 'Buy' ? '高' : '低'} ${trail.distance || '?'} 檔、每 ${trail.step || '?'} 檔移動，只往有利方向）。` : ''}
+                        {trailOn && plan.trail ? `${trailIdx >= 0 ? `第 ${trailIdx + 1} 層` : '全部'}獲利 ${trail.activate || '?'} 檔後改為移動停損（距最${action === 'Buy' ? '高' : '低'} ${trail.distance || '?'} 檔、${trail.mode === 'tick' ? '每跳動點都調整' : `每 ${trail.step || '?'} 檔移動`}，只往有利方向）。` : ''}
                         {beOn ? `第 1 層成交後停損移到成本${Number(beOffset) ? ` ${action === 'Buy' ? '+' : '−'}${beOffset} 檔` : ''}。` : ''}
                         {APPROVAL}
                     </>
@@ -781,7 +800,7 @@ function TimeForm({ target, onClose, defaults }: { target: Target; onClose: () =
             code: target.contract.code, condition: 'above', price: 0, action: mode === 'send' ? action : 'Sell',
             quantity: mode === 'send' ? q : 0, kind: 'stop',
             time: mode === 'send' ? { kind: 'send', at } : { kind: 'flatten', at, scope },
-            ...(mode === 'send' ? { role: 'entry' as const, ...lotFields(target) } : {}),
+            ...(mode === 'send' ? { ...(await exitOrEntry(target, action, q)), ...lotFields(target) } : {}),
             ...(mode === 'send' && sendValue.type !== 'MKT' ? { send: sendValue } : {}),
         }, target.contract, { account: target.account });
         if (made) onClose();

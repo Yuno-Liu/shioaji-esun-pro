@@ -21,7 +21,7 @@ vi.mock('../lib/account-store', () => {
         selectedAccount: h.accounts[m.stockSel === 'E' ? 0 : 1],
         loaded: true,
     });
-    return { useAccounts: state, getAccountState: state, selectAccount: m.select };
+    return { useAccounts: state, getAccountState: state, subscribeAccounts: () => () => undefined, selectAccount: m.select };
 });
 vi.mock('../lib/order-confirm', () => ({ requestOrderConfirm: m.confirm, accountConfirmLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 vi.mock('../lib/risk', () => ({ checkOrderAllowed: () => null, getRiskSettings: () => ({ confirmManualOrders: true }) }));

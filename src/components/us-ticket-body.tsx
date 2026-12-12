@@ -7,11 +7,11 @@
 // 送單規則見 lib/us/us-order-rules.ts；Kill Switch 是美股唯一的風控檢查。
 
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
-import { AlertTriangle, Globe, Info } from 'lucide-react';
+import { AlertTriangle, Info } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
 import { pickUsReference, useUsSnapshot } from '../hooks/use-us-snapshot';
-import { useAccounts } from '../lib/account-store';
+import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
@@ -59,15 +59,6 @@ export function sanitizeUsPriceInput(raw: string): string {
     return `${int}.${frac}`;
 }
 
-function UsBadge() {
-    return (
-        <span className={styles.marketBadge} title='美國股市（複委託）'>
-            <Globe size={11} aria-hidden />
-            美股
-        </span>
-    );
-}
-
 export function UsTicketBody({
     contract,
     onPlaced,
@@ -86,9 +77,8 @@ export function UsTicketBody({
         () => accounts.accounts.filter(a => a.account_type === 'H' && canTrade(a)),
         [accounts.accounts],
     );
-    const [accountKey, setAccountKey] = useState('');
-    const account = intlAccounts.find(a => acctKey(a) === accountKey)
-        ?? (accounts.selectedIntl && intlAccounts.some(a => acctKey(a) === acctKey(accounts.selectedIntl!)) ? accounts.selectedIntl : null)
+    // 帳戶跟全域選擇（account-store selectedIntl）走：和台股下單面板、dock 帳戶範圍同一份（#502）
+    const account = (accounts.selectedIntl && intlAccounts.some(a => acctKey(a) === acctKey(accounts.selectedIntl!)) ? accounts.selectedIntl : null)
         ?? intlAccounts[0]
         ?? null;
 
@@ -181,7 +171,8 @@ export function UsTicketBody({
     const header = (
         <div className={styles.infoCard} aria-label='美股商品資訊'>
             <span className={styles.infoName}>{code}{contract.name && contract.name !== code ? ` ${contract.name}` : ''}</span>
-            <span className={styles.header}><UsBadge /></span>
+            {/* 不標市場徽章（規格 1.6.2：代碼已看得出市場）；保留格位維持兩欄排版 */}
+            <span />
             <span className={styles.infoMeta}>{[exchange, contract.currency || 'USD'].filter(Boolean).join(' · ')}</span>
             {suspended || halt ? <span className={`${styles.infoMeta} ${styles.warn}`} style={{ textAlign: 'right' }} data-testid='us-halt'>{halt ? usHaltLabel(halt) : '暫停交易'}</span> : <span />}
             <div className={styles.priceLine} aria-label='美股報價'>
@@ -228,7 +219,7 @@ export function UsTicketBody({
                         className={styles.accountSelect}
                         aria-label='複委託帳戶'
                         value={account ? acctKey(account) : ''}
-                        onChange={e => setAccountKey(e.target.value)}
+                        onChange={e => { const a = intlAccounts.find(x => acctKey(x) === e.target.value); if (a) selectAccount(a); }}
                     >
                         {intlAccounts.map(a => (
                             <option key={acctKey(a)} value={acctKey(a)}>{accountLabel(a, priv)}</option>

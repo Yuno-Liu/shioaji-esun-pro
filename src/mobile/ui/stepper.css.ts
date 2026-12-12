@@ -74,7 +74,7 @@ export const input = style({
     outline: 'none',
     selectors: {
         '&:focus-visible, &:focus': { borderColor: vars.color.accent },
-        '&[aria-invalid="true"]': { borderColor: vars.color.amber },
+        '&[aria-invalid="true"]': { borderColor: vars.color.warning },
         '&:disabled': { opacity: 0.6 },
     },
     '@media': {

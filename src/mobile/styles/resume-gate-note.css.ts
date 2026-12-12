@@ -14,7 +14,7 @@ export const box = style({
     padding: `${SPACE.s2} ${SPACE.s3} ${SPACE.s2} ${SPACE.s4}`,
     borderRadius: RADIUS.md,
     background: sj.islandBg,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
     color: vars.color.foreground,
     fontSize: TEXT.callout.fontSize,
 });
@@ -31,7 +31,7 @@ export const reason = style({
 export const icon = style({
     flex: '0 0 auto',
     marginTop: '0.125em',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const actions = style({

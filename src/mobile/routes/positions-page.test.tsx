@@ -120,6 +120,7 @@ vi.mock('../../lib/trading-state', () => ({
     RECONCILE_REASON_LABELS: { disconnect: '串流中斷', 'query-failed': '查詢失敗' },
     refreshTradingState: m.refreshTradingState,
     useTradingState: () => m.trading,
+    getTradingState: () => m.trading,
 }));
 vi.mock('../components/route-badge', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../components/route-badge')>()),
@@ -288,6 +289,30 @@ describe('平倉與玉山環境切換（CRITICAL-1／CRITICAL-2；round 3 只擋
             return [];
         });
         await expect(executeClose(esunPlan())).rejects.toMatchObject({ mutationNotStarted: true });
+    });
+});
+
+describe('待對帳的持倉不平倉（上游 v0.1.62 reconcileReason；同桌面 blockIfReconciling）', () => {
+    const plan = (over = {}) => closePlanFor(stockPos(over), stk2330) as ClosePlan;
+
+    it('closePlanFor 直接回原因（單筆面板停用、批次略過）', () => {
+        expect(closePlanFor(stockPos({ reconcileReason: '成交資料不完整' }), stk2330)).toMatch(/待對帳/);
+        expect(closePlanFor(futPos({ reconcileReason: '成交資料不完整' }), txf)).toMatch(/待對帳/);
+    });
+
+    it('確認期間才變成待對帳：lib 送出前的 beforeSend 擋下（未送出）；其他信用條件、其他帳戶的列不影響', async () => {
+        const p = plan();
+        const sendWith = (positions: AccountedPosition[]) => {
+            m.placeStockExitByShares.mockImplementation(async (...args: unknown[]) => {
+                setPositions(positions);
+                (args[4] as { beforeSend: () => void }).beforeSend();
+                return [];
+            });
+            return executeClose(p);
+        };
+        await expect(sendWith([stockPos({ reconcileReason: 'x' })])).rejects.toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('待對帳') });
+        await expect(sendWith([stockPos({ reconcileReason: 'x', cond: 'MarginTrading' })])).resolves.toBeUndefined();
+        await expect(sendWith([stockPos({ reconcileReason: 'x', account: stockAcc2 })])).resolves.toBeUndefined();
     });
 });
 

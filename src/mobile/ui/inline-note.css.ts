@@ -7,7 +7,7 @@ import { sj } from '../styles/theme-vars.css';
 import { MORE_CONTRAST, RADIUS, SPACE, TOUCH_MIN } from '../styles/tokens';
 import { TEXT } from '../styles/typography.css';
 
-const TONE = { warn: vars.color.amber, danger: vars.color.danger, info: vars.color.accent } as const;
+const TONE = { warn: vars.color.warning, danger: vars.color.danger, info: vars.color.accent } as const;
 
 const noteBase = style({
     display: 'flex',
