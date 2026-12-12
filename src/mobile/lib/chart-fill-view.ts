@@ -4,12 +4,12 @@
 // - fillsNear：點選（或長按追蹤）的那一根附近有沒有成交。走勢一分鐘常只有 1px 寬，手指點不準，所以容許 HIT_PX 的誤差。
 // - fillDetail：那一根的成交依方向、價格合計（「買 3張 1,085」）。
 
-import { resolvedCode, type ChartFill } from '../../lib/chart-fills';
+import { fillPriceText, resolvedCode, type ChartFill } from '../../lib/chart-fills';
 import { esunTimedDeals } from '../../lib/esun/order-mapping';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
 import type { AccountedTrade } from '../../lib/types/order';
-import { formatQuotePrice } from './num-format';
+import { tickDecimals, tickSizeFor } from '../../lib/utils/ticksize';
 
 export interface BarSnapshot {
     bars: readonly Candle[];
@@ -89,6 +89,7 @@ export interface FillDetailRow {
     text: string;
 }
 
+// 價格照實際成交價顯示，不吸附跳動價位
 /** 明細最多列幾個（方向＋價格）；其餘以「等 N 筆」表示 */
 export const FILL_DETAIL_MAX = 4;
 
@@ -105,7 +106,7 @@ export function fillDetail(contract: ContractInfo, fills: readonly ChartFill[]):
     const all = [...groups];
     return {
         rows: all.slice(0, FILL_DETAIL_MAX).map(([key, g]) => ({
-            key, action: g.action, text: `${g.action === 'Buy' ? '買' : '賣'} ${g.quantity.toLocaleString('en-US')}${g.unit} ${formatQuotePrice(contract, g.price)}`,
+            key, action: g.action, text: `${g.action === 'Buy' ? '買' : '賣'} ${g.quantity.toLocaleString('en-US')}${g.unit} ${fillPriceText(g.price, tickDecimals(tickSizeFor(contract, g.price)))}`,
         })),
         more: all.slice(FILL_DETAIL_MAX).reduce((s, [, g]) => s + g.count, 0),
     };

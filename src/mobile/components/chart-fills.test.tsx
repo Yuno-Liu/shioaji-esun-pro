@@ -86,13 +86,13 @@ describe('ChartFills', () => {
     it('兩家券商的成交都標在對應的那一分鐘', async () => {
         await render(state([trade('a', sino, [deal('1', at('09:00:30'))]), trade('b', esun, [deal('2', at('09:01:30'), 1080, 2)])]));
         expect(groups.map(g => [g.action, g.price])).toEqual([['Buy', 1085], ['Buy', 1080]]);
-        expect(text('chart-fill-legend')).toBe('成交 2 筆');
+        expect(text('chart-fill-legend')).toBe('我的成交 2 筆');
     });
 
     it('玉山沒有成交時間的成交不標在委託時間上，說明有幾筆不在圖上', async () => {
         await render(state([trade('b', esun, [deal('2', at('09:01:30')), deal('3', at('09:00:00'))])]));
         expect(groups).toHaveLength(1);
-        expect(text('chart-fill-legend')).toBe('成交 1 筆 另 1 筆不在圖上');
+        expect(text('chart-fill-legend')).toBe('我的成交 1 筆 另 1 筆不在圖上');
     });
 
     it('點在附近（走勢一分鐘很窄）也列出那一根的成交；離太遠不列', async () => {
@@ -110,13 +110,13 @@ describe('ChartFills', () => {
         await act(async () => readout.set({ at: wall('09:01') } as ChartReadout));
         await render(state(trades, true));
         expect(groups.map(g => g.dimmed)).toEqual([true]);
-        expect(text('chart-fill-legend')).toBe('成交 待對帳（顯示上次確認的標記）');
+        expect(text('chart-fill-legend')).toBe('我的成交 待對帳（顯示上次確認的標記）');
         expect(text('chart-fill-detail')).toBeNull();
     });
 
     it('成交數量和明細對不上：當成待對帳，不畫可能漏掉的成交', async () => {
         await render(state([trade('a', sino, [deal('1', at('09:00:30'))], { deal_quantity: 3 })]));
         expect(groups).toEqual([]);
-        expect(text('chart-fill-legend')).toBe('成交 待對帳');
+        expect(text('chart-fill-legend')).toBe('我的成交 待對帳');
     });
 });

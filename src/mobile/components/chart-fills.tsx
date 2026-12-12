@@ -23,9 +23,12 @@ import { readoutTime, type ReadoutStore } from '../lib/chart-readout';
 import * as cs from '../styles/chart.css';
 import * as styles from '../styles/trade.css';
 
+/** useChartFills 只用到序列的這兩個方法 */
+export type FillSeries = Pick<ISeriesApi<SeriesType>, 'attachPrimitive' | 'detachPrimitive'>;
+
 export interface ChartFillsProps {
     chartRef: RefObject<IChartApi | null>;
-    seriesRef: RefObject<ISeriesApi<SeriesType> | null>;
+    seriesRef: RefObject<FillSeries | null>;
     bars: BarStore;
     readout: ReadoutStore;
     contract: ContractInfo;
@@ -46,7 +49,7 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
     const ready = live && !!env && ordersSnapshotEnv === env && !reconcile;
     const priceDecimals = useMemo(() => (price: number) => tickDecimals(tickSizeFor(contract, price)), [contract]);
     const view = useChartFills({
-        chartRef, seriesRef: seriesRef as RefObject<ISeriesApi<'Candlestick'> | null>,
+        chartRef, seriesRef: seriesRef as unknown as RefObject<ISeriesApi<'Candlestick'> | null>,
         trades, contract, account: undefined, accounts: scope,
         bars: snapshot.bars, dataVersion: snapshot.version, minutes, dayOnly: false, visible: true,
         ready, retain: true, env, context: `${contract.code}:${contract.target_code}|${minutes}|${env}`,
@@ -75,7 +78,7 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
                 </div>
             )}
             <span className={cs.legendItem} data-testid='chart-fill-legend'>
-                <span className={cs.legendName}>成交</span>
+                <span className={cs.legendName}>我的成交</span>
                 {confirmed && <span className={cs.legendValue}>{` ${view.fills.length} 筆`}</span>}
                 {note && <span>{` ${note}`}</span>}
             </span>

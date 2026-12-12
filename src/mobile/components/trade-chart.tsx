@@ -75,7 +75,9 @@ import {
     type IPriceLine,
     type Logical,
     type ISeriesApi,
+    type ISeriesPrimitive,
     type SeriesType,
+    type Time,
     type UTCTimestamp,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
@@ -123,7 +125,7 @@ import * as cs from '../styles/chart.css';
 import * as styles from '../styles/trade.css';
 import { Chip } from '../ui/chip';
 import { Segmented } from '../ui/segmented';
-import { ChartFills } from './chart-fills';
+import { ChartFills, type FillSeries } from './chart-fills';
 import { IndicatorSheet } from './indicator-sheet';
 
 /** 即時成交合併重畫的間隔（行情 store 的 QUOTE_FLUSH_MS 未匯出，自行節流） */
@@ -387,6 +389,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const [readout] = useState<ReadoutStore>(createReadoutStore);
     /** K 棒交給「我的成交」標記（葉節點自己訂閱） */
     const [barStore] = useState(createBarStore);
+    /** 標記圖層掛在主序列上的入口：圖表移除前由 effect 全部卸下（圖層的葉節點較晚卸載，會對已移除的圖表要求重繪而拋錯） */
+    const fillSeriesRef = useRef<FillSeries | null>(null);
     const fillMarket = device.chartFills ? chartFillMarket(contract) : null;
 
     const [status, setStatus] = useState<Status>('loading');
@@ -522,6 +526,11 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         let axisStart: number | null = null;
         chartRef.current = chart;
         mainRef.current = main;
+        const fillLayers = new Set<ISeriesPrimitive<Time>>();
+        fillSeriesRef.current = {
+            attachPrimitive: layer => { fillLayers.add(layer); main.attachPrimitive(layer); },
+            detachPrimitive: layer => { if (fillLayers.delete(layer)) main.detachPrimitive(layer); },
+        };
         mainPaneHeightRef.current = null;
 
         let cancelled = false;
@@ -1507,6 +1516,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             chartRef.current = null;
             mainRef.current = null;
             mainPaneHeightRef.current = null;
+            fillSeriesRef.current = null;
+            for (const layer of fillLayers) main.detachPrimitive(layer);
             chart.remove();
         };
         // 合約、配色、resumeSeq、指標設定以 ref 讀取；只有商品、週期、配色鍵（美股另加時段切換）才重建
@@ -1798,7 +1809,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 <ChartFills
                     key={chartGen}
                     chartRef={chartRef}
-                    seriesRef={mainRef}
+                    seriesRef={fillSeriesRef}
                     bars={barStore}
                     readout={readout}
                     contract={contract}

@@ -31,6 +31,8 @@ const m = vi.hoisted(() => {
                 return pl;
             }),
             removePriceLine: vi.fn(),
+            attachPrimitive: vi.fn(),
+            detachPrimitive: vi.fn(),
             // 價格 ↔ 座標：y = 2000 - price（高度 300 → 可見 1700–2000）
             priceToCoordinate: vi.fn((p: number) => 2000 - p - 700),
             coordinateToPrice: vi.fn((y: number) => 2000 - y - 700),
@@ -266,6 +268,16 @@ describe('我的成交標記', () => {
         await emit({ time: '09:02:30', close: '1079' });
         expect(last().bars.get().version).toBe(loaded.version + 1);
         expect(last().bars.get().bars).toHaveLength(3);
+    });
+
+    it('圖表移除前先卸下標記圖層（否則圖層會對已移除的圖表要求重繪而拋錯）', async () => {
+        await render([], 'line');
+        const layer = {};
+        const series = mainSeries() as unknown as { detachPrimitive: ReturnType<typeof vi.fn> };
+        (last() as unknown as { seriesRef: { current: { attachPrimitive(l: unknown): void } } }).seriesRef.current.attachPrimitive(layer);
+        await unmount();
+        expect(series.detachPrimitive).toHaveBeenCalledWith(layer);
+        expect(series.detachPrimitive.mock.invocationCallOrder[0]!).toBeLessThan(m.chart.remove.mock.invocationCallOrder.at(-1)!);
     });
 
     it('關閉設定後不掛載', async () => {
