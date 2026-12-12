@@ -7,7 +7,6 @@ import { useUsMarketClock } from '../hooks/use-us-market-clock';
 import { contractLinkKey } from '../lib/contract-key';
 import { usPriceDecimals } from '../lib/us/decimal';
 import { usHaltLabel, useUsHalt } from '../lib/us/us-halts';
-import { getUsTickMeta } from '../lib/us/us-quotes';
 import { usExtTitle as usExtTitleOf, usTickTradeDate } from '../lib/us/us-session-view';
 import { UsSessionIcon } from './us-session-icon';
 import { useBoardTier } from '../hooks/use-board-tier';
@@ -47,7 +46,7 @@ import {
     volumeChangeOf,
 } from '../lib/index-volume';
 import { recalledIndexClose } from '../lib/index-close-quote';
-import { hasPriceLimits, limitStateOf } from '../lib/limit-state';
+import { hasPriceLimits, limitsSameDay, limitStateOf, quoteReference } from '../lib/limit-state';
 import { getMarketSnapshot } from '../lib/market-snapshot-store';
 import { focusSector } from '../lib/sector-sync';
 import { fetchKbars, fetchSnapshots } from '../lib/shioaji';
@@ -215,18 +214,13 @@ export function QuoteBoard({
           ? Number(index.close)
           : snapshot?.close;
     // 參考價跟著報價自己推（現價減漲跌）：盤前開 App 或 App 跨夜開著時，合約已換成新交易日的參考價與漲跌停，
-    // 快照或即時成交卻還是前一天的，拿新的參考價算漲跌幅、畫區間軌會對不上
-    const derivedRef = tick
-        ? tick.price_chg ? Number(tick.close) - Number(tick.price_chg) : NaN
-        : snapshot ? snapshot.close - snapshot.change_price : NaN;
-    // 沒成交商品的快照可能是 0／0，推出 0 時照用合約參考價
-    const quoteRef = Number.isFinite(derivedRef) && derivedRef > 0 ? derivedRef : undefined;
+    // 快照或即時成交卻還是前一天的，拿新的參考價算漲跌幅、畫區間軌會對不上（沒成交的 0／0 快照照用合約參考價）
+    const quoteRef = quoteReference(tick, snapshot);
     // 美股：參考價取這個交易日的快照 reference／適用的合約檔參考價
     const usRef = isUs ? pickUsReference(tick, usSnap, contract).price : null;
     const ref = isUs ? (usRef ? Number(usRef) : undefined) : index ? Number(index.reference) : quoteRef ?? contract.reference;
     // 漲跌停跟著合約走：報價推出的參考價和合約差超過半個跳動時，兩者不是同一個交易日，不判停板、不畫區間軌
-    const sameDay = isUs || quoteRef === undefined
-        || Math.abs(quoteRef - contract.reference) < tickSizeFor(contract, contract.reference) / 2;
+    const sameDay = isUs || limitsSameDay(contract, quoteRef);
     const chg = isUs
         // 沒有成交價（剛上市還沒成交）就沒有漲跌
         ? usView?.main?.chg
@@ -495,9 +489,6 @@ export function QuoteBoard({
     const sector = sectorName === '其他' ? undefined : sectorName;
     const sim = tick?.simtrade === true;
     // 美股狀態徽章：停牌、暫停交易（盤前／盤後改放在副區塊）；放在試撮／快照同一個位置
-    const usMeta = isUs && tick ? getUsTickMeta(quoteKey) : undefined;
-    // 行情不是即時（延遲／過時）：另一個徽章，和停牌並列
-    const usFreshness = usMeta?.freshness === 'Delayed' ? '延遲' : usMeta?.freshness === 'Stale' ? '過時' : undefined;
     const usStatus = isUs ? (usHalt ? usHaltLabel(usHalt) : contract.trading_suspended ? '暫停交易' : undefined) : undefined;
     const usExtDir = usExt?.chg === undefined || usExt.chg === 0 ? 'flat' : usExt.chg > 0 ? 'up' : 'down';
     const usExtTitle = usExt ? usExtTitleOf(usExt, boardPrice) : undefined;
@@ -513,7 +504,6 @@ export function QuoteBoard({
     const priceTitle = [
         usView?.main?.prevClose ? '前一交易日一般盤收盤' : undefined,
         usExt ? `一般盤價；${usExt.label} ${boardPrice(usExt.price)} ${fmtSigned(usExt.chg, changeDigits)} ${fmtPct(usExt.pct)}` : undefined,
-        usFreshness ? `行情${usFreshness}` : undefined,
         isUs && timeText ? '時間為美東時間' : undefined,
         sim ? '試撮揭示價，非成交價' : snapOnly ? `快照 ${snapshot?.datetime?.replace('T', ' ').slice(0, 19) ?? '時間未提供'}，尚未收到即時${isIndex ? '報價' : '成交'}` : undefined,
         timeText ? `更新 ${timeText}` : undefined,
@@ -775,11 +765,6 @@ export function QuoteBoard({
             {usStatus && (
                 <span className={`${styles.statusBadge} ${styles.statusKeep}`} data-testid='us-board-status'>
                     {usStatus}
-                </span>
-            )}
-            {usFreshness && (
-                <span className={`${styles.statusBadge} ${styles.statusKeep}`} data-testid='us-board-freshness'>
-                    {usFreshness}
                 </span>
             )}
             {atLimit && (

@@ -46,7 +46,7 @@ export function stockRowsOf(positions: readonly AccountedPosition[] | undefined,
     return positions.filter((p): p is ValuedStockPosition => 'yd_quantity' in p && !!p.account && accountMatches(p.account, account));
 }
 
-const RISK_TONE: Record<RiskLevel, Tone> = { none: 'muted', danger: 'bad', warn: 'warn', safe: 'good' };
+const RISK_TONE: Record<RiskLevel, Tone> = { none: 'muted', danger: 'bad', warn: 'warn', safe: 'normal' };
 const RISK_TEXT: Record<RiskLevel, string> = { none: '', danger: '追繳風險', warn: '偏低', safe: '安全' };
 /** 風險指標條顏色（狀態色，不隨漲跌配色翻轉） */
 const RISK_BAR_TONE: Record<RiskLevel, BarTone> = { none: 'flat', danger: 'danger', warn: 'amber', safe: 'success' };

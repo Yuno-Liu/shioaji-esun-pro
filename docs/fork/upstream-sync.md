@@ -95,6 +95,26 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 ## 同步紀錄
 
+### 2026-12-13（上游 295 個提交，Sinotrade v0.1.62～v0.1.64：中性配色、K 線停損停利 OCO、美股夜盤、日虧上限下的平倉、語音播報、Shioaji 1.8.0 → 1.8.1）
+
+- 合併提交 `f39adf24`（上游 `19c2c799`）。`AGENTS.md` 維持不收。
+- **這次新增的 fork 接點**（下次合併要保留）：
+  - `src/lib/trading-state.ts`：`mergeOrders` 在 `deals` 已是陣列時保留原本的 `status` 物件（玉山的待確認旗標以它為鍵）；快取合併先跑 `esunCacheUpsertRow`，採用快取列時才補 `keepHeldDeals`。
+  - `src/lib/order-projection.ts`：floor 規則先用 `esunFloorDeals` 從玉山彙總成交扣掉本筆，否則停放的成交重播時會重複計量。
+  - `src/lib/esun/dispatch.ts`：玉山送單成功後也呼叫 `noteStockOrderConditions`（上游只在永豐路徑記錄）。
+  - `src/lib/esun/report-adapter.ts`：成交回報帶 `daytrade_short`。
+  - `src/hooks/use-watchlist.ts`：`removeSymbol` 伺服器移除失敗時回 `false`（上游改為吞掉錯誤），手機靠它顯示失敗。
+  - `src/lib/trade-permission.ts`：玉山 bridge 的 403 不當成永豐金鑰權限問題。
+  - `src/design-rules.test.ts`＋`src/test/fork-design-rules.ts`：fork 檔案不套上游介面規則，但下單與刪單呼叫點仍以白名單檢查（新增呼叫點要更新 `FORK_ORDER_CALLS`）。
+  - `Dockerfile`：複製 `scripts/chart-fills-demo`（`tsconfig.app.json` 會編譯它）。
+- **手機版跟進**：中性強調色（`mobile-design.md` §4.8）、美股圖表全時段含夜盤、待對帳的持倉不能平倉（單筆與批次，送出前再查一次）、移除美股新鮮度徽章。
+- **部署**：`SHIOAJI_VERSION` 為 1.8.1，sidecar 映像要重建。`server/`、`deploy/` 沒有改，玉山 bridge 不必重建。
+- **已知、未修**：
+  - 日虧上限已到時，用「平倉」鈕回補現股當沖先賣會被擋（上游 `placeStockExitByShares` 以零股計算可回補量，整股當沖先賣算不到）。可改用桌面下單面板整股買進，或「全平並取消」。
+  - 手機下單面板在日虧上限後一律不能送單，平倉也不行（沒有接 `manualExitCheck`）。合併前就是如此。
+  - 玉山「已含在快照內」的第二筆成交只提出整體待對帳，沒有標到個別持倉。
+  - `trading-state-401-review.test.ts` 的「R9 perf」是計時測試（門檻 500ms），電腦忙碌時會失敗；單獨跑純上游 354–421ms、合併後 311–376ms。
+
 ### 2026-11-29（上游 207 個提交，Sinotrade v0.1.58～v0.1.61：美股看盤與下單、台股庫存明細與沖銷明細、Shioaji 1.7.11 → 1.8.0）
 
 10 個衝突檔，解法已由 rerere 記錄，細節見合併提交 4cd1fd55。原則照舊：上游修改完整保留，再補回 fork 的玉山掛鉤。

@@ -69,7 +69,7 @@ export const problem = style({
     paddingLeft: SPACE.s2,
     ...TEXT.subhead,
     color: vars.color.foreground,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
     overflowWrap: 'anywhere',
 });
 

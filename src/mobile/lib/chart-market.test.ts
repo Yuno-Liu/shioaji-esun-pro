@@ -19,7 +19,7 @@ const US = { security_type: 'STK', region: 'US' } as const;
 const TW = { security_type: 'STK' } as const;
 
 function meta(over: Partial<UsTickMeta> & { ts: number }): UsTickMeta {
-    return { key: 'US:AAPL', price: '100', session: 'Regular', freshness: 'Realtime', volume: 10, totalVolume: 1000, ...over };
+    return { key: 'US:AAPL', price: '100', session: 'Regular', volume: 10, totalVolume: 1000, ...over };
 }
 
 beforeEach(() => {
@@ -123,9 +123,12 @@ describe('美股：K 棒標籤', () => {
         expect(mk.lineBucket(win, wall(2026, 11, 24, 16, 0, 1))).toBe(wall(2026, 11, 24, 16, 0));
     });
 
-    it('含盤前盤後：盤前 04:00:00 歸 04:01；盤前盤後的標籤是 extendedOnly（斷層不補抓）', () => {
+    it('全時段：盤前 04:00:00 歸 04:01；盤前盤後的標籤是 extendedOnly（斷層不補抓）', () => {
         const mk = chartMarketFor(US, { usExtended: true });
-        expect(mk.kind).toBe('US_EXT');
+        expect(mk.kind).toBe('US_ALL');
+        // 夜盤 21:00 開盤成交歸 21:01，屬延長時段
+        expect(mk.barTime(wall(2026, 12, 8, 21, 0, 0), 1)).toBe(wall(2026, 12, 8, 21, 1));
+        expect(mk.extendedOnly(wall(2026, 12, 8, 21, 1))).toBe(true);
         expect(mk.barTime(wall(2026, 11, 24, 4, 0, 0), 1)).toBe(wall(2026, 11, 24, 4, 1));
         expect(mk.extendedOnly(wall(2026, 11, 24, 8, 0))).toBe(true);
         expect(mk.extendedOnly(wall(2026, 11, 24, 10, 0))).toBe(false);

@@ -6,7 +6,8 @@ import { canTrade } from '../lib/account-tradable';
 // src/components/order-ticket.tsx — buy/sell ticket with two-step EXECUTE.
 // Stock vs futures aware; price autofills from the live quote.
 
-import { classifyOrderError, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { classifyOrderError, orderErrorNotice, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
+import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from '../lib/trade-permission';
 import { Check, ChevronDown, Lock } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
@@ -44,6 +45,7 @@ import {
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
 import { checkOrderAllowed, getRiskSettings } from '../lib/risk';
+import { holdManualExit, manualExitCheck, type ManualExitCheck } from '../lib/conditional/exit-intent';
 import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT, creditLabel } from '../lib/odd-lot';
@@ -104,6 +106,16 @@ function useHoldingRows(enabled: boolean): { rows: readonly AccountedPosition[];
         return () => { alive = false; off(); };
     }, [enabled]);
     return snap;
+}
+
+// 送單失敗的面板回饋：金鑰沒有交易權限（HTTP 403）時照 orderErrorNotice 說明原因與處理方式，
+// 其他錯誤照原文顯示
+function sendFailureText(label: string, e: unknown): string {
+    if (isNoTradePermissionError(e)) {
+        const n = orderErrorNotice(label, e);
+        return `✕ ${n.title}\n${n.body}`;
+    }
+    return `✕ ${e instanceof Error ? e.message : String(e)}`;
 }
 
 /**
@@ -307,6 +319,35 @@ function TwOrderTicket({
         }
     };
 
+    // #478 whether this ticket's order only closes what `account` holds: the
+    // daily-loss limit lets a close through. A bracket entry stays an entry.
+    const ticketShape = (account: Account | null | undefined, q: number) => ({
+        account, orderCode: contract.target_code || contract.code, action, quantity: q,
+        ...(isFutures ? { octype } : { orderLot, orderCond, daytradeShort: action === 'Sell' && daytradeShort && orderCond === 'Cash' }),
+    });
+    const ticketExit = (account: Account | null | undefined, q: number, withBracket: boolean) => withBracket ? null : manualExitCheck(ticketShape(account, q));
+    // #478 checked once more right before the request leaves; a close let
+    // through holds its quantity until the position view shows it. `check`
+    // runs on every beforeDispatch call (the ticket's own and the transport's
+    // right before the request): each replaces this order's hold, never adds
+    // a second one that would outlive the fill.
+    const dispatchRisk = (account: Account, q: number, withBracket: boolean) => {
+        let settle: ((orderId: string | null | undefined) => void) | null = null;
+        return {
+            check: () => {
+                settle?.(null);
+                settle = null;
+                let exit: ManualExitCheck | null = null;
+                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => (exit = ticketExit(account, q, withBracket)));
+                if (blocked) throw Object.assign(new Error(blocked), { tradingGateRejected: true });
+                if ((exit as ManualExitCheck | null)?.role === 'exit') settle = holdManualExit(ticketShape(account, q));
+            },
+            settle: (orderId: string | null | undefined) => settle?.(orderId),
+        };
+    };
+    const notStartedOf = (e: unknown) => (e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null)?.mutationNotStarted
+        || (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected ? null : undefined;
+
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -319,7 +360,8 @@ function TwOrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
-            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot);
+            const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot,
+                () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
@@ -419,16 +461,22 @@ function TwOrderTicket({
                 throw new Error(ACCOUNT_CHANGED_MESSAGE);
             }
             sameRoute();
+            // #478 after the confirmation, against the account it goes out with:
+            // positions and orders may have moved while it was open
+            const blockedNow = checkOrderAllowed(qty, isFutures ? undefined : orderLot, () => ticketExit(orderAccount, qty, bracketOn));
+            if (blockedNow) throw new Error(blockedNow);
             // when the entry really leaves — after the confirmation and every
             // gate, at the request itself (#184): the background engine files
             // the entry under this time's trading session
             let entrySentAt = 0;
+            const risk = dispatchRisk(orderAccount, qty, bracketOn);
             const dispatch = { beforeDispatch: () => {
                 if (!isContextCurrent()) throw Object.assign(new Error(ORDER_CONTEXT_CHANGED_MESSAGE), { tradingGateRejected: true });
                 if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
                 assertDayTradeStillAllowed();
                 if (!isSelectedAccountUnchanged(orderAccount)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
                 sameRoute();
+                risk.check();
                 entrySentAt = Date.now();
             } };
             if (bracketOwner === 'background') {
@@ -440,8 +488,8 @@ function TwOrderTicket({
                 }
             }
             dispatch.beforeDispatch();
-            const trade = isFutures
-                ? await placeFuturesOrder(contract, {
+            const placing = isFutures
+                ? placeFuturesOrder(contract, {
                       action,
                       price: p,
                       quantity: qty,
@@ -449,7 +497,7 @@ function TwOrderTicket({
                       order_type: orderType,
                       octype,
                   }, orderAccount, dispatch)
-                : await placeStockOrder(contract, {
+                : placeStockOrder(contract, {
                       action,
                       price: p,
                       quantity: qty,
@@ -465,6 +513,8 @@ function TwOrderTicket({
                               ? true
                               : undefined,
                   }, orderAccount, dispatch);
+            const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
+                (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
                 kind: 'ok',
                 text: `▸ ${orderStatusWithNumber(trade)}`,
@@ -548,10 +598,7 @@ function TwOrderTicket({
                 reportOrderError('下單', e, notify);
                 onPlaced();
             } else {
-                setFeedback({
-                    kind: 'err',
-                    text: `✕ ${e instanceof Error ? e.message : String(e)}`,
-                });
+                setFeedback({ kind: 'err', text: sendFailureText('下單', e) });
             }
         } finally {
             setBusy(false);
@@ -714,6 +761,7 @@ function TwOrderTicket({
             const ok: string[] = [];
             const fail: string[] = [];
             const unknown: string[] = [];
+            let denied = false; // 有帳戶被 403（金鑰沒有交易權限）擋下
             // 逐戶送出（sequential — deterministic order, per-order risk）
             for (const { account, qty: q } of allocation) {
                 // 送出期間才開隱私也要遮：帳號標記成渲染時重遮（#268）
@@ -726,18 +774,20 @@ function TwOrderTicket({
                     fail.push(`${label}: ${ACCOUNT_CHANGED_MESSAGE}；已停止後續分倉`);
                     break;
                 }
-                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot);
+                const blocked = checkOrderAllowed(q, isFutures ? undefined : orderLot, () => ticketExit(account, q, false));
                 if (blocked) {
                     fail.push(`${label}: ${blocked}`);
                     continue;
                 }
+                const risk = dispatchRisk(account, q, false);
                 try {
                     const dispatch = { beforeDispatch: () => {
                         beforeDispatch();
                         if (!canTrade(account) || !isAccountAvailable(account)) throw Object.assign(new Error(ACCOUNT_CHANGED_MESSAGE), { tradingGateRejected: true });
+                        risk.check();
                     } };
-                    const trade = isFutures
-                        ? await placeFuturesOrder(
+                    const placing = isFutures
+                        ? placeFuturesOrder(
                               contract,
                               {
                                   action,
@@ -753,7 +803,7 @@ function TwOrderTicket({
                               account,
                               dispatch,
                           )
-                        : await placeStockOrder(
+                        : placeStockOrder(
                               contract,
                               {
                                   action,
@@ -776,6 +826,8 @@ function TwOrderTicket({
                               account,
                               dispatch,
                           );
+                    const trade = await placing.then((t) => { risk.settle(t?.order?.id); return t; },
+                        (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
                     ok.push(
                         `${label} ${q}${qtyUnit} #${trade.order.seqno || trade.order.id.slice(0, 8)}`,
                     );
@@ -786,9 +838,14 @@ function TwOrderTicket({
                         reconcileAfterUnknownOutcome();
                         break;
                     }
-                    fail.push(
-                        `${label}: ${e instanceof Error ? e.message : String(e)}`,
-                    );
+                    if (isNoTradePermissionError(e)) {
+                        denied = true;
+                        fail.push(`${label}: ${NO_TRADE_PERMISSION}`);
+                    } else {
+                        fail.push(
+                            `${label}: ${e instanceof Error ? e.message : String(e)}`,
+                        );
+                    }
                     if ((e as { tradingGateRejected?: boolean })?.tradingGateRejected) break;
                 }
             }
@@ -797,6 +854,7 @@ function TwOrderTicket({
                 ...unknown,
                 ...fail,
                 ...(unknown.length > 0 && notSent > 0 ? [`其餘 ${notSent} 戶未送出`] : []),
+                ...(denied ? [NO_TRADE_PERMISSION_GUIDANCE] : []),
             ];
             const clean = problems.length === 0;
             notify({
@@ -822,10 +880,7 @@ function TwOrderTicket({
             );
             if (ok.length > 0 || unknown.length > 0) onPlaced();
         } catch (e) {
-            setFeedback({
-                kind: 'err',
-                text: `✕ ${e instanceof Error ? e.message : String(e)}`,
-            });
+            setFeedback({ kind: 'err', text: sendFailureText('分倉', e) });
         } finally {
             setSplitBusy(false);
         }

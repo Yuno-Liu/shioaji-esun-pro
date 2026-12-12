@@ -22,11 +22,11 @@ const base = style({
 export const badge = styleVariants({
     simulation: [base],
     production: [base, { color: vars.color.danger, borderColor: vars.color.danger }],
-    unknown: [base, { color: vars.color.amber, borderColor: vars.color.amber }],
+    unknown: [base, { color: vars.color.warning, borderColor: vars.color.warning }],
 });
 
 export const diverged = style({
-    color: vars.color.amber,
+    color: vars.color.warning,
     fontWeight: 700,
 });
 

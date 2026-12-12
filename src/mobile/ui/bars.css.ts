@@ -69,8 +69,8 @@ const TONE_COLOR: Record<BarTone, string> = {
     up: vars.color.up,
     down: vars.color.down,
     accent: vars.color.accent,
-    success: vars.color.success,
-    amber: vars.color.amber,
+    success: vars.color.foreground,
+    amber: vars.color.warning,
     danger: vars.color.danger,
     flat: vars.color.flat,
 };

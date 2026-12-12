@@ -7,12 +7,12 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { STANDARD, themeColors } from '../../lib/theme-palette';
 import * as metrics from './metrics';
 import { DUR, EASE, GESTURE, RADIUS, SIZE, SPACE, SPRING, THEME_ALPHA, TOUCH_MIN, Z } from './tokens';
 
 const stylesDir = fileURLToPath(new URL('.', import.meta.url));
 const mobileDir = join(stylesDir, '..');
-const themeSource = readFileSync(join(mobileDir, '..', 'theme.css.ts'), 'utf8');
 
 // ---- 色彩工具（WCAG 2.x 相對亮度；sRGB 疊色與瀏覽器合成一致） ----
 
@@ -42,15 +42,14 @@ const rgba = (s: string): [Rgb, number] => {
     return [[Number(m[1]), Number(m[2]), Number(m[3])], Number(m[4])];
 };
 
-/** 從 src/theme.css.ts 讀出 Palette 原始色值（theme 改色時本測試自動以新值重算） */
+/** src/lib/theme-palette.ts 的色值（theme 改色時本測試自動以新值重算）；紅綠為來源色，其餘為台灣配色的 token */
 function palette(name: 'dark' | 'light'): (key: string) => string {
-    const start = themeSource.indexOf(`const ${name}: Palette = {`);
-    expect(start).toBeGreaterThanOrEqual(0);
-    const body = themeSource.slice(start, themeSource.indexOf('\n};', start));
-    const map = new Map([...body.matchAll(/(\w+):\s*'([^']+)'/g)].map(m => [m[1] ?? '', m[2] ?? '']));
+    const row = STANDARD[name];
+    const c = themeColors(row, 'tw');
+    const map = new Map<string, unknown>(Object.entries({ ...c, red: row.red, green: row.green, redDim: c.upDim, greenDim: c.downDim }));
     return key => {
         const v = map.get(key);
-        if (!v) throw new Error(`theme.css.ts ${name}.${key} not found`);
+        if (typeof v !== 'string') throw new Error(`theme-palette.ts ${name}.${key} not found`);
         return v;
     };
 }
@@ -124,10 +123,10 @@ describe('§4.3／§4.4／§4.9 數值', () => {
     });
 });
 
-describe('§4.8 對比實算（以 theme.css.ts 色值重算）', () => {
-    // up／down 依配色在紅綠之間翻轉；success＝綠；danger 自上游 #393 起是獨立的朱紅（不再等於漲跌紅），也要單獨驗。
-    // 紅、綠、accent、danger 四色涵蓋四種主題的所有實心填色
-    const FILLS = ['red', 'green', 'accent', 'danger'] as const;
+describe('§4.8 對比實算（以 theme-palette.ts 色值重算）', () => {
+    // up／down 依配色在紅綠之間翻轉；danger 的實心底是 dangerSolid。這三色疊黑＋白字；
+    // accent（自上游 v0.1.63 起標準主題為中性色）不疊黑，字用 accentForeground
+    const FILLS = ['red', 'green', 'dangerSolid'] as const;
 
     it.each(MODES)('%s：白字／實心填色＋inkStrong ≥ 4.5、＋inkLarge ≥ 3（大字）', mode => {
         const p = palette(mode);
@@ -139,8 +138,9 @@ describe('§4.8 對比實算（以 theme.css.ts 色值重算）', () => {
             // 疊黑只會讓白字對比變好
             expect(ink.inkStrong).toBeGreaterThanOrEqual(ink.inkLarge);
         }
-        // amber 實心＋黑字
-        expect(contrast(BLACK, hex(p('amber')))).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(hex(p('accentForeground')), hex(p('accent')))).toBeGreaterThanOrEqual(4.5);
+        // warning 實心＋warningSolidForeground
+        expect(contrast(hex(p('warningSolidForeground')), hex(p('warning')))).toBeGreaterThanOrEqual(4.5);
     });
 
     it.each(MODES)('%s：重現規格 §4.8 對比表', mode => {
@@ -167,10 +167,8 @@ describe('§4.8 對比實算（以 theme.css.ts 色值重算）', () => {
             whiteGreen: [2.68, 4.34],
             whiteGreenStrong: [4.85, 4.99],
             whiteGreenLarge: [3.41, 4.34],
-            whiteAccent: [3.31, 4.9],
-            whiteAccentStrong: [5.8, 5.61],
-            whiteAccentLarge: [4.17, 4.9],
-            blackAmber: [9.54, 6.11],
+            fgAccent: [14.23, 17.18],
+            fgWarning: [10.74, 4.81],
             redOnBuy2: [3.94, 3.74],
             greenOnSell2: [5.04, 3.39],
             redOnSell2: [3.46, 3.97],
@@ -190,10 +188,8 @@ describe('§4.8 對比實算（以 theme.css.ts 色值重算）', () => {
             whiteGreen: contrast(WHITE, green),
             whiteGreenStrong: contrast(WHITE, over(BLACK, ink.inkStrong, green)),
             whiteGreenLarge: contrast(WHITE, over(BLACK, ink.inkLarge, green)),
-            whiteAccent: contrast(WHITE, accent),
-            whiteAccentStrong: contrast(WHITE, over(BLACK, ink.inkStrong, accent)),
-            whiteAccentLarge: contrast(WHITE, over(BLACK, ink.inkLarge, accent)),
-            blackAmber: contrast(BLACK, hex(p('amber'))),
+            fgAccent: contrast(hex(p('accentForeground')), accent),
+            fgWarning: contrast(hex(p('warningSolidForeground')), hex(p('warning'))),
             redOnBuy2: contrast(red, buy2),
             greenOnSell2: contrast(green, sell2),
             redOnSell2: contrast(red, sell2),

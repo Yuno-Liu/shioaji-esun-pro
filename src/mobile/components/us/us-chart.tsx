@@ -2,11 +2,12 @@
 //
 // 沿用台股的 TradeChart（指標、全螢幕、輕點讀值都一樣），市場差異由 lib/chart-market.ts 轉接：
 // - 週期列：走勢／1分／5分／15分／60分／日（與台股交易頁共用同一個本機紀錄）。
-// - 時段切換「一般盤｜含盤前盤後」（本機紀錄 US_SESSION_KEY）；日 K 固定一般盤（切換鍵停用並註明）。
+// - 時段切換「一般盤｜全時段」（全時段＝夜盤＋盤前＋一般盤＋盤後，同桌面；本機紀錄 US_SESSION_KEY）；日 K 固定一般盤（切換鍵停用並註明）。
 // - 沒有任何下單入口（手機規格 S1）：lines＝[]（沒有漲跌停、持倉、委託線）、TradeChart 對美股不出選價列與全螢幕買賣鍵。
 
 import { useCallback, useState } from 'react';
 import type { ContractInfo } from '../../../lib/types/contract';
+import { US_ALL_SESSIONS_LABEL } from '../../../lib/us/us-chart-session';
 import { usExtendedFor } from '../../lib/chart-market';
 import type { PriceLineSpec } from '../../lib/chart-model';
 import { CHART_PERIODS, DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../../lib/chart-ranges';
@@ -25,7 +26,7 @@ type SessionValue = 'regular' | 'ext';
 const PERIOD_ITEMS = CHART_PERIODS.map(p => ({ value: p.key, label: p.label }));
 const SESSION_ITEMS: { value: SessionValue; label: string; testId: string }[] = [
     { value: 'regular', label: '一般盤', testId: 'us-chart-session-regular' },
-    { value: 'ext', label: '含盤前盤後', testId: 'us-chart-session-ext' },
+    { value: 'ext', label: US_ALL_SESSIONS_LABEL, testId: 'us-chart-session-ext' },
 ];
 /** 美股圖上沒有任何水平線（漲跌停、成本、委託都是台股下單功能） */
 const NO_LINES: readonly PriceLineSpec[] = [];

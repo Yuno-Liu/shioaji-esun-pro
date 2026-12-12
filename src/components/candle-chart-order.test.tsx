@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import type { Account } from '../lib/types/portfolio';
 
 vi.mock('react-dom', () => ({ createPortal: (children: unknown) => children }));
+// 成交標記設定面板用 src/ui 的 Segmented、Switch：頁面測試用替身（ui-design-system.md〈新增 src/ui 元件或參數〉）
+vi.mock('../ui', () => import('../ui/test-double'));
 
 vi.hoisted(() => {
     const store = new Map<string, string>();
@@ -17,7 +19,8 @@ vi.hoisted(() => {
     (globalThis as any).document = { addEventListener() {}, removeEventListener() {}, createElement: () => ({ style: {}, getContext: () => null }), body: {} };
 });
 const m = vi.hoisted(() => ({
-    place: vi.fn(), addTrigger: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
+    place: vi.fn(), addTrigger: vi.fn(), addChartExit: vi.fn(), notify: vi.fn(), creditPost: vi.fn(),
+    trading: null as unknown,
     click: [] as ((p: unknown) => void)[],
     accounts: [] as Account[],
     roundClose: 100 as number | null,
@@ -47,7 +50,13 @@ vi.mock('../hooks/use-chart-drawings', async (importOriginal) => {
 vi.mock('../lib/trade', () => ({ notify: m.notify, placeQuickOrder: m.place }));
 vi.mock('../lib/api', async (importOriginal) => ({ ...await importOriginal<typeof import('../lib/api')>(), apiPost: m.creditPost }));
 vi.mock('../lib/shioaji', () => ({ cancelOrder: async () => {}, updateOrderPrice: m.updatePrice }));
-vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, removeTrigger: vi.fn(), useTriggers: () => [] }));
+vi.mock('../lib/trigger-engine', () => ({ addTrigger: m.addTrigger, addChartExit: m.addChartExit, removeTrigger: vi.fn(), useTriggers: () => [] }));
+// the positions the chart reads (the shared trading-state is mocked out above)
+vi.mock('../lib/chart-exit', async (importOriginal) => {
+    const real = await importOriginal<typeof import('../lib/chart-exit')>();
+    const none = { queries: { positions: { updatedAt: null, needsReconcile: false, error: null, reasons: [] } }, positions: [], trades: [] };
+    return { ...real, chartExitPlan: (r: Parameters<typeof real.chartExitPlan>[0]) => real.chartExitPlan(r, (m.trading ?? none) as never) };
+});
 vi.mock('../lib/account-store', () => ({ ensureAccounts: () => undefined,
     useAccounts: () => ({ loaded: true, accounts: m.accounts, selectedStock: m.accounts[0], selectedFutures: m.accounts[2] }) }));
 vi.mock('../hooks/use-stream', () => ({ useQuote: (code: string | null, o?: { oddLot?: boolean }) => {
@@ -96,6 +105,7 @@ import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from
 import type { ChartOrderPanelState } from '../lib/chart-order-settings';
 import { resetCreditEnquireCache } from '../lib/credit-eligibility';
 import { getRiskSettings, setRiskSettings } from '../lib/risk';
+import { escStackDepth } from '../hooks/use-esc-close';
 
 const S1 = { account_type: 'S', broker_id: 'B', account_id: '1111121', signed: true, person_id: '', username: '' } as Account;
 const S2 = { ...S1, account_id: '2222207' } as Account;
@@ -126,13 +136,21 @@ async function mount(props: Record<string, unknown>) {
                 },
                 removeEventListener: events.removeEventListener.bind(events), parentElement: scope,
                 contains: (n: unknown) => !m.dragEvents || n === node, hasAttribute: () => true, closest: () => wrapScope,
-                focus: () => { if (m.dragEvents) (document as any).activeElement = node; }, style: {} };
+                focus: () => { if (m.dragEvents) (document as any).activeElement = node; }, style: {},
+                // 成交標記設定面板打開後下一幀會在根節點上找選中的形狀鈕來移焦點
+                querySelector: () => null };
             nodes.add(node);
             if (element?.props?.['aria-label'] === '委託線鎖定') toolbarNodes.add(node);
             return node;
         } });
     });
     await flush();
+}
+/** Positions the chart's stop / take protect (confirmed snapshot). */
+const known = { updatedAt: 1, needsReconcile: false, error: null, reasons: [] };
+function hold(...rows: { account: Account; code: string; direction?: 'Buy' | 'Sell'; quantity: number; cond?: string }[]) {
+    m.trading = { queries: { positions: known, orders: known, account: known }, trades: [], updatedAt: 1, loading: false, needsReconcile: false, error: null,
+        positions: rows.map((r, i) => ({ id: i, direction: 'Buy', price: 0, last_price: 0, pnl: 0, yd_quantity: 0, ...(r.account.account_type === 'S' ? { cond: 'Cash' } : {}), ...r })) };
 }
 const clickChart = async () => { await act(async () => { m.click.at(-1)!({ point: { x: 10, y: 10 } }); }); await flush(); };
 // react-test-renderer 不派送 DOM 事件；沿實際 host ancestry 執行 capture，
@@ -150,6 +168,8 @@ beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
     m.place.mockReset().mockResolvedValue({ status: { status: 'PendingSubmit' } });
     m.addTrigger.mockReset().mockResolvedValue(null);
+    m.addChartExit.mockReset().mockResolvedValue(null);
+    m.trading = null;
     m.notify.mockReset();
     m.creditPost.mockReset().mockResolvedValue([{ stock_id: '2330', system: 'ALL', update_time: '', margin_unit: 100, short_unit: 50, margin_loan_ratio: 60, short_margin_ratio: 90 }]);
     resetCreditEnquireCache();
@@ -748,7 +768,8 @@ describe('chart order settings button', () => {
         if (action === '解鎖') await act(async () => drawingApi().setLocked(id, true));
         await act(async () => drawingApi().setObjectListOpen(true));
         await act(async () => button(view.root, side!).props.onClick());
-        const target = view.root.findAll(n => n.type === 'button' && String(n.props['aria-label'] ?? '').startsWith(action!))[0]!;
+        const controls = view.root.findByType(action === '清除全部' ? ChartDrawingTools : ChartObjectList);
+        const target = controls.findAll(n => n.type === 'button' && String(n.props['aria-label'] ?? '').startsWith(action!))[0]!;
         expect(target).toBeDefined();
         await act(async () => {
             capture(target, 'PointerDown');
@@ -761,6 +782,131 @@ describe('chart order settings button', () => {
         await act(async () => button(view.root, side!).props.onClick());
         await clickChart();
         expect(m.place).toHaveBeenCalledTimes(1); // 新武裝可正常下單
+    });
+
+    // 成交標記的圖例列（data-fills-legend：名稱、眼睛、齒輪、×）與它打開的設定面板
+    const fillLegend = () => view.root.findAll(n => typeof n.type === 'string' && n.props['data-fills-legend'])[0];
+    const fillPanel = () => view.root.findAll(n => n.props.role === 'dialog' && n.props['aria-label'] === '成交標記設定')[0];
+
+    it('成交圖例列排在武裝提示之前：按它解除武裝、提示收起時，往上移的是排在下面的指標、委託與觸價列，游標下仍是圖例列（不會變成 CANCEL）', async () => {
+        const trade = { contract: stk, order: { id: 'legend-order', action: 'Buy', price: 100, quantity: 1 },
+            status: { status: 'Submitted', deal_quantity: 0, cancel_quantity: 0, modified_price: 0 } };
+        await mount({ contract: stk, trades: [trade] });
+        await act(async () => { button(view.root, '點價買').props.onClick(); });
+        const list = fillLegend()!.parent!;
+        expect(list.props.className).toBe(styles.triggerList);
+        const rows = list.children as ReactTestInstance[];
+        const slot = rows.findIndex(r => typeof r !== 'string' && r.props.className === styles.hintSlot);
+        const orderRow = rows.findIndex(r => typeof r !== 'string' && r.findAll(n => n.type === 'button' && text(n) === 'CANCEL').length > 0);
+        expect(slot).toBeGreaterThan(rows.indexOf(fillLegend()!));
+        expect(orderRow).toBeGreaterThan(slot);
+    });
+
+    it.each(['點價買', '點價賣'].flatMap(side => ['成交', '隱藏成交標記', '成交標記設定', '移除成交標記', '成交明細']
+        .flatMap(label => (['PointerDown', 'KeyDown'] as const).map(kind => [side, label, kind] as const))))
+    ('武裝%s後操作成交控制項%s的%s，先解除武裝且重新武裝才能下單', async (side, label, kind) => {
+        await mount({ contract: stk });
+        await act(async () => button(view.root, side).props.onClick());
+        expect(text(view.root)).toContain('交易模式 ·');
+        // 圖例列的名稱鈕沒有 aria-label（名稱就是文字「成交」）；明細鈕的名稱帶筆數（「成交明細 N」），所以用前綴比對
+        const target = label === '成交' ? button(fillLegend()!, label)
+            : view.root.findAll(n => n.type === 'button' && String(n.props['aria-label'] ?? '').startsWith(label))[0]!;
+        expect(target).toBeDefined();
+        await act(async () => {
+            capture(target, kind);
+            // 先送同一事件內的 chart click，不能依賴下一次 render 才解除武裝。
+            m.click.at(-1)!({ point: { x: 10, y: 10 } });
+            target.props.onClick();
+        });
+        expect(text(view.root)).not.toContain('交易模式 ·');
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+        await act(async () => button(view.root, side).props.onClick());
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['點價買', '點價賣'].flatMap(side => (['PointerDown', 'KeyDown'] as const).map(kind => [side, kind] as const)))
+    ('成交標記設定面板開著時武裝%s，在面板裡的%s先解除武裝且重新武裝才能下單', async (side, kind) => {
+        await mount({ contract: stk });
+        await act(async () => button(fillLegend()!, '成交').props.onClick());
+        await act(async () => button(view.root, side).props.onClick());
+        expect(text(view.root)).toContain('交易模式 ·');
+        // 點目前選中的形狀：偏好不變，只驗面板本身（不在圖例列裡）在 capture 階段解除武裝
+        const target = fillPanel()!.findAll(n => n.type === 'button' && n.props['aria-pressed'] === true)[0]!;
+        expect(text(target)).toContain('三角形');
+        await act(async () => {
+            capture(target, kind);
+            m.click.at(-1)!({ point: { x: 10, y: 10 } });
+            target.props.onClick();
+        });
+        expect(text(view.root)).not.toContain('交易模式 ·');
+        await clickChart();
+        expect(m.place).not.toHaveBeenCalled();
+        expect(fillPanel()).toBeDefined(); // 面板還開著
+        await act(async () => button(view.root, side).props.onClick());
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
+        expect(m.place.mock.calls[0]![1]).toBe(side === '點價買' ? 'Buy' : 'Sell');
+    });
+
+    it.each(['點價買', '點價賣'].flatMap(side => (['移除', '打開設定'] as const).map(how => [side, how] as const)))
+    ('武裝%s後從「指標」對話框%s成交標記，先解除武裝：關掉對話框再點圖不會下單', async (side, how) => {
+        await mount({ contract: stk });
+        await act(async () => button(view.root, side).props.onClick());
+        expect(text(view.root)).toContain('交易模式 ·');
+        await act(async () => button(view.root, '指標').props.onClick());
+        // 對話框那一列整列是 <button>（文字以「成交標記」開頭），「移除」是整列旁邊的另一顆 <button>（圖例列也有一顆同名的 ×，只找這一列旁邊的）
+        const row = view.root.findAll(n => n.type === 'button' && text(n).startsWith('成交標記'))[0]!;
+        const remove = row.parent!.findAll(n => n.type === 'button' && n.props['aria-label'] === '移除成交標記')[0]!;
+        await act(async () => (how === '移除' ? remove.props.onClick() : row.props.onClick()));
+        expect(text(view.root)).not.toContain('交易模式 ·');
+        await clickChart(); // 測試直接呼叫圖表的 click：等同關掉對話框後點圖
+        expect(m.place).not.toHaveBeenCalled();
+    });
+
+    it('成交標記設定面板開著時按 Esc 只關面板：這一下被 preventDefault（不算進 Esc×2 全部刪單）、Esc 堆疊回到 0，圖例列與顯示狀態不變', async () => {
+        const target = new EventTarget();
+        const w = window as any;
+        const saved = { add: w.addEventListener, remove: w.removeEventListener, dispatch: w.dispatchEvent };
+        w.addEventListener = (...a: Parameters<EventTarget['addEventListener']>) => target.addEventListener(...a);
+        w.removeEventListener = target.removeEventListener.bind(target);
+        w.dispatchEvent = target.dispatchEvent.bind(target);
+        onTestFinished(() => { w.addEventListener = saved.add; w.removeEventListener = saved.remove; w.dispatchEvent = saved.dispatch; });
+        const esc = async () => {
+            const event = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' });
+            await act(async () => { window.dispatchEvent(event); });
+            return event;
+        };
+        const onFillsChange = vi.fn();
+        await mount({ contract: stk, fills: 'on', onFillsChange });
+        expect(escStackDepth()).toBe(0);
+        await act(async () => button(fillLegend()!, '成交').props.onClick());
+        expect(fillPanel()).toBeDefined();
+        expect(escStackDepth()).toBe(1);
+        expect((await esc()).defaultPrevented).toBe(true);
+        expect(fillPanel()).toBeUndefined();
+        expect(escStackDepth()).toBe(0);
+        // 只關面板：圖例列還在、仍是顯示中，沒有交回新的狀態
+        expect(button(fillLegend()!, '成交').props['aria-expanded']).toBe(false);
+        expect(fillLegend()!.findAll(n => n.type === 'button').map(n => n.props['aria-label'])).toContain('隱藏成交標記');
+        expect(onFillsChange).not.toHaveBeenCalled();
+        // 面板關了以後的 Esc 沒有人攔，留給 Esc×2
+        expect((await esc()).defaultPrevented).toBe(false);
+    });
+
+    it('武裝中開關圖表下單設定會保留武裝，點圖照常下單；設定裡沒有分頁，也沒有「成交標記」', async () => {
+        await mount({ contract: stk });
+        await act(async () => button(view.root, '點價買').props.onClick());
+        await act(async () => chip().props.onClick());
+        expect(pop()!.props['aria-label']).toBe('圖表下單設定');
+        expect(pop()!.findAll(n => n.props.role === 'group' && n.props['aria-label'] === '設定分頁')).toHaveLength(0);
+        expect(button(pop()!, '成交標記')).toBeUndefined();
+        expect(text(view.root)).toContain('交易模式 ·');
+        await act(async () => button(pop()!, '完成').props.onClick());
+        expect(text(view.root)).toContain('交易模式 ·');
+        await clickChart();
+        expect(m.place).toHaveBeenCalledTimes(1);
     });
 
     it.each(['PointerDown', 'KeyDown'] as const)('武裝後設定對話框的%s即使沒有改物件，也使後續空白點擊不下單', async (kind) => {
@@ -1023,11 +1169,13 @@ describe('chart order settings button', () => {
         expect(opts.orderType).toBeUndefined();
 
         // a stop from the same settings: odd-lot trigger pinned to the chosen account
+        hold({ account: S2, code: '2330', quantity: 800 });
+        m.oddClose = 105;
         await act(async () => { button(view.root, '停損').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger).toHaveBeenCalledTimes(1);
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ quantity: 500, kind: 'stop', orderLot: 'IntradayOdd' });
-        expect(m.addTrigger.mock.calls[0]![2]).toEqual({ account: S2 });
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ quantity: 500, kind: 'stop', action: 'Sell', condition: 'below', orderLot: 'IntradayOdd' });
+        expect(m.addChartExit.mock.calls[0]![2]).toEqual({ account: S2 });
     });
 
     it('round lot IOC following the main account: the order uses IOC and no odd lot', async () => {
@@ -1043,13 +1191,18 @@ describe('chart order settings button', () => {
         expect([action, qty]).toEqual(['Sell', 5]);
         expect(opts).toMatchObject({ orderType: 'IOC', account: S1 });
         expect(opts.orderLot).toBeUndefined();
-        // following the main selection: triggers use the default account path
+        // following the main selection: triggers use the default account path;
+        // 5 張 set but 3 held → the take closes 3
+        hold({ account: S1, code: '2330', quantity: 3000 });
+        m.roundClose = 95;
         await act(async () => { button(view.root, '停利').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[0]![2]).toBeUndefined();
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ kind: 'take', action: 'Sell', condition: 'above', quantity: 3 });
+        expect(m.addChartExit.mock.calls[0]![2]).toBeUndefined();
+        expect(operationNotice(m.notify, '停利數量依持倉調整')).toMatchObject({ body: expect.stringContaining('持倉只有 3 張') });
     });
 
-    it('futures: unit fixed at 口, no 單位 row, 類別 自動／新倉／平倉 flows into orders and stops', async () => {
+    it('futures: unit fixed at 口, no 單位 row, 類別 自動／新倉／平倉 flows into orders; stops always 平倉', async () => {
         await mount({ contract: fut });
         expect(text(chip())).toBe('1 口');
         await act(async () => { chip().props.onClick(); });
@@ -1062,10 +1215,39 @@ describe('chart order settings button', () => {
         await act(async () => { button(view.root, '點價買').props.onClick(); });
         await clickChart();
         expect(m.place.mock.calls[0]![4]).toMatchObject({ ocType: 'Cover', account: F1 });
+        hold({ account: F1, code: 'TXFJ6', quantity: 4 });
+        m.roundClose = 105;
         await act(async () => { button(view.root, '停損').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ quantity: 2, octype: 'Cover' });
-        expect(m.addTrigger.mock.calls[0]![0].orderLot).toBeUndefined();
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ quantity: 2, octype: 'Cover', action: 'Sell', condition: 'below' });
+        expect(m.addChartExit.mock.calls[0]![0].orderLot).toBeUndefined();
+    });
+
+    it('futures stop / take with 自動 settings still go out as 平倉, sized and sided by the position', async () => {
+        // customer case (TMF): 自動 used to let a stop after a filled take open the opposite position
+        hold({ account: F1, code: 'TXFJ6', direction: 'Sell', quantity: 2 });
+        m.roundClose = 95;
+        await mount({ contract: fut, orderSettings: { F: { qty: 5, lot: 'Common', orderType: 'ROD', octype: 'Auto' } }, onOrderSettingsChange: vi.fn() });
+        await act(async () => { button(view.root, '停損').props.onClick(); });
+        await clickChart();
+        // short: the stop buys back above the price, at most the 2 held
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ kind: 'stop', action: 'Buy', condition: 'above', quantity: 2, octype: 'Cover' });
+        // the take on the same side of the price would add to the short: refused
+        await act(async () => { button(view.root, '停利').props.onClick(); });
+        await clickChart();
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(operationNotice(m.notify, '停利未建立')).toMatchObject({ kind: 'err', body: expect.stringContaining('空單的停利價要在現價 95 下方') });
+    });
+
+    it('no position: the chart creates no stop / take and says why', async () => {
+        hold();
+        m.roundClose = 105;
+        await mount({ contract: fut });
+        await act(async () => { button(view.root, '停損').props.onClick(); });
+        await clickChart();
+        expect(m.addChartExit).not.toHaveBeenCalled();
+        expect(m.addTrigger).not.toHaveBeenCalled();
+        expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ kind: 'err', body: expect.stringContaining('沒有持倉') });
     });
 
     it('Esc closes the popover; a pinned account that disappeared blocks the order', async () => {
@@ -1094,18 +1276,21 @@ describe('chart order settings button', () => {
     it('odd-lot stop/take pick their side from the odd-lot price, not the round-lot one', async () => {
         // round-lot last 105 and odd-lot last 95 straddle the click at 100
         m.roundClose = 105; m.oddClose = 95;
+        hold({ account: S1, code: '2330', quantity: 300 });
         await mount({ contract: stk, orderSettings: { S: { qty: 300, lot: 'IntradayOdd', orderType: 'ROD', octype: 'Auto' } }, onOrderSettingsChange: vi.fn() });
-        await act(async () => { button(view.root, '停損').props.onClick(); });
-        await clickChart();
-        // 100 is ABOVE the odd-lot price → a buy stop on a rise (round-lot would say below/sell)
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ condition: 'above', action: 'Buy', orderLot: 'IntradayOdd', quantity: 300 });
         await act(async () => { button(view.root, '停利').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[1]![0]).toMatchObject({ condition: 'above', action: 'Sell', kind: 'take' });
+        // 100 is ABOVE the odd-lot price → the take of the shares held (round-lot would say below)
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ condition: 'above', action: 'Sell', kind: 'take', orderLot: 'IntradayOdd', quantity: 300 });
+        // a stop above the odd-lot price would never protect the shares: refused
+        await act(async () => { button(view.root, '停損').props.onClick(); });
+        await clickChart();
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(operationNotice(m.notify, '停損未建立')).toMatchObject({ body: expect.stringContaining('現價 95 下方') });
         // alerts keep the round-lot price
         await act(async () => { button(view.root, '警示').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger.mock.calls[2]![0]).toMatchObject({ condition: 'below', kind: 'alert' });
+        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ condition: 'below', kind: 'alert' });
     });
 
     it('odd-lot stop without any odd-lot trade yet is refused with 等待零股行情', async () => {
@@ -1451,11 +1636,13 @@ describe('權證：K 線圖停損停利（觸發後市價）', () => {
     });
 
     it('國內標的權證：停損照常掛觸價單', async () => {
+        hold({ account: S1, code: '030392', quantity: 2000 });
+        m.roundClose = 105;
         await mount({ contract: wrt });
         expect(button(view.root, '停損').props.disabled).toBeFalsy();
         await act(async () => { button(view.root, '停損').props.onClick(); });
         await clickChart();
-        expect(m.addTrigger).toHaveBeenCalledTimes(1);
-        expect(m.addTrigger.mock.calls[0]![0]).toMatchObject({ code: '030392', kind: 'stop' });
+        expect(m.addChartExit).toHaveBeenCalledTimes(1);
+        expect(m.addChartExit.mock.calls[0]![0]).toMatchObject({ code: '030392', kind: 'stop', action: 'Sell', quantity: 1 });
     });
 });

@@ -329,7 +329,7 @@ export const limitNote = style({
     padding: `${SPACE.s1} ${SPACE.s3}`,
     borderRadius: RADIUS.md,
     background: sj.islandBg,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
     color: vars.color.foreground,
     ...TEXT.subhead,
 });

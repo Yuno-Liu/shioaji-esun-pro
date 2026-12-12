@@ -161,6 +161,6 @@ export const value = style({
 });
 
 export const flag = styleVariants({
-    ok: { color: vars.color.success, fontWeight: 700 },
+    ok: { color: vars.color.ok, fontWeight: 700 },
     bad: { color: vars.color.danger, fontWeight: 700 },
 });

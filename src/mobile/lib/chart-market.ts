@@ -3,7 +3,7 @@
 // trade-chart.tsx 所有「依市場不同」的地方都經過這裡，台股照原本的函式（行為不變），美股改用上游的美股模組：
 // | 項目           | 台股（原本）                                   | 美股                                                         |
 // |----------------|------------------------------------------------|--------------------------------------------------------------|
-// | 時段框架種類   | security_type                                  | 'US'（一般盤 09:30–16:00）／'US_EXT'（含盤前盤後 04:00–20:00） |
+// | 時段框架種類   | security_type                                  | 'US'（一般盤 09:30–16:00）／'US_ALL'（全時段：前一天 21:00–20:00） |
 // | 現在（牆鐘）   | nowWallClockUtc()（台北）                      | 紐約牆鐘（sessionNow）                                        |
 // | 查詢區間       | chartQueryRange（台灣日期）                    | US_CHART_DAYS（紐約日期，1 分 K 天數；fetchUsKbars 自動 30 天分段） |
 // | K 棒標籤       | liveBarTime（[m, m+60) → m+60）                | candleBarTime：09:30:00 歸 09:31、收盤競價歸 16:00             |
@@ -45,7 +45,7 @@ export interface ChartTradeEvent {
 
 export interface ChartMarket {
     us: boolean;
-    /** 美股且含盤前盤後 */
+    /** 美股全時段（夜盤＋盤前＋一般盤＋盤後） */
     usExtended: boolean;
     kind: SessionKind;
     /** 現在（牆鐘編碼秒數） */
@@ -56,7 +56,7 @@ export interface ChartMarket {
     barTime(t: number, minutes: number): number;
     /** 走勢：成交所屬的分鐘（夾在時段內） */
     lineBucket(win: SessionWindow, t: number): number;
-    /** 這根 1 分 K 標籤只屬於延長時段（盤前盤後成交稀疏，斷層不補抓） */
+    /** 這根 1 分 K 標籤只屬於延長時段（延長時段成交稀疏，斷層不補抓） */
     extendedOnly(label: number): boolean;
     /** 即時成交（只取 key 這一檔）；回傳取消訂閱 */
     subscribeTrades(key: string, cb: (trade: ChartTradeEvent) => void): () => void;
@@ -106,7 +106,7 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
         };
     }
     const extended = opts.usExtended === true;
-    const kind: SessionKind = extended ? 'US_EXT' : 'US';
+    const kind: SessionKind = extended ? 'US_ALL' : 'US';
     return {
         us: true,
         usExtended: extended,
@@ -119,7 +119,7 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
         // 美股不走行情 store（相近的多筆會合併成最後一筆、量會漏）：逐筆通知帶 session 與單筆量
         subscribeTrades: (key, cb) => subscribeUsSessionTicks(key, () => {
             const meta = getUsTickMeta(key);
-            const trade = meta ? usChartTrade(meta, extended) : null;
+            const trade = meta ? usChartTrade(meta, extended ? 'all' : 'regular') : null;
             if (!trade) return;
             const total = meta!.totalVolume;
             cb({
@@ -135,8 +135,8 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
     };
 }
 
-/** 美股含盤前盤後的歷史只有一般盤時（舊 sidecar）的說明 */
-export const US_EXT_LIVE_ONLY_NOTE = '這個伺服器版本沒有盤前盤後歷史，只畫 App 開著時收到的成交';
+/** 美股全時段的歷史只有一般盤時（舊 sidecar）的說明 */
+export const US_EXT_LIVE_ONLY_NOTE = '這個伺服器版本沒有延長時段歷史，只畫 App 開著時收到的成交';
 /** 美股歷史端點不支援（UsHistoryUnavailable） */
 export const US_HISTORY_UNAVAILABLE_TEXT = '這個伺服器版本沒有美股歷史行情';
 

@@ -47,7 +47,7 @@ export const confirmBox = style([focusRing, {
     margin: `${SPACE.s2} 0`,
     padding: SPACE.s3,
     borderRadius: RADIUS.lg,
-    border: `1px solid ${vars.color.amber}`,
+    border: `1px solid ${vars.color.warning}`,
     background: sj.islandBg,
 }]);
 
@@ -67,7 +67,7 @@ export const confirmText = style({
 export const confirmWarn = style({
     margin: 0,
     padding: `0 0 0 ${SPACE.s2}`,
-    borderLeft: `3px solid ${vars.color.amber}`,
+    borderLeft: `3px solid ${vars.color.warning}`,
     ...TEXT.subhead,
     lineHeight: 1.5,
     fontWeight: 700,
@@ -103,8 +103,8 @@ export const cancelButton = style([actionBase, {
 /** amber 實心＋黑字（黑字對 amber 深 9.54、淺 6.11） */
 export const confirmButton = style([actionBase, {
     border: 'none',
-    background: vars.color.amber,
-    color: '#000000',
+    background: vars.color.warning,
+    color: vars.color.warningSolidForeground,
     selectors: {
         '&:disabled': { opacity: 0.45, cursor: 'default' },
     },

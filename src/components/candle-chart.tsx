@@ -13,7 +13,6 @@ import {
     HistogramSeries,
     LineSeries,
     LineStyle,
-    LineType,
     type IChartApi,
     type IPriceLine,
     type ISeriesApi,
@@ -40,7 +39,8 @@ import {
     Star,
     X,
 } from 'lucide-react';
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import {
     DEFAULT_CHART_INTERVAL,
     isChartInterval,
@@ -62,6 +62,16 @@ import {
     useDrawingsSaveFailed,
 } from '../lib/chart-drawings';
 import { useQuote } from '../hooks/use-stream';
+import { useChartFills } from '../hooks/use-chart-fills';
+import { highLowAvoid } from '../lib/chart-fill-marks';
+import {
+    chartFillColors, isLightColor, useChartFillBuy, useChartFillColor, useChartFillScope, useChartFillSell, useChartFillShape, useChartFillStyle,
+    type ChartFillsState,
+} from '../lib/chart-fill-prefs';
+import { ChartFillDetails } from './chart-fill-details';
+import { ChartFillSettings, FillShapeIcon } from './chart-fill-settings';
+import { icon, iconButton } from './controls.css';
+import * as fillStyles from './chart-fill-details.css';
 import {
     colorWithOpacity,
     DEF_BY_TYPE,
@@ -81,6 +91,7 @@ import {
     filterDaySession,
     isDaySessionLabel,
     sessionKindOf,
+    normalizeChartSessionMode,
     parseChartSessionMode,
     type ChartSessionMode,
     supportsSessionSplit,
@@ -105,6 +116,7 @@ import {
     PriceBandPrimitive,
     type PriceBandPoint,
 } from '../lib/price-band';
+import { addIndicatorLineSeries } from '../lib/gapped-line';
 import { notify, placeQuickOrder } from '../lib/trade';
 import { captureServerMode } from '../lib/server-info-store';
 import { captureRouteEnv, routeConfirmNote } from '../lib/order-route';
@@ -129,6 +141,7 @@ import {
     type ChartOrderPanelState,
     type ChartOrderSettings,
 } from '../lib/chart-order-settings';
+import { chartExitPlan } from '../lib/chart-exit';
 import { ensureAccounts, useAccounts } from '../lib/account-store';
 import { loadOrderLotPreference, saveOrderLotPreference, QUICK_ORDER_LOTS } from '../lib/order-lot-preference';
 import { accountMatches, resolveFlashAccount } from '../lib/flash-account';
@@ -136,10 +149,12 @@ import { flashAccountLabels } from '../lib/flash-display';
 import { usePrivacyMode } from '../lib/privacy';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import type { Account } from '../lib/types/portfolio';
-import { ChartOrderButton, type ChartOrderAccountView } from './chart-order-popover';
+import { ChartOrderButton, chartAccountLabel, type ChartOrderAccountView } from './chart-order-popover';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 import { cancellationSummary } from '../lib/trade-mutations';
 import {
+    addChartExit,
     addTrigger,
     removeTrigger,
     useTriggers,
@@ -161,7 +176,7 @@ import { HighLowLayer, type HighLowStyle } from '../lib/chart-highlow';
 import type { ChartColors } from '../lib/theme-store';
 import { OhlcLegend } from './ohlc-legend';
 import * as styles from './candle-chart.css';
-import { ChartDrawingOverlays, ChartDrawingTools, ChartObjectList } from './chart-drawing-tools';
+import { ChartDrawingOverlays, ChartDrawingTools, ChartObjectList, Popover } from './chart-drawing-tools';
 import { toolDef } from '../lib/chart-drawings';
 import { AsyncStatus } from './async-status';
 import * as panel from './panel.css';
@@ -169,10 +184,23 @@ import { contractMarket, isWarrantContract } from '../lib/contract-market';
 import { WARRANT_FLASH_TEXT, warrantMarketOrderBlock } from '../lib/warrant-rules';
 import { orderStatusWithNumber } from '../lib/order-status-label';
 import { contractLinkKey } from '../lib/contract-key';
-import { getUsExtendedBars, getUsTickMeta, isUsRegularLabel, subscribeUsSessionTicks } from '../lib/us/us-quotes';
+import { getUsExtendedBars, getUsTickMeta, isUsRegularLabel, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../lib/us/us-quotes';
+import {
+    US_CHART_SESSIONS,
+    usChartSessionLabel,
+    usChartSessionOf,
+    usChartSessionTitle,
+    usChartSessionValue,
+    usKbarSessions,
+    usLiveFallbackSessions,
+    usSessionKind,
+} from '../lib/us/us-chart-session';
 import { createPriceFormatSync } from '../lib/chart-price-format';
 import { emptyPending, mergePendingTrades, mergeTradeIntoBars, pushPending } from '../lib/chart-live-bars';
 import { candleBarTime, candleMinuteLabel, twChartTrade, usChartTrade, type ChartTrade } from '../lib/chart-trade';
+
+// 成交圖例列的圖示按鈕：共用的 iconButton，大小貼齊圖例列（不撐高列）
+const fillCtrl = `${iconButton({ size: 'sm' })} ${fillStyles.legendCtrl}`;
 
 // NOTE: the kbars API only serves 1-minute bars, so 1D aggregates a huge
 // payload (a year of TXF ≈ 280k bars / 18MB) — keep the range tight enough
@@ -215,6 +243,12 @@ const TRADE_MODES: { key: TradeMode; label: string }[] = [
 
 // keep paging until this floor — one page per fetch, spans widen with tf
 const MAX_HISTORY_DAYS = 1095; // ~3 years
+// 明細「這根 K 棒」：提示框停留這麼久才算查看那根
+const FILL_DWELL_MS = 300;
+
+// 成交待確認時的處置：小視窗沒有委託分頁，要指回主視窗
+const REFRESH_HINT = typeof location !== 'undefined' && new URLSearchParams(location.search).has('popout')
+    ? '可到主視窗的委託分頁按更新' : '可到委託分頁按更新';
 
 // 依時間合併兩組 K 棒（同一時間以 b 為準）
 function mergeCandlesByTime(a: Candle[], b: Candle[]): Candle[] {
@@ -242,6 +276,13 @@ export function CandleChart({
     onShowOhlcChange,
     showHighLow: showHighLowProp,
     onShowHighLowChange,
+    fills: fillsProp,
+    onFillsChange,
+    fillsReady = false,
+    fillsNote,
+    fillsHint,
+    fillsRetain = false,
+    fillsEnv = null,
 }: {
     panelId?: string;
     contract: ContractBase;
@@ -267,6 +308,19 @@ export function CandleChart({
     // 可見範圍最高／最低標記（#240）：存法同 K 棒讀值。缺省 = 顯示
     showHighLow?: boolean;
     onShowHighLowChange?: (show: boolean) => void;
+    // 成交標記在這張圖的狀態（on 顯示／hidden 暫時隱藏、圖例列留著／off 已移除、從「指標」加回）：存法同 K 棒讀值。缺省 = on
+    fills?: ChartFillsState;
+    onFillsChange?: (state: ChartFillsState) => void;
+    // LiveCandleChart 以共享 owner 的環境證據與對帳狀態傳入；沒傳就視為尚未確認（不畫標記）。
+    fillsReady?: boolean;
+    // 成交來源未確認（fillsReady 為 false）時顯示在工具列的原因，例如「成交待對帳：串流中斷」
+    fillsNote?: string;
+    // 未確認時的處置說明；沒傳就請使用者到委託分頁按更新
+    fillsHint?: string;
+    // 待確認時可保留上次確認的淡色標記（LiveCandleChart 傳入；彈出視窗的主視窗鏡像失效時為 false）。沒傳就不保留
+    fillsRetain?: boolean;
+    // 目前的交易環境（null = 暫時未知）：換成另一個已知環境時清掉保留的標記
+    fillsEnv?: string | null;
 }) {
     const hostRef = useRef<HTMLDivElement>(null);
     const chartRef = useRef<IChartApi | null>(null);
@@ -292,24 +346,30 @@ export function CandleChart({
     };
     // 僅日盤：aggregate 前濾掉夜盤 1 分 K、live 夜盤 tick 不入圖，指標
     // 也就只吃日盤 K 棒。只開給日盤 08:45–13:45 的期/選，其他商品一律全盤
-    // 存檔值只認 all|day|ext，其餘退回全盤
-    // 美股：ext＝含盤前盤後，其餘（含預設 all）＝只看一般盤 09:30–16:00。
-    // 用獨立的 ext，台股的 all 仍是 spec 省略的預設值，美股的選擇才能套版保留
+    // 存檔值只認已知值，其餘退回全盤
+    // 美股：五個盤別（us-chart-session）— 一般盤＝預設 all，全時段＝ext（舊版的
+    // 含盤前盤後），盤前 pre、盤後 after、夜盤 overnight。用獨立的值，台股的 all
+    // 仍是 spec 省略的預設值，美股的選擇才能套版保留
     const propMode = parseChartSessionMode(sessionModeProp);
     const [localSessionMode, setLocalSessionMode] =
         useState<ChartSessionMode | undefined>(propMode);
     const usContract = contract.region === 'US';
-    const sessionPick =
-        (onSessionModeChange ? propMode : localSessionMode) ?? 'all';
+    // 換商品後沿用的值只取這個商品認得的（台股不認美股盤別、美股不認僅日盤）
+    const sessionPick = normalizeChartSessionMode(
+        (onSessionModeChange ? propMode : localSessionMode) ?? 'all',
+        usContract,
+    );
     const canDayOnly = supportsSessionSplit(contract as SessionContractLike);
     const dayOnly = canDayOnly && sessionPick === 'day';
-    // 美股含盤前盤後：歷史帶 sessions 查盤前盤後（舊 sidecar 沒有，退回只畫
-    // App 開著時收到的成交）
-    const usExtended = usContract && sessionPick === 'ext';
-    // 含盤前盤後但 sidecar 沒給延長時段歷史（≤1.8.0b3）：提示只有即時
+    // 美股盤別：歷史帶對應的 sessions（舊 sidecar 不認，延長時段退回只畫 App
+    // 開著時收到的成交）；即時成交依 session 欄位併入
+    const usPick = usChartSessionOf(usContract ? sessionPick : undefined);
+    const usExtended = usContract && usPick !== 'regular';
+    // 選了延長時段但 sidecar 沒給延長時段歷史（≤1.8.0b3）：提示只有即時
     const [usExtLiveOnly, setUsExtLiveOnly] = useState(false);
-    // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股含盤前盤後）
-    const sessionKey = dayOnly ? 'day' : usExtended ? 'ext' : 'all';
+    const [usSessionMenuOpen, setUsSessionMenuOpen] = useState(false);
+    // 載入／即時判斷用的時段鍵（全盤、僅日盤、美股盤別）
+    const sessionKey = dayOnly ? 'day' : usContract ? usPick : 'all';
     const pickSessionMode = (m: ChartSessionMode) => {
         setLocalSessionMode(m);
         onSessionModeChange?.(m);
@@ -327,6 +387,52 @@ export function CandleChart({
         onShowHighLowChange?.(!showHighLow);
     };
     const highLowRef = useRef<HighLowLayer | null>(null);
+    const [localFills, setLocalFills] = useState<ChartFillsState>(fillsProp ?? 'on');
+    const fills = onFillsChange ? fillsProp ?? 'on' : localFills;
+    const showFills = fills === 'on';
+    const setFills = (state: ChartFillsState) => {
+        setLocalFills(state);
+        onFillsChange?.(state);
+    };
+    // 設定面板（圖例列「成交」或「指標」打開）：錨點是圖例列，用 state 存元素，剛加回來那一列掛上後才定位
+    const [fillSettingsOpen, setFillSettingsOpen] = useState(false);
+    const [fillLegendEl, setFillLegendEl] = useState<HTMLElement | null>(null);
+    // 要調外觀就要看得到：隱藏中或已移除時先恢復顯示
+    const openFillSettings = () => {
+        if (fills !== 'on') setFills('on');
+        setFillSettingsOpen(true);
+    };
+    const toggleFillSettings = () => (fillSettingsOpen ? setFillSettingsOpen(false) : openFillSettings());
+    const setFillsClosing = (state: ChartFillsState) => {
+        setFillSettingsOpen(false);
+        setFills(state);
+    };
+    // 從「指標」打開設定會當場拿掉全視窗遮罩：雙擊那一列的第二下不能穿到底下的閃電下單、刪單鈕或已武裝的圖。
+    // 按圖例列的 × 會整列移除，下面的委託列移到游標下：雙擊 × 的第二下不能按到 CANCEL（直接刪單、不經確認）。
+    // 透明遮罩接住雙擊間隔內的點擊；在 window 就攔下，剛打開的設定面板也不會當成點外面而關掉
+    const [clickShield, setClickShield] = useState(false);
+    useEffect(() => {
+        if (!clickShield) return;
+        const swallow = (e: Event) => {
+            // 鍵盤按下按鈕產生的 click（detail 0）不是雙擊的第二下：放行，剛打開的面板可以馬上用鍵盤操作
+            if (e.type === 'click' && (e as MouseEvent).detail === 0) return;
+            // 第二下按在遮罩上：擋掉預設的焦點移動，面板裡的焦點才不會掉到 body
+            if (e.type === 'mousedown') e.preventDefault();
+            e.stopPropagation();
+        };
+        const types = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick'];
+        types.forEach((t) => window.addEventListener(t, swallow, true));
+        const timer = setTimeout(() => setClickShield(false), 500);
+        return () => {
+            clearTimeout(timer);
+            types.forEach((t) => window.removeEventListener(t, swallow, true));
+        };
+    }, [clickShield]);
+    const [fillListOpen, setFillListOpen] = useState(false);
+    // 明細「這根 K 棒」：最近查看的那根（提示框停留夠久才算，移到工具列途中掠過的別根不算；render 時寫 ref，不多 render；用一次就忘，不設時間限制）
+    const lastFillBarRef = useRef<{ scope: string; time: number } | null>(null);
+    // 目前提示框是哪一根、從什麼時候開始顯示（換根或消失時才判斷停留夠不夠久）
+    const tipBarRef = useRef<{ scope: string; time: number; since: number } | null>(null);
     // 讀值列自己訂閱這個 store：讀值變動只重繪讀值列
     const ohlcStore = useMemo(createOhlcStore, []);
     const [hostWidth, setHostWidth] = useState(0);
@@ -351,17 +457,16 @@ export function CandleChart({
     // 轉接美股 kbars、即時成交逐筆併入（見下方美股 effect）；圖上下單、委託線、
     // 觸價警示是台股功能，美股不顯示
     const isUs = contract.region === 'US';
-    // 時段切換鈕：台股期選與美股共用同一顆，只差文案與切換的值
+    // 時段切換鈕：台股期選是單一切換鈕（亮＝僅日盤）；美股同一個位置是盤別
+    // 選單（見工具列）
     const sessionBtn: { active: boolean; label: string; title: string; next: ChartSessionMode } = isUs
         ? {
-              active: !usExtended,
-              label: '一般盤',
-              title: usExtended
-                  ? usExtLiveOnly
-                      ? '美東時間・含盤前盤後 04:00–20:00：這個 SDK 版本沒有盤前盤後歷史，只畫 App 開著時收到的成交 — 點擊改回只看一般盤'
-                      : '美東時間・含盤前盤後 04:00–20:00 — 點擊改回只看一般盤'
-                  : '美東時間・只看一般盤 09:30–16:00 — 點擊改為含盤前盤後 04:00–20:00',
-              next: usExtended ? 'all' : 'ext',
+              active: usExtended,
+              label: usChartSessionLabel(usPick),
+              title: `時段：${usChartSessionTitle(usPick)}${
+                  usExtended && usExtLiveOnly ? '（這個 SDK 版本沒有延長時段歷史，只畫 App 開著時收到的成交）' : ''
+              } — 點選切換`,
+              next: usChartSessionValue(usPick),
           }
         : {
               active: dayOnly,
@@ -371,7 +476,10 @@ export function CandleChart({
                   : `全盤（日盤＋夜盤）— 點擊改為僅日盤 ${daySessionLabel(contract.security_type)}`,
               next: dayOnly ? 'all' : 'day',
           };
-    const kind = usExtended ? 'US_EXT' : sessionKindOf(contract);
+    const kind = usContract ? usSessionKind(usPick) : sessionKindOf(contract);
+    // 日 K 分桶：美股交易日在美東 21:00 換日（夜盤 21:00–24:00 歸下一個交易日）
+    const dayShift = usContract ? US_TRADING_DAY_SHIFT_SEC : 0;
+    const usSessions = usContract ? usKbarSessions(usPick) : undefined;
     const quoteKey = contractLinkKey(contract);
     const quote = useQuote(quoteKey);
     const tf = (isUs ? US_TIMEFRAMES : TIMEFRAMES)[tfIdx] ?? TIMEFRAMES[DEFAULT_TF_IDX]!;
@@ -615,13 +723,16 @@ export function CandleChart({
     // and re-aggregate so buckets spanning a page seam stay correct
     const rawRef = useRef<Candle[]>([]);
     // 往前翻頁的界線＝已載入「一般盤歷史」最早一根的時間。不能用 rawRef
-    // 第一根：美股含盤前盤後會併入記憶體裡的盤前盤後 K 棒，它可能比已載入
+    // 第一根：美股延長時段會併入記憶體裡的延長時段 K 棒，它可能比已載入
     // 的歷史更早（例如上週五盤前），拿它當界線會把中間的一般盤歷史濾掉
     const historyBoundaryRef = useRef(Infinity);
     const loadMoreRef = useRef<(() => void) | null>(null);
     const indSeriesRef = useRef<ISeriesApi<'Line' | 'Histogram'>[]>([]);
     // 觸價警示與委託線只有台股（美股委託走下單／閃電面板與委託分頁）
     const triggers = useTriggers().filter((t) => !isUs && t.code === contract.code);
+    // 停損停利二擇一：同組的另一邊（圖上標 OCO）
+    const pairedOf = (t: (typeof triggers)[number]) =>
+        t.group ? triggers.find((x) => x.id !== t.id && x.group === t.group && x.env === t.env) : undefined;
     const workingOrders = useMemo(
         () =>
             isUs ? [] : trades.filter(
@@ -845,29 +956,32 @@ export function CandleChart({
                 notify({ kind: 'err', title: '無法掛觸價單', body: exitBlock });
                 return;
             }
+            // 只保護現有部位（chart-exit）：方向與數量看持倉，沒有持倉不建立；
+            // 停損與停利由觸價引擎配成二擇一
             const fields = chartTriggerFields(settings, market);
             const fixed = view.following ? undefined : { account };
-            if (m === 'stop') {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: below ? 'Sell' : 'Buy',
-                    quantity: qty,
-                    kind: 'stop',
-                    ...fields,
-                }, c, fixed);
-            } else {
-                addTrigger({
-                    code: c.code,
-                    condition: below ? 'below' : 'above',
-                    price,
-                    action: below ? 'Buy' : 'Sell',
-                    quantity: qty,
-                    kind: 'take',
-                    ...fields,
-                }, c, fixed);
+            const plan = chartExitPlan({
+                market, kind: m, account: account as Account, orderCode: c.target_code || c.code,
+                label: c.code, price, ref, qty,
+                ...(fields.orderLot ? { orderLot: fields.orderLot } : {}),
+            });
+            if (!plan.ok) {
+                notify({ kind: 'err', title: `${m === 'stop' ? '停損' : '停利'}未建立`, body: plan.reason });
+                return;
             }
+            if (plan.quantity < qty) {
+                notify({ kind: 'info', title: `${m === 'stop' ? '停損' : '停利'}數量依持倉調整`,
+                    body: `設定 ${qty} ${plan.unit}，持倉只有 ${plan.held} ${plan.unit}，以 ${plan.quantity} ${plan.unit} 建立` });
+            }
+            void addChartExit({
+                code: c.code,
+                condition: plan.condition,
+                price,
+                action: plan.action,
+                quantity: plan.quantity,
+                kind: m,
+                ...fields,
+            }, c, fixed);
         });
 
         chart.subscribeCrosshairMove((param) => {
@@ -1108,13 +1222,15 @@ export function CandleChart({
                 dateStrOffset(oldestDay + 1),
                 // 長區間翻頁量大 — 放寬 timeout，timeout 誤計 dryPages
                 // 會讓無限捲動提早罷工
-                { timeoutMs: 30_000, usExtended },
+                { timeoutMs: 30_000, usSessions },
             )
                 .then((k) => {
                     if (cancelled || loadedKeyRef.current !== loadKey) return;
                     oldestDay = from;
                     const boundary = historyBoundaryRef.current;
-                    const older = toRaw(k).filter(
+                    // 舊 sidecar 忽略 sessions 只回一般盤：單一延長盤別不收這些 K 棒
+                    const foreign = usExtended && usPick !== 'all' && !k.usExtendedHistory;
+                    const older = foreign ? [] : toRaw(k).filter(
                         (b) => b.time < boundary,
                     );
                     if (older.length === 0) {
@@ -1129,7 +1245,7 @@ export function CandleChart({
                         cur.length > 0 && older[older.length - 1]!.time >= cur[0]!.time
                             ? mergeCandlesByTime(older, cur)
                             : [...older, ...cur];
-                    const bars = aggregate(rawRef.current, tf.minutes);
+                    const bars = aggregate(rawRef.current, tf.minutes, dayShift);
                     // re-attach the live tail built from ticks since load —
                     // raw history doesn't contain those bars
                     const existing = barsRef.current;
@@ -1154,17 +1270,20 @@ export function CandleChart({
         fetchChartHistory(contract, dateStrOffset(tf.days), dateStrOffset(0), {
             revision: historySeq,
             timeoutMs: 30_000, // 大週期初載可達數十天，不能用 10s
-            usExtended,
+            usSessions,
         })
             .then((k) => {
                 if (cancelled || !candleSeriesRef.current) return;
-                // 美股含盤前盤後：SDK 1.8.0 起歷史本身就含盤前盤後（kbars 帶
-                // sessions）。舊 sidecar 只回一般盤時，接上記憶體裡 App 開著時
-                // 收到的盤前盤後 1 分 K（兩者的分鐘標籤不重疊：一般盤 09:31–16:00）
-                const regular = toRaw(k);
-                setUsExtLiveOnly(usExtended && !k.usExtendedHistory);
-                const raw = usExtended && !k.usExtendedHistory ? mergeCandlesByTime(regular, getUsExtendedBars(quoteKey)) : regular;
-                const bars = aggregate(raw, tf.minutes);
+                // 美股延長時段：SDK 1.8.0 起歷史本身就照盤別回（kbars 帶 sessions）。
+                // 舊 sidecar 忽略 sessions、只回一般盤時：全時段接上記憶體裡 App 開著時
+                // 收到的延長時段 1 分 K（分鐘標籤不重疊：一般盤 09:31–16:00），單一延長
+                // 盤別只畫記憶體裡的（一般盤歷史不屬於它）
+                const history = toRaw(k);
+                const liveOnly = usExtended && !k.usExtendedHistory;
+                setUsExtLiveOnly(liveOnly);
+                const regular = liveOnly && usPick !== 'all' ? [] : history;
+                const raw = liveOnly ? mergeCandlesByTime(regular, getUsExtendedBars(quoteKey, usLiveFallbackSessions(usPick))) : regular;
+                const bars = aggregate(raw, tf.minutes, dayShift);
                 if (bars.length === 0) {
                     clearSeries();
                     setEmpty(true);
@@ -1205,7 +1324,7 @@ export function CandleChart({
         return () => {
             cancelled = true;
         };
-    }, [contract, tf, historySeq, dayOnly, usExtended]);
+    }, [contract, tf, historySeq, dayOnly, usPick]);
 
     // Live trade/index quote -> update the current bar. Index products use
     // quote_idx rather than the regular tick stream in Shioaji 1.7.
@@ -1243,9 +1362,9 @@ export function CandleChart({
         // live 桶與歷史尾端出現 3 個桶以上的斷層（換時段/上游資料晚發布）
         // → 排程一次歷史補抓把洞補起來；live 桶照常先畫，補抓完成後
         // 整段重建。120s 節流避免上游持續缺料時反覆打
-        // 美股含盤前盤後：盤前盤後成交稀疏，隔很久才一筆是常態，不補抓
+        // 美股延長時段：盤前、盤後、夜盤成交稀疏，隔很久才一筆是常態，不補抓
         const usExtendedOnly =
-            kind === 'US_EXT' && !isUsRegularLabel(label);
+            usExtended && !isUsRegularLabel(label);
         if (
             tail &&
             !usExtendedOnly &&
@@ -1296,17 +1415,17 @@ export function CandleChart({
         const trade = twChartTrade(liveQuote.date, liveQuote.time, Number(liveQuote.close), quote?.tick?.volume ?? 0);
         if (trade) applyTradeRef.current(trade);
     }, [liveQuote, quote?.tick?.volume, quoteKey, isUs, tf.minutes, dayOnly]);
-    // 美股：每筆成交（recordUsTick 的通知，帶 session 與單筆量）只併一般盤
-    // ＋收盤競價；選了含盤前盤後才另併盤前／盤後（與歷史查的時段一致）。
+    // 美股：每筆成交（recordUsTick 的通知，帶 session 與單筆量）依 session 欄位
+    // 只併選定盤別的成交（一般盤＝一般盤＋收盤競價；與歷史查的 sessions 一致）。
     // 零股、特殊條件成交只加量（usChartTrade 的 volumeOnly）
     useEffect(() => {
         if (!isUs) return;
         return subscribeUsSessionTicks(quoteKey, () => {
             const meta = getUsTickMeta(quoteKey);
-            const trade = meta ? usChartTrade(meta, usExtended) : null;
+            const trade = meta ? usChartTrade(meta, usPick) : null;
             if (trade) applyTradeRef.current(trade);
         });
-    }, [isUs, quoteKey, usExtended]);
+    }, [isUs, quoteKey, usPick]);
 
     // 自訂指標增刪改 → 重算指標 effect；被刪掉的型別把殘留實例一併清掉
     const [customVer, setCustomVer] = useState(0);
@@ -1574,33 +1693,19 @@ export function CandleChart({
                     );
                     s.setData(toLineData(pts));
                 } else {
-                    s = chart.addSeries(
-                        LineSeries,
+                    s = addIndicatorLineSeries(
+                        chart,
+                        pane,
+                        pts,
+                        toLineData(pts),
                         {
                             color,
-                            lineWidth: st.width,
-                            lineStyle:
-                                o.kind === 'dashed'
-                                    ? LineStyle.Dashed
-                                    : LineStyle.Solid,
-                            lineType:
-                                st.plot === 'step'
-                                    ? LineType.WithSteps
-                                    : LineType.Simple,
-                            crosshairMarkerVisible: false,
-                            ...(st.plot === 'circles'
-                                ? {
-                                      lineVisible: false,
-                                      pointMarkersVisible: true,
-                                      pointMarkersRadius: 1.5,
-                                  }
-                                : {}),
-                            ...labelOpts,
-                            ...priceFormatOpt,
+                            width: st.width,
+                            dashed: o.kind === 'dashed',
+                            plot: st.plot,
+                            extraOptions: { ...labelOpts, ...priceFormatOpt },
                         },
-                        pane,
                     );
-                    s.setData(toLineData(pts));
                 }
                 indSeriesRef.current.push(
                     s as ISeriesApi<'Line' | 'Histogram'>,
@@ -1773,6 +1878,59 @@ export function CandleChart({
         candleSeriesRef.current?.priceScale().applyOptions({ autoScale: true });
         chart.timeScale().fitContent();
     };
+
+    // 與圖例列「成交」、工具列「明細」同一條件：不能下單的圖表（指數、組合）不畫也不留清單。
+    // 權證也先不畫：對帳後的權證委託可能標成 STK，和 WRT 圖的投影範圍對不上，會少畫又不顯示缺漏
+    const fillsEnabled = !isCombo && !!orderMarket && !warrant;
+    // 標記被外面收起（工作區改成隱藏／移除、換成不能畫成交的商品）時一併關掉設定面板：
+    // 不然 aria-expanded 還是開著，恢復顯示時面板會自己彈出來。只在「顯示 → 不顯示」那一下關，
+    // 隱藏中按設定（先交回 on、工作區稍後才回傳）不受影響
+    const fillsShown = showFills && fillsEnabled;
+    const [fillsShownBefore, setFillsShownBefore] = useState(fillsShown);
+    if (fillsShownBefore !== fillsShown) {
+        setFillsShownBefore(fillsShown);
+        if (fillsShownBefore) setFillSettingsOpen(false);
+    }
+    const fillStyle = useChartFillStyle();
+    // 全部帳戶：同一市場（股票 → 證券、期貨／選擇權 → 期貨）的所有可交易帳戶，合併成點、明細逐筆保留帳戶
+    const fillScope = useChartFillScope();
+    const fillColorMode = useChartFillColor();
+    const fillShape = useChartFillShape();
+    const fillBuy = useChartFillBuy();
+    const fillSell = useChartFillSell();
+    // 進出點的顏色：預設藍買橘賣，和 K 棒的紅綠分開（設定可改回同 K 棒）
+    // 深淺色組看標籤底色的亮度：自訂主題的起始底色是深色、面板卻改成淺色時也挑對
+    const fillColors = chartFillColors((isLightColor(colors.labelBg) ?? baseMode(themeSettings) === 'light') ? 'light' : 'dark', colors, fillColorMode, { buy: fillBuy, sell: fillSell });
+    const fillAccounts = fillScope === 'all' ? orderAccountView.eligible : undefined;
+    const fillContext = `${contract.security_type}:${contract.exchange}:${contract.code}:${contract.target_code}|${tf.minutes}|${dayOnly}|${currentProtectionEnv()}`;
+    // 和歷史載入的 loadKey 同一種寫法（main 改成 contractLinkKey＋時段鍵）
+    const fillBarsKey = `${contractLinkKey(contract)}|${tf.minutes}|${sessionKey}`;
+    // 換組時先清圖再抓歷史：K 棒回來前不能說成「沒有成交」（同組重載保留舊 K 棒，不算）
+    const fillBarsLoading = drawnKeyRef.current !== fillBarsKey || (loading && barsRef.current.length === 0);
+    const fillListId = useId();
+    const fillView = useChartFills({
+        chartRef, seriesRef: candleSeriesRef, trades, contract, account: orderAccountView.active, accounts: fillAccounts,
+        bars: barsRef.current, dataVersion, minutes: tf.minutes, dayOnly, visible: showFills && fillsEnabled,
+        ready: fillsReady && drawnKeyRef.current === fillBarsKey, retain: fillsRetain, env: fillsEnv,
+        context: fillContext, style: fillStyle, shape: fillShape, priceDecimals: ohlcDecimals, up: fillColors.buy, down: fillColors.sell, labelBg: colors.labelBg,
+        // 成交標籤避開最高／最低標記
+        avoid: () => highLowAvoid(highLowRef.current?.marks() ?? [], chartRef.current?.paneSize() ?? { width: 0, height: 0 }),
+    });
+    // 不要在 handler 裡直接用 fillView：V8 同一 scope 的閉包共用 context，會讓這次 render 的所有 handler 留住整份成交
+    const fillFocusRef = useRef(fillView.focusBar);
+    fillFocusRef.current = fillView.focusBar;
+    // 成交明細缺漏（數量對不上）也當成未確認，處置一律是重新讀回委託。來源本身還沒確認時先講來源
+    // （例如連線尚未就緒），來源確認了、明細對不上才講缺漏。
+    const fillsOk = fillsReady && !fillView.incomplete;
+    const fillGap = fillsReady && fillView.incomplete;
+    const fillNote = fillGap ? '成交待對帳：成交明細缺漏' : fillsNote;
+    const fillHint = fillGap ? REFRESH_HINT : fillsHint ?? REFRESH_HINT;
+    // 明細筆數含圖上沒有對應 K 棒的成交（清單一起列）
+    const fillCount = fillsOk && !fillBarsLoading ? fillView.fills.length + fillView.unplaced.length : '…';
+    // 保留中：圖上畫的是上次確認的淡色標記，明細不列
+    const fillPendingNote = `${fillNote ?? '成交待確認'}${fillView.retained ? '（顯示的是上次確認的成交）' : ''}`;
+    // 有範圍才提示待確認；斷線時帳戶暫時解析不出來、但圖上畫著保留的淡色標記，也要提示
+    const fillScoped = !!fillAccounts || !!orderAccountView.active || fillView.retained;
 
     // draw working-order price lines (buy=up color / sell=down color)
     const orderKey = JSON.stringify(
@@ -2091,7 +2249,7 @@ export function CandleChart({
                 title:
                     t.kind === 'alert'
                         ? '警示'
-                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`,
+                        : `${t.kind === 'stop' ? '停損' : '停利'}${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}${pairedOf(t) ? ' OCO' : ''}`,
             }),
         );
         return () => {
@@ -2338,6 +2496,14 @@ export function CandleChart({
             </div>
         </div>
     ) : null;
+    const fillTip = showFills && fillsEnabled && !fillListOpen && shownMode === 'observe' && !drawings.tool && fillView.hoveredFills.length > 0;
+    // 換根或提示框消失時，停留夠久的那根才寫進 lastFillBarRef
+    const tipTime = fillTip ? fillView.hoveredFills[0]!.time : null;
+    if ((tipBarRef.current?.time ?? null) !== tipTime || (fillTip && tipBarRef.current?.scope !== fillView.scope)) {
+        const tip = tipBarRef.current, now = performance.now();
+        if (tip && now - tip.since >= FILL_DWELL_MS) lastFillBarRef.current = tip;
+        tipBarRef.current = tipTime === null ? null : { scope: fillView.scope, time: tipTime, since: now };
+    }
     return (
         <div className={styles.wrap}
             onPointerDownCapture={() => { if (panelService && panelId) panelService.focus(panelId); }}
@@ -2352,30 +2518,66 @@ export function CandleChart({
                         {t.label}
                     </button>
                 ))}
-                {(canDayOnly || isUs) && (
+                {canDayOnly && !isUs && (
                     // 單一切換鈕 — 工具列寬度吃緊，不另開「全盤」鈕與分隔線，
-                    // 窄面板才不會提早折行。台股期選：亮＝僅日盤；美股沿用同一
-                    // 顆：亮＝只看一般盤（預設），熄＝含盤前盤後
+                    // 窄面板才不會提早折行。台股期選：亮＝僅日盤
                     <button
                         className={styles.tfBtn[sessionBtn.active ? 'active' : 'normal']}
                         title={sessionBtn.title}
                         aria-pressed={sessionBtn.active}
-                        data-testid={isUs ? 'us-session-toggle' : undefined}
                         onClick={() => pickSessionMode(sessionBtn.next)}
                     >
                         {sessionBtn.label}
                     </button>
                 )}
+                {isUs && (
+                    // 美股盤別：同一個位置的一顆鈕，顯示目前盤別，點開選單五選一
+                    // （與走勢圖的時段選單同一組選項）。一般盤以外亮起
+                    <span className={styles.sessionMenuWrap}>
+                        <button
+                            className={styles.tfBtn[sessionBtn.active ? 'active' : 'normal']}
+                            title={sessionBtn.title}
+                            aria-haspopup='menu'
+                            aria-expanded={usSessionMenuOpen}
+                            data-testid='us-session-toggle'
+                            onClick={() => setUsSessionMenuOpen((v) => !v)}
+                        >
+                            {sessionBtn.label}
+                        </button>
+                        {usSessionMenuOpen && (
+                            <>
+                                <span className={styles.legendMenuBackdrop} onClick={() => setUsSessionMenuOpen(false)} />
+                                <span className={styles.sessionMenu} role='menu' aria-label='時段'>
+                                    {US_CHART_SESSIONS.map((m) => (
+                                        <button
+                                            key={m.key}
+                                            role='menuitemradio'
+                                            aria-checked={usPick === m.key}
+                                            className={styles.sessionMenuItem[usPick === m.key ? 'active' : 'normal']}
+                                            title={m.title}
+                                            onClick={() => {
+                                                setUsSessionMenuOpen(false);
+                                                pickSessionMode(usChartSessionValue(m.key));
+                                            }}
+                                        >
+                                            {m.label}
+                                        </button>
+                                    ))}
+                                </span>
+                            </>
+                        )}
+                    </span>
+                )}
                 {usExtended && usExtLiveOnly && (
-                    // SDK 沒回盤前盤後歷史時才標：明白標出來，不讓人以為圖上就是完整的盤前盤後；
+                    // SDK 沒回延長時段歷史時才標：明白標出來，不讓人以為圖上就是完整的延長時段；
                     // 有歷史（usExtendedHistory）就不顯示，同 intraday-chart
                     <span
                         className={styles.tfBtn.normal}
                         style={{ cursor: 'default' }}
                         data-testid='us-extended-note'
-                        title='SDK 的歷史只有一般盤；盤前盤後只畫 App 開著時收到的成交，之前的不會出現'
+                        title='SDK 的歷史只有一般盤；盤前、盤後、夜盤只畫 App 開著時收到的成交，之前的不會出現'
                     >
-                        盤前盤後僅即時
+                        延長時段僅即時
                     </span>
                 )}
                 <button
@@ -2470,6 +2672,22 @@ export function CandleChart({
                         contractLabel={`${contract.code}${(contract as { name?: string }).name ? ` ${(contract as { name?: string }).name}` : ''}`}
                     />
                 )}
+                {fillsEnabled && <>
+                    {showFills && <button className={styles.tfBtn[fillListOpen ? 'active' : 'normal']}
+                        aria-label={`成交明細 ${fillCount}`} aria-expanded={fillListOpen} aria-controls={fillListOpen ? fillListId : undefined}
+                        onPointerDownCapture={drawings.onInteraction} onKeyDownCapture={drawings.onInteraction}
+                        onClick={() => {
+                            // 打開時標示最近查看的那根（用過就忘；滑鼠還停在那根、已停夠久時就是那根，例如用鍵盤按「明細」）；關掉時一併取消
+                            const tip = tipBarRef.current;
+                            fillFocusRef.current(fillListOpen ? null : tip && performance.now() - tip.since >= FILL_DWELL_MS ? tip : lastFillBarRef.current);
+                            lastFillBarRef.current = tipBarRef.current = null;
+                            setFillListOpen(!fillListOpen);
+                        }}
+                        title={fillsOk ? '已載入 K 線範圍內的逐筆成交' : `${fillPendingNote}。${fillView.retained ? '確認前不列明細' : '確認前不顯示標記'}；${fillHint}。`}>
+                        明細 {fillCount}
+                    </button>}
+                    {showFills && !fillsOk && fillScoped && <span className={fillStyles.pendingNote} role='status' title={fillHint}>{fillPendingNote}</span>}
+                </>}
                 <button
                     className={
                         styles.indicatorBtn[
@@ -2485,12 +2703,25 @@ export function CandleChart({
                         instances={instances}
                         onAdd={addIndicator}
                         onClose={() => setPickerOpen(false)}
+                        fills={fillsEnabled ? {
+                            added: fills !== 'off', colors: fillColors,
+                            // 和圖例列一樣，動到成交標記就先解除點價武裝（對話框關掉後點圖不會下單）
+                            onOpen: () => {
+                                drawings.onInteraction();
+                                setPickerOpen(false);
+                                setClickShield(true);
+                                openFillSettings();
+                            },
+                            // 「移除」消失後整列按鈕移到游標下：遮罩接住雙擊的第二下，不會剛移除又加回來
+                            onRemove: () => { drawings.onInteraction(); setClickShield(true); setFillsClosing('off'); },
+                        } : undefined}
                         onSaveDefaults={panelService ? () => {
                             saveInstances(savedInstances);
                             notify({ kind: 'info', title: '已儲存指標預設', body: '新圖與回測圖表使用此設定；其他現有面板維持原設定。' });
                         } : undefined}
                     />
                 )}
+                {clickShield && createPortal(<div className={fillStyles.clickShield} data-click-shield='' aria-hidden />, document.body)}
                 {settingsInst && (
                     <IndicatorSettingsModal
                         inst={settingsInst}
@@ -2511,6 +2742,10 @@ export function CandleChart({
             <div className={styles.chartRow}>
             <ChartDrawingTools api={drawings} />
             <div ref={hostRef} className={styles.chartHost}>
+                {fillTip && <ChartFillDetails
+                    fills={fillView.hoveredFills} bar={fillView.hoveredBar} accountId={orderAccountView.active?.account_id} allAccounts={!!fillAccounts}
+                    privacy={privacy} up={fillColors.buy} down={fillColors.sell} decimalsFor={ohlcDecimals} tooltip compact={hostWidth > 0 && hostWidth < 380} dateless={hostWidth > 0 && hostWidth < 380 && tf.minutes < 1440}
+                />}
                 {loading && (
                     <div className={styles.emptyMsg}>
                         <AsyncStatus phase='loading' text={`載入 ${tf.label} K 線…`} className={panel.mono} />
@@ -2527,7 +2762,8 @@ export function CandleChart({
                     modeHintEl ||
                     workingOrders.length > 0 ||
                     triggers.length > 0 ||
-                    instances.length > 0) && (
+                    instances.length > 0 ||
+                    (fillsEnabled && fills !== 'off')) && (
                     <div className={styles.triggerList}>
                         {showOhlc && (
                             <OhlcLegend
@@ -2537,6 +2773,50 @@ export function CandleChart({
                                 width={hostWidth}
                                 colors={colors}
                             />
+                        )}
+                        {/* 成交圖例列排在武裝提示之前：按它會解除武裝、提示收起，排在後面的話整列上移，
+                            第一下落空、再按就按到移上來的委託列 CANCEL 或觸價 × */}
+                        {fillsEnabled && fills !== 'off' && (
+                            // 成交標記的圖例列（同指標）：名稱或齒輪開設定、眼睛暫時隱藏、× 從這張圖移除（從「指標」加回）。
+                            // 操作前先解除點價武裝；控制鈕一直顯示，第一次用的人才看得到設定在哪
+                            // 隱藏時整列不變淡（圖示會淡到找不到），只把名稱轉灰、眼睛換成劃掉的。
+                            // data-drawing-overlay：這列在圖表區裡，按在上面的那一下屬於它，不能被委託線拖曳或畫圖工具接走
+                            <div ref={setFillLegendEl} data-fills-legend data-drawing-overlay='' className={styles.legendItem.normal}
+                                onPointerDownCapture={drawings.onInteraction} onKeyDownCapture={drawings.onInteraction}>
+                                <button type='button' className={`${styles.legendLabel} ${fillStyles.legendFocus} ${showFills ? fillStyles.legendName : fillStyles.muted}`}
+                                    aria-haspopup='dialog' aria-expanded={fillSettingsOpen} title='實際成交標記：點一下設定形狀、標籤與顏色'
+                                    onClick={toggleFillSettings}>
+                                    成交
+                                </button>
+                                {showFills && (
+                                    // 只有形狀上色，「買」「賣」兩字用前景色：自選的淺色也讀得到
+                                    <span className={styles.legendVals} aria-hidden>
+                                        <span className={styles.legendVal}><FillShapeIcon shape={fillShape} side='buy' color={fillColors.buy} />買</span>
+                                        <span className={styles.legendVal}><FillShapeIcon shape={fillShape} side='sell' color={fillColors.sell} />賣</span>
+                                    </span>
+                                )}
+                                {showFills && <span className={fillStyles.muted}>{fillCount} 筆</span>}
+                                <span className={fillStyles.legendCtrls}>
+                                    <button type='button' className={fillCtrl} aria-label={showFills ? '隱藏成交標記' : '顯示成交標記'} title={showFills ? '隱藏' : '顯示'}
+                                        onClick={() => setFillsClosing(showFills ? 'hidden' : 'on')}>
+                                        {showFills ? <Eye aria-hidden className={icon.sm} /> : <EyeOff aria-hidden className={icon.sm} />}
+                                    </button>
+                                    <button type='button' className={fillCtrl} aria-label='成交標記設定' title='設定' aria-haspopup='dialog'
+                                        aria-expanded={fillSettingsOpen} onClick={toggleFillSettings}>
+                                        <Settings2 aria-hidden className={icon.sm} />
+                                    </button>
+                                    <button type='button' className={fillCtrl} aria-label='移除成交標記' title='移除（之後可從「指標」加回來）'
+                                        onClick={() => { setClickShield(true); setFillsClosing('off'); }}>
+                                        <X aria-hidden className={icon.sm} />
+                                    </button>
+                                </span>
+                            </div>
+                        )}
+                        {fillSettingsOpen && fillsEnabled && showFills && fillLegendEl && (
+                            <Popover anchor={fillLegendEl} label='成交標記設定' onClose={() => setFillSettingsOpen(false)} onInteraction={drawings.onInteraction}>
+                                <ChartFillSettings shape={fillShape} style={fillStyle} color={fillColorMode} scope={fillScope} colors={fillColors}
+                                    custom={{ buy: fillBuy, sell: fillSell }} account={chartAccountLabel(orderAccountView)} returnTo={fillLegendEl} />
+                            </Popover>
                         )}
                         {modeHintEl}
                         {mainLegendInsts.map((inst) =>
@@ -2580,7 +2860,7 @@ export function CandleChart({
                                                     onOrdersChangedRef.current?.();
                                                 })
                                                 .catch((e) =>
-                                                    notify({
+                                                    notify(isNoTradePermissionError(e) ? noTradePermissionNotice('刪單') : {
                                                         kind: 'err',
                                                         title: isCancelUnconfirmed(e) ? '刪單未確認' : '刪單失敗',
                                                         body:
@@ -2610,6 +2890,16 @@ export function CandleChart({
                                     {fmtPrice(t.price)}
                                     {t.kind !== 'alert' &&
                                         ` ${t.action === 'Buy' ? '買' : '賣'}${t.quantity}${t.orderLot === 'IntradayOdd' ? '股' : ''}`}
+                                    {pairedOf(t) && (
+                                        <span title={`與${pairedOf(t)!.kind === 'stop' ? '停損' : '停利'} ${fmtPrice(pairedOf(t)!.price)} 配成二擇一：一邊成交後，另一邊自動扣掉成交的數量`}>
+                                            {' '}OCO
+                                        </span>
+                                    )}
+                                    {t.ocoLock && (
+                                        <span title='另一邊已觸發，等它的成交結果再扣掉對應數量，這段期間不會觸發'>
+                                            {' '}等另一邊成交
+                                        </span>
+                                    )}
                                     {t.suspended && (
                                         <span title={t.suspended}> 未啟用</span>
                                     )}
@@ -2669,6 +2959,11 @@ export function CandleChart({
             </div>
             <ChartObjectList api={drawings} />
             </div>
+            {showFills && fillsEnabled && fillListOpen && <ChartFillDetails id={fillListId}
+                fills={fillView.fills} unplaced={fillView.unplaced} accountId={orderAccountView.active?.account_id} allAccounts={!!fillAccounts} retained={fillView.retained}
+                privacy={privacy} up={fillColors.buy} down={fillColors.sell} pending={!fillsOk} note={fillView.retained ? fillPendingNote : fillNote} hint={fillHint} barsLoading={fillBarsLoading}
+                focus={fillView.focus} onClearFocus={fillView.clearFocus} decimalsFor={ohlcDecimals}
+            />}
         </div>
     );
 }

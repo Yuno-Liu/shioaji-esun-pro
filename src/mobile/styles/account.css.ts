@@ -214,7 +214,7 @@ export const tone = styleVariants({
     normal: {},
     muted: { color: vars.color.mutedForeground },
     accent: { color: vars.color.accent },
-    good: { color: vars.color.success },
+    good: { color: vars.color.ok },
     warn: {},
     bad: { color: vars.color.danger },
 });
@@ -226,7 +226,7 @@ export const warnIcon = style({
     height: '0.875rem',
     marginRight: SPACE.s1,
     verticalAlign: '-0.125rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });
 
 export const note = style({
@@ -239,7 +239,7 @@ export const note = style({
 export const warning = style({
     margin: `${SPACE.s2} 0`,
     padding: `0 0 0 ${SPACE.s2}`,
-    borderLeft: `3px solid ${vars.color.amber}`,
+    borderLeft: `3px solid ${vars.color.warning}`,
     ...TEXT.footnote,
     color: vars.color.foreground,
 });
@@ -402,7 +402,8 @@ export const switchThumb = style({
     transform: 'translateX(0)',
     transition: `transform ${DUR.thumb}ms ${EASE.sheet}`,
     selectors: {
-        [`${switchButton}[aria-checked="true"] &`]: { transform: 'translateX(20px)' },
+        // 強調色可能接近白（標準深色）：開啟時拇指用強調色上的字色，軌道與拇指才分得開
+        [`${switchButton}[aria-checked="true"] &`]: { transform: 'translateX(20px)', background: vars.color.accentForeground },
     },
     '@media': {
         [REDUCED_MOTION]: { transition: 'none' },
@@ -474,8 +475,8 @@ export const lockedOnBadge = style({
     marginLeft: SPACE.s1,
     padding: '1px 6px',
     borderRadius: RADIUS.sm,
-    border: `1px solid ${vars.color.success}`,
-    color: vars.color.success,
+    border: `1px solid ${vars.color.borderBright}`,
+    color: vars.color.foreground,
     ...TEXT.caption,
     whiteSpace: 'nowrap',
     verticalAlign: 'middle',
@@ -529,7 +530,7 @@ export const badge = style({
 });
 
 /** 警示徽章：amber 框線＋foreground 文字（§4.8 規則 4） */
-export const badgeWarn = style({ borderColor: vars.color.amber, color: vars.color.foreground });
+export const badgeWarn = style({ borderColor: vars.color.warning, color: vars.color.foreground });
 
 export const toggleRow = style([focusRing, {
     display: 'flex',

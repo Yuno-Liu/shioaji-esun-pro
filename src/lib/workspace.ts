@@ -3,6 +3,7 @@
 import type { LayoutItem } from 'react-grid-layout';
 import { isLinkGroup, LINK_GROUPS, type LinkGroupId } from './flash-link';
 import { decodeQuoteBoardFields, encodeQuoteBoardFields } from './quote-board-fields';
+import { parseChartSessionMode, parseIntradaySessionMode } from './intraday-session';
 
 // 版面座標底座（儲存基準）：288 欄 = 傳統 24 欄 × 12。
 // - 撰寫/舊存檔仍是 24 欄語意，載入時 ×12 無損升階
@@ -77,7 +78,8 @@ export type BlockType =
     | 'signals'
     | 'optpnl'
     | 'backtest'
-    | 'assistant';
+    | 'assistant'
+    | 'broadcast';
 
 // 'industries' 區塊已移出市場脈動（產業地圖歸產業全景面板）— 舊存檔的
 // 'industries' 值由面板端讀時過濾、權重按比例併入其餘區塊
@@ -129,8 +131,10 @@ export interface Block {
     wallRows?: number;
     // 時段選擇（issue #73）— K 線全盤/僅日盤、當日走勢自動/日盤/夜盤，
     // 跟版面一起持久化；缺省 = 全盤 / 自動
-    chartSession?: 'all' | 'day' | 'ext';
-    intradaySession?: 'auto' | 'day' | 'night' | 'ext';
+    // 美股的盤別（全時段 ext／盤前 pre／盤後 after／夜盤 overnight）也存在這兩欄，
+    // 一般盤是各自的預設值（見 us-chart-session）
+    chartSession?: import('./intraday-session').ChartSessionMode;
+    intradaySession?: import('./intraday-session').IntradaySessionMode;
     // K 線週期（#331）— 跟版面一起持久化；缺省 = 5m
     chartInterval?: ChartInterval;
     // K 線圖下單設定（#204，每市場一組）— 跟版面一起持久化
@@ -139,6 +143,8 @@ export interface Block {
     chartOhlc?: boolean;
     // 可見範圍最高／最低標記（#240）— false = 隱藏；缺省 = 顯示
     chartHighLow?: boolean;
+    // 實際成交標記；缺省 = 顯示，false = 隱藏（圖例列留著），'off' = 已移除（從「指標」加回）。逐筆成交不存進工作區。
+    chartFills?: boolean | 'off';
     // 報價欄自訂欄位（顯示哪些格子、區塊與格子的順序；指數與個股各一組）— 缺省 = 預設
     quoteBoard?: import('./quote-board-fields').QuoteBoardFieldsConfig;
     // 產業鏈資金流向的視圖／類型、持股族群的呈現／分組（內建版面可指定）—
@@ -147,6 +153,8 @@ export interface Block {
     chainKind?: ChainKind;
     holdingForm?: HoldingForm;
     holdingGrouping?: import('./portfolio-sector').Grouping;
+    // 語音播報面板要播報的商品代碼 — 每個面板各一份，跟版面一起持久化
+    broadcastCodes?: string[];
 }
 
 export const CHAIN_VIEWS = ['rank', 'rotation', 'heat'] as const;
@@ -246,6 +254,7 @@ export type SessionConfigPatch = Partial<
         | 'chartOrder'
         | 'chartOhlc'
         | 'chartHighLow'
+        | 'chartFills'
         | 'quoteBoard'
         | 'chainView'
         | 'chainKind'
@@ -279,9 +288,8 @@ export function popoutSessionParam(block: Block): Record<string, string> {
 export function popoutSessionFromQuery(q: URLSearchParams): SessionConfigPatch {
     const v = q.get('session');
     return {
-        chartSession: v === 'all' || v === 'day' || v === 'ext' ? v : undefined,
-        intradaySession:
-            v === 'auto' || v === 'day' || v === 'night' || v === 'ext' ? v : undefined,
+        chartSession: parseChartSessionMode(v),
+        intradaySession: parseIntradaySessionMode(v),
         chartInterval: isChartInterval(q.get('interval'))
             ? (q.get('interval') as ChartInterval)
             : undefined,
@@ -436,8 +444,8 @@ export const BLOCK_META: Record<
         defaultSize: { w: 8, h: 8, minW: 6, minH: 6 },
     },
     chips: {
-        label: '籌碼資訊',
-        description: '法人買賣超與籌碼動向',
+        label: '信用與交易資格',
+        description: '處置／警示、當沖資格、融資券成數與餘額、可借券源',
         category: 'account',
         pinnable: true,
         singleton: false,
@@ -613,6 +621,16 @@ export const BLOCK_META: Record<
         pinnable: false,
         singleton: true,
         defaultSize: { w: 7, h: 14, minW: 5, minH: 9 },
+    },
+    broadcast: {
+        label: '語音播報',
+        description: '指定商品，創新高／破新低／漲跌停時語音播報',
+        category: 'tools',
+        pinnable: false,
+        // singleton：語音播報是 app 級能力，事件來源（成交／條件單／通知）是全域的。
+        // 多個面板各有一份設定會互相衝突 → 只有一個全域設定中心。
+        singleton: true,
+        defaultSize: { w: 8, h: 14, minW: 6, minH: 8 },
     },
 };
 

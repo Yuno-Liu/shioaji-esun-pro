@@ -220,7 +220,7 @@ const dotBase = style({
     width: '8px',
     height: '8px',
     borderRadius: '50%',
-    background: vars.color.amber,
+    background: vars.color.warning,
     boxShadow: `0 0 0 1.5px ${vars.color.panel}`,
 });
 

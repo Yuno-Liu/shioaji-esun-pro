@@ -26,10 +26,12 @@ const buttonBase = style([pressable, {
 
 /** 實心按鈕：1rem 小字 → inkStrong 疊黑（深色白字／accent 5.80、白字／紅 6.69） */
 const filledButton = { borderColor: 'transparent', color: '#ffffff' } as const;
+/** accent 實心的字色隨強調色深淺（同 primitives fill.accent） */
+const accentButton = { borderColor: 'transparent', color: vars.color.accentForeground } as const;
 
 export const button = styleVariants({
     neutral: [buttonBase, { background: vars.color.panelRaised }],
-    primary: [buttonBase, fill.accent.strong, filledButton],
+    primary: [buttonBase, fill.accent.strong, accentButton],
     danger: [buttonBase, fill.danger.strong, filledButton],
     ghost: [buttonBase, { background: 'transparent', borderColor: 'transparent' }],
 });
@@ -159,7 +161,7 @@ const slideHandleBase = style({
 });
 
 export const slideHandle = styleVariants({
-    neutral: [fill.accent.large, slideHandleBase],
+    neutral: [fill.accent.large, slideHandleBase, { color: vars.color.accentForeground }],
     buy: [fill.up.large, slideHandleBase],
     sell: [fill.down.large, slideHandleBase],
     danger: [fill.danger.large, slideHandleBase],
@@ -187,5 +189,5 @@ export const slideDisabledReason = style({
 export const slideReasonIcon = style({
     flex: '0 0 auto',
     marginTop: '0.15em',
-    color: vars.color.amber,
+    color: vars.color.warning,
 });

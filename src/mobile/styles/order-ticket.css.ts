@@ -296,7 +296,7 @@ export const priceType = style({
 export const deviation = style([footnote, {
     ...NUMERIC,
     padding: `${SPACE.s1} 0 ${SPACE.s1} ${SPACE.s2}`,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 }]);
 
 // ---- 資訊（中性島兩欄） ----
@@ -381,7 +381,7 @@ const statusBase = style({
 /** 第一個停用原因：文字「⚠ ＋原因」，前方 3px amber 條 */
 export const problem = style([statusBase, {
     paddingLeft: SPACE.s2,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 }]);
 
 export const feedback = styleVariants({

@@ -59,7 +59,7 @@ const chipBase = style({
 
 const TONE_BORDER = {
     neutral: vars.color.borderBright,
-    warn: vars.color.amber,
+    warn: vars.color.warning,
     danger: vars.color.danger,
     up: vars.color.up,
     down: vars.color.down,
@@ -169,7 +169,7 @@ export const value = style({
 
 /** 停資、停券、處置等需要注意的值：左側 amber／danger 條＋文字（不只靠顏色） */
 export const valueTone = styleVariants({
-    warn: { boxShadow: `inset 3px 0 0 ${vars.color.amber}`, paddingLeft: SPACE.s1_5 },
+    warn: { boxShadow: `inset 3px 0 0 ${vars.color.warning}`, paddingLeft: SPACE.s1_5 },
     danger: { boxShadow: `inset 3px 0 0 ${vars.color.danger}`, paddingLeft: SPACE.s1_5 },
 });
 

@@ -75,7 +75,7 @@ import { esunStockLegProblem } from '../../lib/order-route';
 import { creditExitLabel, stockExitFor, type CreditExitCond } from '../../lib/stock-exit-cond';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../../lib/trade';
 import { discountText, type TradingCostSettings } from '../../lib/trading-cost-settings';
-import { RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type TradingQueryStatus } from '../../lib/trading-state';
+import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type TradingQueryStatus } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Action } from '../../lib/types/order';
 import type { Account, AccountedPosition, Position, StockPosition } from '../../lib/types/portfolio';
@@ -109,6 +109,7 @@ import { RouteBadge } from '../components/route-badge';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
 import { useResumeGate } from '../hooks/use-resume-gate';
+import { notStarted } from '../lib/errors';
 import { batchSummaryText, runBatchExit, type BatchExitItem, type BatchItemState } from '../lib/batch-exit';
 import { abortBatchExit, BATCH_STOPPED, isBatchExitActive, subscribeBatchExit } from '../lib/batch-exit-auth';
 import { navigate } from '../lib/hash-router';
@@ -155,6 +156,7 @@ export const POSITIONS_TEXT = {
     accountNotTradable: '持倉帳戶目前不可交易（未簽署）',
     marketMismatch: '持倉單位與帳戶市場不符，未送出委託',
     badQuantity: '持倉數量或方向不明，未送出委託',
+    reconciling: '此持倉待對帳，請先更新持倉再平倉；未送出委託',
     noContract: '商品資料（含漲跌停價）尚未載入，暫時無法平倉',
     contractMismatch: '商品與持倉帳戶市場不符，未送出委託',
     warrantOddLot: '權證沒有零股，未滿一張的部分無法平倉，未送出委託',
@@ -228,6 +230,8 @@ export type ClosePlan =
 export function closePlanFor(p: AccountedPosition, contract: ContractInfo | undefined): ClosePlan | string {
     const account = p.account;
     if (!account || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) return POSITIONS_TEXT.noAccount;
+    // 成交尚未確認是否已計入這筆持倉（上游 v0.1.62）：數量不可信，更新持倉前不平倉（同桌面 blockIfReconciling）
+    if (p.reconcileReason) return POSITIONS_TEXT.reconciling;
     if (!canTrade(account)) return POSITIONS_TEXT.accountNotTradable;
     const stock = isStockPosition(p);
     if ((stock ? 'S' : 'F') !== account.account_type) return POSITIONS_TEXT.marketMismatch;
@@ -286,12 +290,19 @@ export function closeBeforeSend(account?: Pick<Account, 'broker_id'> | null): vo
     assertResumeReady({ allowStale: getResumeGate().staleAcknowledged });
 }
 
+/** 確認面板開著時也可能變成待對帳：真正送出前再查一次同帳戶、同商品、同條件的持倉（同桌面 blockIfReconciling） */
+function assertNotReconciling(plan: ClosePlan): void {
+    const cond = plan.kind === 'stock' ? plan.orderCond ?? 'Cash' : null;
+    if (getTradingState().positions.some(p => p.reconcileReason && p.account && accountKeyOf(p.account) === accountKeyOf(plan.account)
+        && (p.code === plan.contract.code || p.code === plan.contract.target_code) && (isStockPosition(p) ? p.cond ?? 'Cash' : null) === cond)) throw notStarted(POSITIONS_TEXT.reconciling);
+}
+
 /** 依平倉方式呼叫 src/lib（lib 內部會開確認面板，確認只出現一次） */
 export async function executeClose(plan: ClosePlan): Promise<void> {
     // 玉山環境切換中不送玉山帳戶（永豐照常）；平倉流程（含 lib 確認面板）期間計入「委託送出中」，環境切換因此擋下
     assertNoEnvSwitch(plan.account);
     const release = beginOrderDispatch();
-    const beforeSend = () => closeBeforeSend(plan.account);
+    const beforeSend = () => { closeBeforeSend(plan.account); assertNotReconciling(plan); };
     try {
         if (plan.kind === 'stock') {
             await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, beforeSend });

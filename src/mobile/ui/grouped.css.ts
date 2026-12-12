@@ -196,6 +196,6 @@ export const warnIcon = style({
     flex: '0 0 auto',
     width: '0.875rem',
     height: '0.875rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
     alignSelf: 'center',
 });

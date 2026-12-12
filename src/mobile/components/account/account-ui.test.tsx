@@ -136,10 +136,10 @@ describe('account styles (static)', () => {
         expect(src).not.toMatch(/transition: `(left|width|background) /);
     });
 
-    it('no iOS 15.4-incompatible CSS, no weight 800, no amber small text', () => {
+    it('no iOS 15.4-incompatible CSS, no weight 800, no warning-color small text', () => {
         expect(src).not.toMatch(/color-mix\(|:has\(|fontWeight: 800/);
-        // amber 文字色只出現在 warn 圖示（warnIcon）；其餘警示是框線／左側條
-        expect(src.match(/[\s{]color: vars\.color\.amber/g)).toHaveLength(1);
-        expect(src).toMatch(/export const warnIcon = style\(\{[^}]*color: vars\.color\.amber/);
+        // warning 文字色只出現在 warn 圖示（warnIcon）；其餘警示是框線／左側條
+        expect(src.match(/[\s{]color: vars\.color\.warning\b/g)).toHaveLength(1);
+        expect(src).toMatch(/export const warnIcon = style\(\{[^}]*color: vars\.color\.warning\b/);
     });
 });

@@ -58,7 +58,7 @@ describe('usRowView', () => {
         const snap = snapshot({ session: 'AfterHours', open: 189, high: 192, low: 188, close: 191.25, changePrice: 1.25, changeRate: 0.66, extClose: 192 });
         const v = usRowView(contract, undefined, snap, clock('overnight', '2026-11-25', D));
         expect(v.ext).toMatchObject({ session: 'AfterHours', closed: true });
-        const row = usWatchRowView(contract, undefined, snap, clock('overnight', '2026-11-25', D), null);
+        const row = usWatchRowView(contract, undefined, snap, clock('overnight', '2026-11-25', D));
         expect(row.ariaNote).toBe('盤後 192.00 +0.39%（已收盤）');
         expect(row.meta).toBeTruthy();
     });
@@ -87,11 +87,10 @@ describe('usRowView', () => {
 });
 
 describe('usWatchRowView：徽章', () => {
-    it('暫停交易與行情延遲／過時徽章進入 meta 與 ariaNote；Realtime 不顯示', () => {
-        const row = usWatchRowView({ ...contract, trading_suspended: true }, undefined, undefined, clock('regular'), 'Delayed');
-        expect(row.ariaNote).toBe('暫停交易，行情延遲');
-        expect(usWatchRowView(contract, undefined, undefined, clock('regular'), 'Stale').ariaNote).toBe('行情過時');
-        const plain = usWatchRowView(contract, undefined, undefined, clock('regular'), 'Realtime');
+    it('暫停交易徽章進入 meta 與 ariaNote；一般商品不顯示', () => {
+        const row = usWatchRowView({ ...contract, trading_suspended: true }, undefined, undefined, clock('regular'));
+        expect(row.ariaNote).toBe('暫停交易');
+        const plain = usWatchRowView(contract, undefined, undefined, clock('regular'));
         expect(plain.meta).toBeUndefined();
         expect(plain.ariaNote).toBeUndefined();
     });

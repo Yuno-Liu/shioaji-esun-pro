@@ -4,6 +4,7 @@ import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isCancelUnconfirmed } from '../lib/cancel-verification';
+import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -39,6 +40,8 @@ import {
     type AccountFallback,
     type MarketFilter,
     type ViewMode,
+    usInScope,
+    usScopeVisible,
 } from './bottom-dock-shared';
 import { orderStatusLabel } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
@@ -62,6 +65,13 @@ function statusBucket(t: Trade): Exclude<StatusFilter, 'all'> {
     if (remainingWorkingOrderQuantity(t) > 0) return 'active';
     if (st === 'Filled') return 'filled';
     return 'dead';
+}
+
+/** 台股委託列的 React key。SDK 1.8.1（!527）起，還沒拿到委託序號就被拒的單
+ *  （如 74009 非委託時間）每筆各自一列、序號都是空字串：用列表位置區分，
+ *  不讓多筆空序號共用同一個 key。 */
+export function twOrderRowKey(t: Trade, index: number): string {
+    return t.order.id || `idless:${index}:${t.contract.code}`;
 }
 
 /** 委託表的一列：台股 Trade 或美股（H 帳戶）Trade；美股數量價格是 decimal 字串 */
@@ -116,8 +126,8 @@ function FillRing({ t }: { t: Trade }) {
     const c = 2 * Math.PI * r;
     const color =
         st === 'Filled'
-            ? vars.color.success // ok 語彙同 statusChip.ok
-            : vars.color.amber;
+            ? vars.color.foreground // 成功不是顏色，同 statusChip.ok
+            : vars.color.warning;
     return (
         <svg width={14} height={14} viewBox='0 0 14 14' aria-hidden>
             <circle
@@ -227,7 +237,7 @@ export function OrderEditor({
                 });
                 onChanged();
             }).catch((err) =>
-                notify({
+                notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : {
                     kind: 'err',
                     ...mutationErrorNotice(err, field === 'qty' ? '改量' : '改價'),
                 }),
@@ -346,10 +356,12 @@ export function OrdersPane({
         });
     }, [trades, market, scopeKey, fallback]);
 
-    // 美股列：只篩期貨或選了單一台股帳戶時不顯示（H 帳戶不在帳戶範圍選單裡）
+    // 美股列：全部／美股 chip，且帳戶範圍是全部或該 H 帳戶（usInScope）；
+    // 篩證券／期貨或選了單一台股帳戶時不顯示
     const usRows = useMemo<OrderRow[]>(() => {
-        if (!us || market === 'F' || scopeKey) return [];
+        if (!us || !usScopeVisible(market, scopeKey)) return [];
         return us.trades
+            .filter(t => usInScope(t.account, market, scopeKey))
             .map((t): OrderRow => ({ kind: 'us', key: usOrderRowKey(t), ts: normTs(t.status.order_ts), t }))
             .sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
     }, [us, market, scopeKey]);
@@ -357,7 +369,7 @@ export function OrdersPane({
     const scopedCount = scoped.length + usRows.length;
 
     const allRows = useMemo<OrderRow[]>(() => {
-        const tw = [...scoped].reverse().map((t): OrderRow => ({ kind: 'tw', key: t.order.id, ts: normTs(t.status.order_ts), t }));
+        const tw = [...scoped].reverse().map((t, i): OrderRow => ({ kind: 'tw', key: twOrderRowKey(t, i), ts: normTs(t.status.order_ts), t }));
         return mergeNewestFirst(tw, usRows);
     }, [scoped, usRows]);
 
@@ -440,6 +452,7 @@ export function OrdersPane({
         } catch (error) {
             notify(isCancelUnconfirmed(error)
                 ? { title: '刪單未確認', kind: 'err', body: error.message }
+                : isNoTradePermissionError(error) ? noTradePermissionNotice('刪單')
                 : { kind: 'err', ...mutationErrorNotice(error, '刪單') });
         } finally {
             setCancelling(null);
@@ -588,11 +601,11 @@ export function OrdersPane({
         );
     };
 
-    const twTableRow = (t: Trade) => {
+    const twTableRow = (t: Trade, key: string) => {
                     const st = t.status.status;
                     return (
                         <tr
-                            key={t.order.id}
+                            key={key}
                             className={styles.clickableRow}
                             onClick={() => onSelectCode(t.contract.code)}
                             title='點擊連動圖表與下單面板'
@@ -726,17 +739,17 @@ export function OrdersPane({
             </thead>
             <tbody>
                 {list.map((r) =>
-                    r.kind === 'us' ? usTableRow(r.t, r.key) : twTableRow(r.t),
+                    r.kind === 'us' ? usTableRow(r.t, r.key) : twTableRow(r.t, r.key),
                 )}
             </tbody>
         </table>
     );
 
-    const twCard = (t: Trade) => {
+    const twCard = (t: Trade, key: string) => {
                 const st = t.status.status;
                 return (
                     <div
-                        key={t.order.id}
+                        key={key}
                         className={styles.cardRow}
                         onClick={() => onSelectCode(t.contract.code)}
                         title='點擊連動圖表與下單面板'
@@ -820,7 +833,7 @@ export function OrdersPane({
     const renderCards = (list: OrderRow[]) => (
         <div>
             {list.map((r) =>
-                r.kind === 'us' ? usCard(r.t, r.key) : twCard(r.t),
+                r.kind === 'us' ? usCard(r.t, r.key) : twCard(r.t, r.key),
             )}
         </div>
     );

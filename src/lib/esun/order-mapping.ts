@@ -574,6 +574,20 @@ export function esunAggregateDealSeq(orderId: string): string {
 }
 
 /**
+ * projectTradeDeal 的 floor 規則（委託列來自讀取，數量可能已含這筆成交）假設明細可能少於 deal_quantity；
+ * 玉山列的差額已由彙總成交補齊，直接相加會重複計入。先從彙總成交扣掉這筆的數量（扣到 0 就移除）。
+ * 沒有彙總成交的列原樣回傳。
+ */
+export function esunFloorDeals<T extends { seq: string; quantity: number }>(deals: readonly T[], orderId: string, quantity: number): T[] {
+    const agg = esunAggregateDealSeq(orderId);
+    return deals.flatMap(d => {
+        if (d.seq !== agg) return [d];
+        const rest = d.quantity - quantity;
+        return rest > 0 ? [{ ...d, quantity: rest }] : [];
+    });
+}
+
+/**
  * 列上的 esun_fills（bridge 本快取代次內經 MAT 套用的逐筆成交，依接收順序）→ App 單位的逐筆成交。
  * seq 用 mkt_seq_num（與 SSE 成交的 exchange_seq 相同），所以權威讀取或快取重建時重播的 SSE 成交
  * 會被 projectTradeDeal 當成重複。整股（ap_code 1、2）的股數必須是 1000 的倍數；缺序號、序號重複、

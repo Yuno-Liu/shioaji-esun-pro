@@ -37,18 +37,17 @@ const envBase = style({
 
 export const env = styleVariants({
     production: [envBase, {
-        backgroundColor: vars.color.danger,
+        backgroundColor: vars.color.dangerSolid,
         backgroundImage: inkLayer.large,
         color: '#ffffff',
     }],
     simulation: [envBase, {
         backgroundColor: vars.color.accent,
-        backgroundImage: inkLayer.large,
-        color: '#ffffff',
+        color: vars.color.accentForeground,
     }],
     unknown: [envBase, {
-        backgroundColor: vars.color.amber,
-        color: '#000000',
+        backgroundColor: vars.color.warning,
+        color: vars.color.warningSolidForeground,
     }],
 });
 

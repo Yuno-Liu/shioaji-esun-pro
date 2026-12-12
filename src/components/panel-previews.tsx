@@ -334,11 +334,11 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
     // 整零價差：上方兩張試算卡，下方左整股、右零股的共用價格梯
     oddspread: (
         <Frame>
-            <rect x='8' y='8' width='50' height='20' rx='2' fill={vars.color.success} fillOpacity='0.25' stroke={vars.color.success} strokeOpacity='0.8' />
+            <rect x='8' y='8' width='50' height='20' rx='2' fill={accent} fillOpacity='0.25' stroke={accent} strokeOpacity='0.8' />
             <rect x='62' y='8' width='50' height='20' rx='2' fill={muted} fillOpacity='0.15' />
             {[0, 1, 2, 3, 4].map((i) => (
                 <g key={i}>
-                    {i < 2 && <rect x='8' y={34 + i * 7} width='104' height='6' fill={vars.color.amber} fillOpacity='0.18' />}
+                    {i < 2 && <rect x='8' y={34 + i * 7} width='104' height='6' fill={vars.color.warning} fillOpacity='0.18' />}
                     <rect x={i < 3 ? 34 : 14} y={35 + i * 7} width={12 + i * 3} height='4' fill={i < 3 ? down : up} fillOpacity='0.75' />
                     <rect x='54' y={35 + i * 7} width='12' height='4' fill={muted} fillOpacity='0.5' />
                     <rect x='72' y={35 + i * 7} width={10 + ((i * 7) % 12)} height='4' fill={up} fillOpacity='0.75' />
@@ -775,6 +775,36 @@ export const PANEL_PREVIEWS: Record<BlockType, ReactNode> = {
             <rect x='8' y='10' width='64' height='16' rx='5' fill={muted} fillOpacity='0.2' />
             <rect x='48' y='32' width='64' height='16' rx='5' fill={accent} fillOpacity='0.35' />
             <rect x='8' y='54' width='52' height='14' rx='5' fill={muted} fillOpacity='0.2' />
+        </Frame>
+    ),
+    broadcast: (
+        <Frame>
+            {/* 喇叭 */}
+            <path
+                d='M10 30 h8 l10 -8 v32 l-10 -8 h-8 z'
+                fill={accent}
+                fillOpacity='0.35'
+            />
+            <path
+                d='M36 26 a12 12 0 0 1 0 24'
+                fill='none'
+                stroke={accent}
+                strokeWidth='2.5'
+                strokeLinecap='round'
+            />
+            <path
+                d='M44 18 a22 22 0 0 1 0 40'
+                fill='none'
+                stroke={accent}
+                strokeOpacity='0.45'
+                strokeWidth='2.5'
+                strokeLinecap='round'
+            />
+            {/* 播報清單 */}
+            <Ln x={62} y={20} w={50} color={up} o={0.8} />
+            <Ln x={62} y={32} w={42} />
+            <Ln x={62} y={44} w={48} color={down} o={0.8} />
+            <Ln x={62} y={56} w={36} />
         </Frame>
     ),
 };

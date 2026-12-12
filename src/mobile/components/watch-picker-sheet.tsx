@@ -68,7 +68,7 @@ export async function applyWatchPicks(
                     // hook 的 removeSymbol 在載入中、結構更新中或本機列表沒有這檔時直接返回、不丟錯：先檢查，不回報假的「已移出」。
                     // 目前清單排在最前面、之前沒有 await，wl 仍是按「完成」當下的狀態。
                     if (wl.loading || wl.structureBusy || !wl.items.some(i => rowKeyOf(i.contract) === key)) throw new Error('自選清單更新中，請稍後再試');
-                    await wl.removeSymbol(key);
+                    if (await wl.removeSymbol(key) === false) throw new Error('與伺服器同步時發生錯誤');
                 }
             } else if (c.add) {
                 await addWatchlistContracts(c.list.id, [contract]);

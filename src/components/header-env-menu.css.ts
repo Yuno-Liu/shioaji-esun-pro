@@ -151,7 +151,7 @@ const envTagBase = style({
 });
 
 export const envTag = {
-    sim: style([envTagBase, { color: vars.color.amber, borderColor: vars.color.amber }]),
+    sim: style([envTagBase, { color: vars.color.warning, borderColor: vars.color.warning }]),
     // 正式固定 danger 紅（不隨漲跌配色翻轉），與上游 prodBadge 一致
     prod: style([envTagBase, { color: vars.color.danger, borderColor: vars.color.danger, background: vars.color.dangerDim }]),
     unknown: style([envTagBase, { color: vars.color.foreground, borderColor: vars.color.borderBright, borderStyle: 'dashed' }]),
@@ -215,8 +215,8 @@ const brokerTagBase = style({
 });
 
 export const brokerTag = {
-    sinopac: style([brokerTagBase, { color: vars.color.accent, background: vars.color.accentDim }]),
-    esun: style([brokerTagBase, { color: vars.color.success, background: vars.color.successDim }]),
+    sinopac: style([brokerTagBase, { color: vars.color.chart1, background: vars.color.panelRaised }]),
+    esun: style([brokerTagBase, { color: vars.color.chart3, background: vars.color.panelRaised }]),
 };
 
 export const accountName = style({
@@ -375,10 +375,10 @@ export const missingConfigBadge = style({
     fontFamily: vars.font.display,
     fontSize: '0.6rem',
     fontWeight: 600,
-    color: vars.color.amber,
+    color: vars.color.warning,
     padding: '1px 5px',
     borderRadius: '2px',
-    border: `1px solid ${vars.color.amber}`,
+    border: `1px solid ${vars.color.warning}`,
     whiteSpace: 'nowrap',
 });
 

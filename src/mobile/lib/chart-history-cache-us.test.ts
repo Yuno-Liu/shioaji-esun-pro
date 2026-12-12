@@ -63,7 +63,7 @@ describe('fetchMobileChartHistory：美股', () => {
         await flush();
         expect(m.apiPost).toHaveBeenCalledTimes(2);
         expect(bodies()[0]!.sessions).toBeUndefined();
-        expect(bodies()[1]!.sessions).toEqual(['PreMarket', 'Regular', 'AfterHours']);
+        expect(bodies()[1]!.sessions).toEqual(['Overnight', 'PreMarket', 'Regular', 'AfterHours']);
         expect(a.usExtendedHistory).toBeUndefined();
         expect(b.usExtendedHistory).toBe(true);
         expect(cachedHistoryCountForTest()).toBe(2);

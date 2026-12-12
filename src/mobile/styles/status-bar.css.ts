@@ -17,8 +17,8 @@ import { TEXT } from './typography.css';
 const FONT_LARGE = 'html[data-sj-font-scale="1.3"] &';
 
 const TONE_COLOR = {
-    live: vars.color.success,
-    connecting: vars.color.amber,
+    live: vars.color.ok,
+    connecting: vars.color.warning,
     down: vars.color.danger,
     syncing: vars.color.accent,
 } as const;
@@ -146,7 +146,7 @@ export const routeEmpty = style([pillBase, {
     maxWidth: '100%',
     overflow: 'hidden',
     gap: '4px',
-    borderColor: vars.color.amber,
+    borderColor: vars.color.warning,
 }]);
 
 /** 帳戶載入中（無框） */
@@ -272,7 +272,7 @@ export const accountWarn = style({
     fontSize: TEXT.subhead.fontSize,
     color: vars.color.foreground,
 });
-export const warnIcon = style({ flex: '0 0 auto', color: vars.color.amber });
+export const warnIcon = style({ flex: '0 0 auto', color: vars.color.warning });
 export const selectedIcon = style({ flex: '0 0 auto', color: vars.color.accent });
 
 /** 鎖定提示：islandBg＋左側 3px amber 條、foreground 文字 */
@@ -281,7 +281,7 @@ export const lockNotice = style({
     padding: `${SPACE.s2} ${SPACE.s3}`,
     borderRadius: RADIUS.md,
     background: sj.islandBg,
-    boxShadow: `inset 3px 0 0 ${vars.color.amber}`,
+    boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
     color: vars.color.foreground,
     fontSize: TEXT.callout.fontSize,
 });
@@ -299,7 +299,7 @@ export const badge = style({
     boxSizing: 'border-box',
     borderRadius: RADIUS.pill,
     // 實心 danger＋inkStrong 疊黑（§4.8 規則 3：小字白字的對比）
-    backgroundColor: vars.color.danger,
+    backgroundColor: vars.color.dangerSolid,
     backgroundImage: inkLayer.strong,
     color: '#ffffff',
     fontSize: '11px',

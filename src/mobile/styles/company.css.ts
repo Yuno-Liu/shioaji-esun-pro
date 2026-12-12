@@ -112,10 +112,10 @@ const tagBase = style({
 
 export const tag = styleVariants({
     neutral: [tagBase],
-    official: [tagBase, { borderColor: vars.color.success }],
-    thirdParty: [tagBase, { borderColor: vars.color.amber }],
+    official: [tagBase, { borderColor: vars.color.info }],
+    thirdParty: [tagBase, { borderColor: vars.color.warning }],
     accent: [tagBase, { borderColor: vars.color.accent }],
-    stale: [tagBase, { borderColor: vars.color.amber }],
+    stale: [tagBase, { borderColor: vars.color.warning }],
 });
 
 export const tagIcon = style({
@@ -389,7 +389,7 @@ export const themeStage = style({
 export const starIcon = style({
     width: '0.75rem',
     height: '0.75rem',
-    color: vars.color.amber,
+    color: vars.color.warning,
     flex: '0 0 auto',
 });
 

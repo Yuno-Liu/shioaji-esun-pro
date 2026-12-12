@@ -26,7 +26,7 @@ const envBase = style({
 export const envPill = styleVariants({
     production: [envBase, fill.danger.strong],
     simulation: [envBase, fill.accent.strong],
-    unknown: [envBase, { background: vars.color.amber, color: '#000000' }],
+    unknown: [envBase, { background: vars.color.warning, color: vars.color.warningSolidForeground }],
 });
 
 const badgeBase = style({
@@ -50,7 +50,7 @@ export const badge = styleVariants({
     production: [badgeBase],
     simulation: [badgeBase],
     unknown: [badgeBase],
-    none: [badgeBase, { borderColor: vars.color.amber, paddingRight: '10px' }],
+    none: [badgeBase, { borderColor: vars.color.warning, paddingRight: '10px' }],
 });
 
 /** 下單面板等需要較大字的位置 */

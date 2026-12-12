@@ -19,6 +19,7 @@ import { usCandlesToKbars, type ChartKBars } from '../../lib/chart-history';
 import { getApiBase } from '../../lib/runtime';
 import { fetchKbars } from '../../lib/shioaji';
 import type { ContractBase } from '../../lib/types/contract';
+import { usKbarSessions } from '../../lib/us/us-chart-session';
 import { fetchUsKbars } from '../../lib/us/us-history';
 
 /** 最多保留幾組 (商品, 起訖) 的歷史 */
@@ -77,7 +78,7 @@ export function fetchMobileChartHistory(
     if (inflight) return inflight.promise;
 
     const promise: Promise<ChartKBars> = us
-        ? fetchUsKbars(contract, start, end, { timeoutMs: opts.timeoutMs, extended: usExtended }).then(usCandlesToKbars)
+        ? fetchUsKbars(contract, start, end, { timeoutMs: opts.timeoutMs, sessions: usExtended ? usKbarSessions('all') : undefined }).then(usCandlesToKbars)
         : fetchKbars(contract, start, end, { timeoutMs: opts.timeoutMs });
     const slot: Slot = { revision, promise };
     g.pending.set(revision, slot);

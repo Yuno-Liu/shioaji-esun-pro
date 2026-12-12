@@ -86,7 +86,6 @@ import { useUsMarketClock } from '../../hooks/use-us-market-clock';
 import type { WatchItem } from '../../hooks/use-watchlist';
 import { neighborCode } from '../../lib/list-move';
 import type { ProductSuggestion } from '../../lib/product-search';
-import { getUsTickMeta } from '../../lib/us/us-quotes';
 import type { UsClock } from '../../lib/us/us-session-view';
 import { BottomSheet } from '../components/bottom-sheet';
 import {
@@ -278,7 +277,7 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
     // 美股：主價取一般盤（usSessionViewFor），不取 tick.close；新鮮度在每次重繪時讀（跟著 tick 更新）
     const { contract, usSnapshot } = item;
     const resolveView = useMemo(() => (us
-        ? (q: PriceQuoteState | undefined) => usWatchRowView(contract, q, usSnapshot, usClock, getUsTickMeta(key)?.freshness)
+        ? (q: PriceQuoteState | undefined) => usWatchRowView(contract, q, usSnapshot, usClock)
         : undefined), [us, contract, usSnapshot, usClock, key]);
     return (
         <QuoteRow
@@ -556,7 +555,7 @@ export function WatchlistPage() {
         if (s.region === 'US') await addSymbol(suggestionKey(s), undefined, s.contract);
         else await addSymbol(s.code, s.security_type, s.contract);
     }, [addSymbol]);
-    const onRemove = useCallback(async (code: string) => { await removeSymbol(code); }, [removeSymbol]);
+    const onRemove = useCallback(async (code: string) => { if (await removeSymbol(code) === false) throw new Error('與伺服器同步時發生錯誤'); }, [removeSymbol]);
     // 排行都是上市櫃股票：以 STK 解析合約後加入目前清單
     const onAddRanked = useCallback(async (code: string) => { await addSymbol(code, 'STK'); }, [addSymbol]);
     const canAdd = !wl.loading && !wl.structureBusy && !wl.loadError;

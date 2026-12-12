@@ -14,6 +14,7 @@ import { getAccountState } from '../account-store';
 import { verifyCancellation, type CancelBatchMember } from '../cancel-verification';
 import { noteMutationIntent } from '../mutation-intent';
 import { isTauri } from '../runtime';
+import { noteStockOrderConditions } from '../stock-order-conditions';
 import { markConfirmedCancellation } from '../trade-mutations';
 import { observeTradeResponse } from '../trade-observations';
 import { getTradingMirrorFresh } from '../trading-mirror-lease';
@@ -164,7 +165,11 @@ export function placeEsunStockOrder(
             assertDispatchable(account);
             opts?.beforeDispatch?.();
         },
-    }).then(trade => observeTradeResponse(trade, account));
+    }).then(trade => {
+        // 回報先到時，委託列沒有當沖先賣旗標：同永豐路徑記下條件（閃電的現沖回補量、日虧上限的平倉判斷用）
+        noteStockOrderConditions(account, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+        return observeTradeResponse(trade, account);
+    });
 }
 
 /** placeQuickOrder 的玉山額外規則（上游 stockOrderProblem 之外；非玉山帳戶回 null） */
