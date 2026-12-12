@@ -18,6 +18,7 @@ import { securityTypeText, suggestionSubText, useProductSearch } from '../hooks/
 import type { FocusProxy } from '../lib/focus-proxy';
 import { displayCode, isUsKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { loadRecentCodes } from '../lib/recent-codes';
+import { isExpiredMember } from '../../lib/watchlist-expired';
 import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
 import { prefersReducedMotion } from '../motion/prefs';
 import { focusRing, pressable, pressableRow } from '../styles/primitives.css';
@@ -144,8 +145,10 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
 
     // 開啟時讀一次最近查看（交易頁載入合約後才寫入）
     const recent = useMemo(() => (open ? loadRecentCodes() : []), [open]);
-    const watchItems = wl?.items ?? [];
-    const watchedCodes = useMemo(() => new Set(watchItems.map(i => rowKeyOf(i.contract))), [watchItems]);
+    const allItems = wl?.items ?? [];
+    // 查無商品（已到期或下市）的自選不能切換過去
+    const watchItems = allItems.filter(i => !isExpiredMember(i.contract));
+    const watchedCodes = useMemo(() => new Set(allItems.map(i => rowKeyOf(i.contract))), [allItems]);
     const canAdd = !!wl && !wl.loading && !wl.structureBusy && !wl.loadError;
 
     const pick = (code: string) => {
@@ -194,7 +197,7 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
                 />
             </div>
             <p id={hintId} className={sw.hint} data-testid='trade-switch-hint'>
-                可輸入代碼或名稱（支援部分字詞與模糊比對；加「期」可查期貨）
+                可輸入代碼或名稱（支援部分字詞與模糊比對；加「期」可查期貨；美股可用公司名稱，例如蘋果、apple）
             </p>
 
             {blank && recent.length > 0 && (

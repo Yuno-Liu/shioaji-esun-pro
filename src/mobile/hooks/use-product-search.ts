@@ -8,13 +8,16 @@
 //   結果與狀態維持原樣（退場中的畫面不變回空白，晚到的結果也不會換掉它）。
 // - 美股（比照桌面 src/hooks/use-product-search.ts）：輸入像美股代碼（英文字母開頭）時才 ensureUsContracts() 載入美股代碼清單
 //   （約 1.3 萬檔、回應約 1.15 MB，不進首屏）；清單就緒（subscribeUsContracts）後以同一查詢重查，searchProducts 會併入美股列。
+// - 美股公司名稱（蘋果、apple）：比照桌面，輸入中文或 2 字以上英文時才讀 shioaji-data 的名稱（公司分頁同一個來源，
+//   依 manifest 快取）；命中名稱才載入美股清單。讀不到名稱時只是查不到中文名，代碼與內建英文名照常。
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useProductNamesVersion } from '../../hooks/use-product-names-version';
 import { useProductCatalogVersion } from '../../lib/product-catalog-version';
 import { searchProducts, type ProductSuggestion } from '../../lib/product-search';
 import { loadStockCatalog } from '../../lib/stock-index';
 import { ensureUsContracts, subscribeUsContracts, usCatalogStatus } from '../../lib/us/us-contracts';
+import { ensureUsNames, hasUsNameHit, subscribeUsNames, usNamesVersion, wantsUsNameData } from '../../lib/us/us-names';
 
 /** 輸入停頓多久才查詢（ms） */
 export const SEARCH_DEBOUNCE_MS = 250;
@@ -55,7 +58,13 @@ export function useProductSearch(
     const namesVersion = useProductNamesVersion();
     // 美股代碼清單：第一次輸入像美股代碼的字時才載入（載入中重複呼叫共用同一個請求），就緒後重查
     const usReady = useSyncExternalStore(subscribeUsContracts, usCatalogReady, usCatalogReady);
-    const wantsUs = active && !paused && looksLikeUsQuery(query);
+    const usNames = useSyncExternalStore(subscribeUsNames, usNamesVersion, usNamesVersion);
+    const wantsNames = active && !paused && wantsUsNameData(query);
+    useEffect(() => {
+        if (wantsNames) void ensureUsNames();
+    }, [wantsNames, query]);
+    const nameHit = useMemo(() => active && !paused && hasUsNameHit(query), [active, paused, query, usNames]); // eslint-disable-line react-hooks/exhaustive-deps
+    const wantsUs = active && !paused && (looksLikeUsQuery(query) || nameHit);
     useEffect(() => {
         if (wantsUs && !usReady) void ensureUsContracts().catch(() => undefined);
     }, [wantsUs, usReady]);
@@ -95,7 +104,7 @@ export function useProductSearch(
             clearTimeout(timer);
             controller.abort();
         };
-    }, [query, active, paused, catalogVersion, namesVersion, usReady]);
+    }, [query, active, paused, catalogVersion, namesVersion, usReady, usNames]);
 
     return { results, status };
 }

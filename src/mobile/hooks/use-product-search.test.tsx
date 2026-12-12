@@ -6,11 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const m = vi.hoisted(() => ({
     searchProducts: vi.fn(),
     loadStockCatalog: vi.fn(),
+    ensureUsContracts: vi.fn(async () => undefined),
 }));
 
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
-vi.mock('../../lib/stock-index', () => ({ loadStockCatalog: m.loadStockCatalog }));
+vi.mock('../../lib/stock-index', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/stock-index')>()), loadStockCatalog: m.loadStockCatalog }));
+vi.mock('../../lib/us/us-contracts', () => ({ ensureUsContracts: m.ensureUsContracts, subscribeUsContracts: () => () => undefined, usCatalogStatus: () => 'idle' }));
 
+import { setUsNamesSourceForTest } from '../../lib/us/us-names';
 import { invalidateProductCatalog } from '../../lib/product-catalog-version';
 import { SEARCH_DEBOUNCE_MS, SEARCH_LIMIT, securityTypeText, useProductSearch } from './use-product-search';
 
@@ -62,6 +65,26 @@ describe('useProductSearch', () => {
         expect(m.searchProducts.mock.calls[1]![0]).toBe('台積');
         expect(latest?.status).toBe('done');
         expect(latest?.results[0]?.code).toBe('2330');
+    });
+
+    it('美股公司名稱：輸入中文才讀名稱資料；命中才載入美股清單，讀到後以同一查詢重查', async () => {
+        const getDataset = vi.fn(async (key: string) => ({
+            data: key === 'us/company_info' ? [{ code: 'AAPL', name_zh: '蘋果', aliases: [] }] : [], meta: { sha256: key },
+        }));
+        setUsNamesSourceForTest({ getDataset } as never);
+        try {
+            await act(async () => { view = create(createElement(Probe, { query: '2330', active: true })); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 5); });
+            expect(getDataset).not.toHaveBeenCalled();
+            expect(m.ensureUsContracts).not.toHaveBeenCalled();
+            await act(async () => { view!.update(createElement(Probe, { query: '蘋果', active: true })); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 5); });
+            expect(getDataset).toHaveBeenCalledTimes(2);
+            expect(m.ensureUsContracts).toHaveBeenCalledTimes(1);
+            expect(m.searchProducts).toHaveBeenLastCalledWith('蘋果', SEARCH_LIMIT, expect.anything());
+        } finally {
+            setUsNamesSourceForTest(null);
+        }
     });
 
     it('權證的種類文字', () => {

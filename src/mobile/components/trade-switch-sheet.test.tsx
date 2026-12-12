@@ -98,7 +98,7 @@ describe('TradeSwitchSheet 版面', () => {
         expect(input().props.type).toBe('search');
         expect(input().props['aria-label']).toBe('搜尋商品');
         const hint = byTestId('trade-switch-hint')[0]!;
-        expect(hint.props.children).toBe('可輸入代碼或名稱（支援部分字詞與模糊比對；加「期」可查期貨）');
+        expect(hint.props.children).toBe('可輸入代碼或名稱（支援部分字詞與模糊比對；加「期」可查期貨；美股可用公司名稱，例如蘋果、apple）');
         expect(input().props['aria-describedby']).toBe(hint.props.id);
     });
 });

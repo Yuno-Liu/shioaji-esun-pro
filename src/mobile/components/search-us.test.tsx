@@ -6,6 +6,8 @@
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ContractInfo } from '../../lib/types/contract';
+import { expiredMembers } from '../../lib/watchlist-expired';
 import type { MobileWatchlist } from '../lib/watchlist-context';
 
 const m = vi.hoisted(() => {
@@ -144,6 +146,15 @@ describe('TradeSwitchSheet：美股', () => {
         expect(onSelect).toHaveBeenCalledWith('US:AAPL');
         await act(async () => { byTestId('trade-switch-add')[0]!.props.onClick(); });
         expect(addSymbol).toHaveBeenCalledWith('US:AAPL', undefined, appleContract);
+    });
+
+    it('已到期或下市的自選不列為切換目標', async () => {
+        const gone = { code: 'TXFA6', name: '已到期或下市', security_type: 'FUT' } as unknown as ContractInfo;
+        expiredMembers.add(gone);
+        m.wl = watchlist([{ contract: gone }, { contract: appleContract }]);
+        await render();
+        const watched = byTestId('trade-switch-watchlist')[0]!.findAll(n => n.props['data-testid'] === 'trade-switch-pick');
+        expect(watched.map(n => n.props['data-code'])).toEqual(['US:AAPL']);
     });
 
     it('空白查詢：最近查看與自選的美股列顯示 AAPL＋「美股」、以 US:AAPL 切換；目前商品標示', async () => {
