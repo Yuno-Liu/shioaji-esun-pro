@@ -5,6 +5,7 @@ import type { Trade } from './types/order';
 import type { ContractBase } from './types/contract';
 import { MOCK_ESUN_ACCOUNT_ID, MockEsunDriver } from './esun/mock-driver';
 import { esunTradeService } from './esun/service';
+import { stockOrderConditions } from './stock-order-conditions';
 
 const sinopacStockAccount: Account = {
     account_type: 'S',
@@ -257,6 +258,11 @@ describe('Dual-Broker Integration & Dispatch', () => {
             expect(res.order.account?.broker_id).toBe('8840-SIM');
             expect(mockDriver.lastGuard).toEqual({ expected_environment: 'SIMULATION', expected_account: MOCK_ESUN_ACCOUNT_ID });
             expect(sinopacCalls('/place_order')).toHaveLength(0);
+        });
+
+        it('records the day-trade short flag of an E.SUN order like the SinoPac path', async () => {
+            const res = await placeStockOrder({ ...stockContract, day_trade: 'Yes' } as ContractBase, limitBuy(1, { action: 'Sell', daytrade_short: true }), esunStockAccount);
+            expect(stockOrderConditions(esunStockAccount, { seqno: res.order.seqno, ordno: res.order.ordno })).toEqual({ cond: 'Cash', daytradeShort: true });
         });
 
         it('refuses an E.SUN account that left the account list (same gate as sendOrderMutation)', async () => {

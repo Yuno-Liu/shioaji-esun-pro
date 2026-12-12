@@ -1,4 +1,5 @@
 import { canTrade } from './account-tradable';
+import { esunFloorDeals } from './esun/order-mapping';
 import type { OrderEventReport } from './order-report';
 import { reportBody } from './portfolio-projection';
 import type { Account } from './types/portfolio';
@@ -115,8 +116,10 @@ export function projectTradeDeal(rows: AccountedTrade[], report: OrderEventRepor
     if (old.order.action !== report.action) return null;
     const code = report.market === 'futures' ? (body?.full_code || body?.code) : body?.code;
     if (code !== (old.contract.target_code || old.contract.code)) return null;
-    const held = old.status.deals ?? [];
+    let held = old.status.deals ?? [];
     if (held.some(d => d.seq === seq)) return rows;
+    // Fork: an E.SUN read lists the fills it cannot itemise as one aggregate deal; this detail comes out of it.
+    if (floor) held = esunFloorDeals(held, old.order.id, report.quantity);
     const quantity = floor
         ? Math.max(old.status.deal_quantity, held.reduce((sum, d) => sum + d.quantity, 0) + report.quantity)
         : old.status.deal_quantity + report.quantity;
