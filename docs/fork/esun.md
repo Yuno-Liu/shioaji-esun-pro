@@ -230,7 +230,8 @@ SDK 例外一律視為結果未知，只有「整段訊息為 `代碼: 內容`�
 維持 502／504 `unknown` 並記 log。
 
 成交回報（SSE `deal`）另帶 `esun_covered_by_snapshot`（這筆成交已含在列上的快照成交量內）與 `esun_order_mat_qty_share`
-（套用後的委託累計成交股數，不超過委託量）；列上 `esun_fills` 的同一筆也帶 `esun_covered_by_snapshot: true`。橋接列的成交、
+（套用後的委託累計成交股數，不超過委託量）；列上 `esun_fills` 的同一筆也帶 `esun_covered_by_snapshot: true`。
+`esun_fills` 另帶 `mat_ts`（該筆成交自己的時間，ISO 8601、+08:00；回報沒有 `mat_time` 時不帶，前端視為成交時間未知，不以委託時間代替）。橋接列的成交、
 取消量為 max(快照／ACK, 回報累計)，快照較小時不會往下修（玉山 REST 可能落後 WebSocket）；回報累計超過委託量時以委託量為上限，
 並在列上加 `esun_quantity_conflict`（`reason: exceeds_order`、`report_shares`、`org_shares`、`raw_shares` 為列本身的快照／ACK
 股數）並記 warning，直到列本身的數量達到委託量才清除。成功的 ACK 不會讓 `org_qty`

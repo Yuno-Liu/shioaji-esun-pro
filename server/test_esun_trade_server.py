@@ -4530,6 +4530,16 @@ class TestOrderBookCacheEventQuantities(unittest.TestCase):
         self.cache.update_from_order_results([self._row()], generation=8)
         self.assertEqual(self.cache.get("A0001")["esun_fills"], [])
 
+    def test_fills_carry_their_own_deal_time(self):
+        # Charts and the day-trade cover order need when each deal happened, not when the order was placed.
+        self._snapshot(self._row())
+        self._mat("001", mat_qty=1, mat_price=950.0, work_date="20261211", mat_time="093015123")
+        self._mat("002", mat_qty=1, mat_price=950.0)  # no mat_time: no time is made up
+        first, second = self.cache.get("A0001")["esun_fills"]
+        self.assertTrue(first["mat_ts"].startswith("2026-12-11T09:30:15"))
+        self.assertTrue(first["mat_ts"].endswith("+08:00"))
+        self.assertNotIn("mat_ts", second)
+
     def test_emerging_reports_without_shares_change_no_quantity(self):
         # PA8-1 / PA8-2: emerging (ap_code 4) ACK / MAT quantities count only with their *_qty_share.
         emerging = dict(ap_code="4", org_qty=2.0, org_qty_share=2000, mat_qty=0.0, mat_qty_share=0,

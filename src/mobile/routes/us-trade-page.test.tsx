@@ -30,7 +30,7 @@ const m = vi.hoisted(() => ({
         submitMobileOrder: vi.fn(),
     },
 }));
-vi.mock('../../hooks/use-stream', () => ({ useQuote: m.useQuote }));
+vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: m.useQuote }));
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: m.useContract,
     ensureContract: m.ensureContract,

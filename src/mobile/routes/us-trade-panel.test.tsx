@@ -19,6 +19,8 @@ const m = vi.hoisted(() => ({
         openTicket: vi.fn(),
     },
 }));
+// 美股沒有「我的成交」標記
+vi.mock('../components/chart-fills', () => ({ ChartFills: () => null }));
 vi.mock('../../hooks/use-stream', () => ({ useQuote: () => undefined }));
 vi.mock('../../lib/contracts-cache', async importOriginal => ({
     ...(await importOriginal<typeof import('../../lib/contracts-cache')>()),

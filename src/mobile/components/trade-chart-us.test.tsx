@@ -98,6 +98,8 @@ vi.mock('../../lib/theme-store', () => ({
     getChartColors: () => ({ up: '#f00', upVol: '#f008', down: '#0f0', downVol: '#0f08', text: '#888', grid: '#111', crosshair: '#36f', border: '#222', labelBg: '#000' }),
 }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderAction: m.openOrderAction }));
+// 「我的成交」標記（葉節點）另見 chart-fills.test.tsx
+vi.mock('./chart-fills', () => ({ ChartFills: () => { throw new Error('美股沒有成交標記'); } }));
 vi.mock('../motion/haptics', () => ({ haptic: vi.fn() }));
 vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send }));
 

@@ -987,6 +987,15 @@ export const selectReason = style({
     color: vars.color.mutedForeground,
 });
 
+/** 待對帳的原因：警示色左側條＋前景文字（§4.8 規則 4：warning 不當文字色） */
+export const reconcileNote = style({
+    margin: 0,
+    paddingLeft: SPACE.s2,
+    borderLeft: `3px solid ${vars.color.warning}`,
+    ...TEXT.footnote,
+    color: vars.color.foreground,
+});
+
 /** 精簡列的原因：與列文字起點對齊（勾選鍵右側） */
 export const compactSelectReason = style({
     padding: `0 ${SPACE.s4} ${SPACE.s2} calc(${SPACE.s1} + ${TOUCH_MIN})`,

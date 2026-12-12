@@ -52,6 +52,7 @@ vi.mock('../../lib/contracts-cache', () => ({
 vi.mock('../../hooks/use-stream', () => ({
     useQuote: (code: string | null, opts?: { oddLot?: boolean }) => (code ? (opts?.oddLot ? h.oddQuote : h.quote) : undefined),
     useTradingLive: () => h.live,
+    useStreamStatus: () => 'live',
 }));
 // 市場快照（沒有真實成交時的價格來源）：測試直接決定快照內容，不讀取任何 API
 vi.mock('../../hooks/use-display-book', () => ({
@@ -64,7 +65,9 @@ vi.mock('../../lib/order-account', () => ({ captureSelectedAccount: (type: 'S' |
 vi.mock('../../lib/account-tradable', () => ({ canTrade: (a: Account | null | undefined) => !!a && a.signed }));
 vi.mock('../../lib/esun', () => ({ isEsunAccount: (a?: { broker_id: string } | null) => !!a && h.esunBrokers.has(a.broker_id) }));
 vi.mock('../../lib/order-route', () => ({ esunStockLegProblem: m.esunLeg }));
-vi.mock('../../lib/risk', () => ({ checkOrderAllowed: m.risk, useRiskSettings: () => ({}) }));
+vi.mock('../../lib/risk', () => ({ checkOrderAllowed: m.risk, useRiskSettings: () => ({}), dailyLossLimitReached: () => x.limit }));
+const x = vi.hoisted(() => ({ limit: false, exit: { role: 'entry', unit: '張' } as Record<string, unknown>, shape: undefined as unknown }));
+vi.mock('../../lib/conditional/exit-intent', () => ({ manualExitCheck: (o: unknown) => { x.shape = o; return x.exit; } }));
 vi.mock('../../lib/trade', () => {
     class OrderConfirmCancelled extends Error {
         readonly mutationNotStarted = true as const;
@@ -375,7 +378,7 @@ describe('OrderTicketSheet — 欄位規則', () => {
         await open({ code: '2330', action: 'Buy' });
         expect(problemText()).toContain('單筆上限 5 張（風控）');
         expect(preview().props.disabled).toBe(true);
-        expect(m.risk).toHaveBeenCalledWith(1, 'Common');
+        expect(m.risk).toHaveBeenCalledWith(1, 'Common', expect.any(Function));
     });
 
     it('masks the estimated amount in privacy-money mode', async () => {
@@ -488,7 +491,7 @@ describe('OrderTicketSheet — 期貨／選擇權', () => {
         const input = m.submit.mock.calls[0]![0];
         expect(input.isFutures).toBe(true);
         expect(input.futuresOrder).toEqual({ action: 'Sell', price: 0, quantity: 2, price_type: 'MKP', order_type: 'IOC', octype: 'Cover' });
-        expect(m.risk).toHaveBeenCalledWith(2, undefined);
+        expect(m.risk).toHaveBeenCalledWith(2, undefined, expect.any(Function));
     });
 
     it('rejects an E.SUN account for futures', async () => {
@@ -884,7 +887,7 @@ describe('OrderTicketSheet — 盤後零股', () => {
         expect(input.orderLot).toBe('Odd');
         expect(input.stockOrder).toEqual({ action: 'Buy', price: 100, quantity: 250, price_type: 'LMT', order_type: 'ROD', order_lot: 'Odd' });
         expect('order_cond' in input.stockOrder).toBe(false);
-        expect(m.risk).toHaveBeenLastCalledWith(250, 'Odd');
+        expect(m.risk).toHaveBeenLastCalledWith(250, 'Odd', expect.any(Function));
     });
 });
 

@@ -87,6 +87,7 @@ import type { WatchItem } from '../../hooks/use-watchlist';
 import { neighborCode } from '../../lib/list-move';
 import type { ProductSuggestion } from '../../lib/product-search';
 import type { UsClock } from '../../lib/us/us-session-view';
+import { isExpiredMember } from '../../lib/watchlist-expired';
 import { BottomSheet } from '../components/bottom-sheet';
 import {
     marketTag,
@@ -272,7 +273,9 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
     const key = rowKeyOf(item.contract);
     const us = item.contract.region === 'US';
     const name = item.contract.name ?? '';
-    const tradable = tradableContract(item.contract);
+    // 查無商品（已到期或下市）：不訂閱、不抓走勢、不開交易頁與下單；點一下直接開操作面板（移除、排序）
+    const expired = isExpiredMember(item.contract);
+    const tradable = !expired && tradableContract(item.contract);
     const label = `${code} ${name}`.trim();
     // 美股：主價取一般盤（usSessionViewFor），不取 tick.close；新鮮度在每次重繪時讀（跟著 tick 更新）
     const { contract, usSnapshot } = item;
@@ -297,8 +300,8 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
             punished={punished}
             quoteContract={item.contract}
             snapshot={item.snapshot}
-            probe={WatchQuoteProbe}
-            onOpen={onOpen}
+            probe={expired ? undefined : WatchQuoteProbe}
+            onOpen={expired ? onActions : onOpen}
             onLongPress={onActions}
             onTicket={onTicket}
             dragging={dragging}
@@ -343,7 +346,8 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
     const up = code ? neighborCode(codes, code, -1) : null;
     const down = code ? neighborCode(codes, code, 1) : null;
     const top = codes[0] && codes[0] !== code ? codes[0] : null;
-    const tradable = item ? tradableContract(item.contract) : false;
+    const expired = item ? isExpiredMember(item.contract) : false;
+    const tradable = item && !expired ? tradableContract(item.contract) : false;
 
     const remove = async () => {
         if (!code) return;
@@ -375,7 +379,8 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
                 <div className={styles.actionSheet}>
                     {mode === 'actions' && (
                         <>
-                            <GroupedSection>
+                            {expired && <InlineNote tone='info' testId='watch-action-expired'>查無這個商品（已到期或下市），只能移除或調整順序。</InlineNote>}
+                            {!expired && <GroupedSection>
                                 <ListRow title='開啟交易頁' chevron onClick={() => { onOpen(code); onClose(); }} testId='watch-action-open' />
                                 {tradable && (
                                     <ListRow
@@ -395,7 +400,7 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
                                         testId='watch-action-sell'
                                     />
                                 )}
-                            </GroupedSection>
+                            </GroupedSection>}
                             {moves && (
                                 <GroupedSection>
                                     <ListRow title='移到最上' disabled={!top || busy} onClick={() => top && onMove(code, top)} />

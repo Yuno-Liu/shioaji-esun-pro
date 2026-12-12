@@ -1760,6 +1760,8 @@ class OrderBookCache:
                     "mat_qty_share": mat_shares,
                     "mat_price": _num_out(price) if price is not None and price > 0 else None,
                 }
+                if mat_data.get("mat_time") or mat_data.get("matTime"):
+                    fill["mat_ts"] = report_timestamp(mat_data)  # this deal's own time; never the order time
                 if covered:
                     fill["esun_covered_by_snapshot"] = True  # the client folds it into the row's aggregate
                 meta["fills"].append(fill)

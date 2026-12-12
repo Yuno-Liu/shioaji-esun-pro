@@ -51,7 +51,7 @@ const m = vi.hoisted(() => ({
         cancelAllOrders: vi.fn(),
     },
 }));
-vi.mock('../../hooks/use-stream', () => ({ useQuote: m.useQuote }));
+vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: m.useQuote }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: m.useContract, ensureContract: m.ensureContract }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState }));
 vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: m.usePrivacyMoney, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));

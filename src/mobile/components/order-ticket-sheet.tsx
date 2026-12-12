@@ -501,6 +501,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                         </p>
                     )}
                     {t.problem && <p className={styles.problem} role='status' data-testid='ticket-problem'>⚠ {t.problem}</p>}
+                    {!t.feedback && t.exitNote && <p className={styles.summary} role='status' data-testid='ticket-exit-note'>{t.exitNote}</p>}
                     {!t.feedback && !t.problem && (
                         <p className={styles.summary} data-testid='ticket-summary'>{ticketSummaryText(fields, isFutures, t.estimate, privMoney)}</p>
                     )}

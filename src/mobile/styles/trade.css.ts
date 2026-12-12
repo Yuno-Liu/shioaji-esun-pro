@@ -664,6 +664,27 @@ export const depthTotalVol = style({ ...ellipsis, fontWeight: 600, textAlign: 'l
 export const depthTotalVolRight = style({ ...ellipsis, fontWeight: 600, textAlign: 'right' });
 export const depthTotalLabel = style({ ...TEXT.footnote, color: vars.color.mutedForeground, whiteSpace: 'nowrap' });
 
+/** 五檔下方的說明列：鎖漲停／鎖跌停與合計裡的市價委託量 */
+export const depthNote = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: SPACE.s2,
+    margin: 0,
+    padding: `${SPACE.s1} ${DEPTH_CELL_PAD}`,
+    ...TEXT.footnote,
+    ...NUMERIC,
+    color: vars.color.mutedForeground,
+});
+/** 外框標籤：文字本身說明狀態，顏色只是輔助 */
+export const depthLock = style({
+    padding: '0 0.375rem',
+    border: '1px solid currentColor',
+    borderRadius: RADIUS.xs,
+    fontWeight: 600,
+    whiteSpace: 'nowrap',
+});
+
 // ---- 比例條（五檔買賣比、內外盤比；條本身是 ui/bars 的 RatioBar） ----
 
 export const ratio = style({

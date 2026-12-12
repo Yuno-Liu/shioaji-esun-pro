@@ -19,6 +19,8 @@ const m = vi.hoisted(() => ({
     resume: { seq: 0, listeners: new Set<() => void>() },
 }));
 
+// 美股沒有「我的成交」標記
+vi.mock('../components/chart-fills', () => ({ ChartFills: () => null }));
 vi.mock('../../lib/api', () => ({ apiGet: m.apiGet }));
 vi.mock('../../lib/stream', () => ({
     ensureStream: () => undefined,

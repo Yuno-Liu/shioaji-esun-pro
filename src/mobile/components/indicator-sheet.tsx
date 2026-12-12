@@ -39,6 +39,7 @@ import {
     thresholdLabel,
     useLineIndicatorSettings,
 } from '../lib/line-indicators';
+import { setMobileDeviceSettings, useMobileDeviceSettings } from '../lib/mobile-device-settings';
 import { InlineNote } from '../ui/inline-note';
 import { Segmented } from '../ui/segmented';
 import { BottomSheet } from './bottom-sheet';
@@ -86,6 +87,29 @@ export function IndicatorSheet({ open, onClose, lineMode = false, lineFlowSuppor
 }
 
 const THRESHOLD_ITEMS = LINE_FLOW_THRESHOLDS.map(v => ({ value: v, label: thresholdLabel(v), ariaLabel: `大單門檻 ${thresholdLabel(v)}元`, testId: `line-flow-threshold-${v}` }));
+
+/** 圖表標示自己的成交（本裝置設定；只開關顯示，不涉及下單） */
+function MyFillsRow() {
+    const { chartFills } = useMobileDeviceSettings();
+    return (
+        <div className={styles.defRow}>
+            <span className={styles.defText}>
+                <span className={styles.defName}>我的成交</span>
+                <span className={styles.defDesc}>在成交的時間與價位標 ▲ 買、▼ 賣；點標記看數量與價格。只有今日委託，指數、組合、權證、美股沒有</span>
+            </span>
+            <button
+                type='button'
+                className={styles.smallButton}
+                aria-pressed={chartFills}
+                aria-label='我的成交'
+                onClick={() => setMobileDeviceSettings({ chartFills: !chartFills })}
+                data-testid='indicator-my-fills'
+            >
+                {chartFills ? '顯示中' : '已隱藏'}
+            </button>
+        </div>
+    );
+}
 
 /** 走勢副圖：分時買賣力、大單／小單買賣力（只開關圖表顯示，不涉及下單） */
 function LineFlowSection({ supported }: { supported: boolean }) {
@@ -215,6 +239,7 @@ function IndicatorList({ lineMode, lineFlowSupported, onEdit }: { lineMode: bool
                     <InlineNote tone='info'>走勢圖顯示均價線、當日最高最低、成交量與下方的走勢副圖；其餘指標套用在 K 線（1 分以上）。</InlineNote>
                 </div>
             )}
+            <MyFillsRow />
             {lineMode && <LineFlowSection supported={lineFlowSupported} />}
             <TemplateSection />
             <div className={styles.toggleRow}>

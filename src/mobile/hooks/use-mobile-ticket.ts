@@ -23,6 +23,7 @@ import { useOrderContext } from '../../hooks/use-order-context';
 import { useQuote, useTradingLive } from '../../hooks/use-stream';
 import { useAccounts } from '../../lib/account-store';
 import { canTrade } from '../../lib/account-tradable';
+import { manualExitCheck, type ManualExitCheck } from '../../lib/conditional/exit-intent';
 import { isEsunAccount } from '../../lib/esun';
 import { accountMatches } from '../../lib/flash-account';
 import { creditLabel, isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, SHARES_PER_LOT, stockOrderProblem, type OddBaseQuote } from '../../lib/odd-lot';
@@ -32,7 +33,7 @@ import { defaultOrderTypeFor, futuresOrderProblem, orderTypeDisabledReason, PRIC
 import { reconcileAfterUnknownOutcome } from '../../lib/order-outcome';
 import { esunStockLegProblem } from '../../lib/order-route';
 import { orderStatusWithNumber } from '../../lib/order-status-label';
-import { checkOrderAllowed, useRiskSettings } from '../../lib/risk';
+import { checkOrderAllowed, dailyLossLimitReached, useRiskSettings } from '../../lib/risk';
 import { notify, OrderConfirmCancelled } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
@@ -364,6 +365,25 @@ export interface TicketCheck {
     esunSwitching?: boolean;
 }
 
+/** 這張面板的委託在日虧上限下算不算平倉（與送出時的 lib/mobile-order.ts 同一套規則） */
+function ticketExit(contract: ContractInfo, account: Account | undefined, fields: TicketFields): ManualExitCheck | null {
+    if (!account || !fields.action) return null;
+    const futures = isFuturesContract(contract);
+    const order = futures ? null : stockOrderIntentOf(fields, fields.action);
+    return manualExitCheck({
+        account, orderCode: contract.target_code || contract.code, action: fields.action, quantity: fields.quantity,
+        ...(order ? { orderLot: fields.orderLot, orderCond: order.order_cond, daytradeShort: order.daytrade_short === true } : { octype: fields.octype }),
+    });
+}
+
+/** 日虧上限已到、而這筆是平倉而可以送出時的說明；其他情況回 null */
+export function ticketExitNote(contract: ContractInfo, account: Account | undefined, fields: TicketFields): string | null {
+    if (!dailyLossLimitReached() || !Number.isSafeInteger(fields.quantity) || fields.quantity < 1) return null;
+    const exit = ticketExit(contract, account, fields);
+    if (exit?.role !== 'exit') return null;
+    return `當日虧損已達上限，新倉封鎖中；這筆是平倉，可以送出（可平 ${fmtNumber(exit.room ?? fields.quantity)} ${exit.unit}）`;
+}
+
 /** 即時驗證（規格 §6.3 的 1～7 順序）；回傳第一個原因，全部通過回 null */
 export function ticketProblem(c: TicketCheck): string | null {
     const { contract, account, fields } = c;
@@ -383,7 +403,7 @@ export function ticketProblem(c: TicketCheck): string | null {
     if (c.esunSwitching && isEsunAccount(account)) return TICKET_TEXT.esunSwitching;
     // 2) 數量與風控（鎖單、單筆上限、當日虧損上限）
     if (!Number.isSafeInteger(fields.quantity) || fields.quantity < 1) return TICKET_TEXT.quantity;
-    const blocked = checkOrderAllowed(fields.quantity, isFutures ? undefined : fields.orderLot);
+    const blocked = checkOrderAllowed(fields.quantity, isFutures ? undefined : fields.orderLot, () => ticketExit(contract, account, fields));
     if (blocked) return blocked;
     // 3) 期權條件 4) 股票：玉山規則，再上游規則
     if (isFutures) {
@@ -752,6 +772,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         priceStale,
         canConfirmPrice: canConfirmPrice(gate),
         problem,
+        exitNote: problem ? null : ticketExitNote(contract, account, fields),
         busy,
         feedback,
         estimate: estimateAmount(contract, fields, lastPrice),

@@ -1,5 +1,6 @@
 import { scopedFlashRows } from './flash-account';
 import { CLOSE_GRACE, isDaySessionTick, sessionWindowFor, supportsSessionSplit, type SessionContractLike } from './intraday-session';
+import { esunTimedDeals } from './esun/order-mapping';
 import { stockQtyUnit } from './odd-lot';
 import type { ContractBase } from './types/contract';
 import type { Candle } from './types/market';
@@ -298,7 +299,8 @@ export function projectChartFills(input: ChartFillsInput, cache: ProjectionCache
         if (!nonempty(trade.order.id) || (action !== 'Buy' && action !== 'Sell')) continue;
         const ownerKey = `${owner.account_type}:${owner.broker_id}:${owner.account_id}`;
         const key = `${ownerKey}|${code}|${trade.order.id}`;
-        const deals = Array.isArray(trade.status.deals) ? trade.status.deals : [];
+        // Fork: an E.SUN deal without its own time would be drawn on the bar of the order time.
+        const deals = esunTimedDeals(trade);
         const unit = contract.security_type === 'FUT' || contract.security_type === 'OPT' ? '口' : stockQtyUnit(trade.order.order_lot);
         const duplicate = tradesNow.has(key);
         let entry = duplicate ? undefined : previous?.trades.get(key);

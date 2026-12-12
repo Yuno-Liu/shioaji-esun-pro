@@ -8,14 +8,22 @@ const m = vi.hoisted(() => ({
     setSoundEnabled: vi.fn(),
     unlock: vi.fn(() => true),
     play: vi.fn(() => true),
+    previewVoice: vi.fn(),
+    unlockVoice: vi.fn(),
+    voiceProblem: null as string | null,
 }));
 vi.mock('../../../lib/esun', () => ({ isEsunAccount: () => false }));
 vi.mock('../../../lib/sounds', () => ({
     soundEnabled: () => m.sound,
     setSoundEnabled: (on: boolean) => { m.setSoundEnabled(on); m.sound = on; },
 }));
+vi.mock('../../lib/voice', () => ({
+    previewVoice: m.previewVoice, unlockVoice: m.unlockVoice,
+    watchVoiceProblem: (fn: (p: string | null) => void) => { fn(m.voiceProblem); return () => undefined; },
+}));
 vi.mock('../../lib/fill-audio', () => ({ unlockFillAudio: m.unlock, playFillSound: m.play }));
 
+import { getBroadcastSettings, setBroadcastSettings } from '../../../lib/broadcast/broadcast-settings';
 import { getMobileDeviceSettings, resetMobileDeviceSettingsForTest } from '../../lib/mobile-device-settings';
 import { getMobileUiSettings, resetMobileUiSettingsForTest } from '../../lib/ui-settings';
 import { resetWakeLockStatusForTest } from '../../lib/wake-lock';
@@ -26,7 +34,7 @@ let view: ReactTestRenderer | undefined;
 const byTestId = (id: string) => view!.root.find(n => n.props['data-testid'] === id && typeof n.type === 'string');
 
 async function mount() {
-    await act(async () => { view = create(createElement(DeviceSettingsSection)); });
+    await act(async () => { view = create(createElement(DeviceSettingsSection)); await vi.dynamicImportSettled(); });
 }
 
 beforeEach(() => {
@@ -47,6 +55,32 @@ afterEach(async () => {
 });
 
 describe('DeviceSettingsSection', () => {
+    it('語音播報：預設關；開啟時在同一次點擊內解鎖，試聽可用', async () => {
+        vi.stubGlobal('navigator', {});
+        m.voiceProblem = null;
+        setBroadcastSettings({ enabled: false, dealEnabled: false });
+        await mount();
+        expect(byTestId('device-voice').props['aria-checked']).toBe(false);
+        expect(text(byTestId('device-voice-row'))).toContain('鎖屏或切到背景就不會播');
+        await act(async () => byTestId('device-voice').props.onClick());
+        expect(getBroadcastSettings()).toMatchObject({ enabled: true, dealEnabled: true, quoteEnabled: false });
+        expect(m.unlockVoice).toHaveBeenCalledOnce();
+        await act(async () => byTestId('device-voice-preview').props.onClick());
+        expect(m.previewVoice).toHaveBeenCalledOnce();
+        await act(async () => byTestId('device-voice').props.onClick());
+        expect(getBroadcastSettings().enabled).toBe(false);
+    });
+
+    it('語音播報：沒有本機中文語音時停用並說明', async () => {
+        vi.stubGlobal('navigator', {});
+        m.voiceProblem = '找不到裝置內建的中文語音';
+        setBroadcastSettings({ enabled: false, dealEnabled: false });
+        await mount();
+        expect(byTestId('device-voice').props.disabled).toBe(true);
+        expect(byTestId('device-voice-preview').props.disabled).toBe(true);
+        expect(text(byTestId('device-voice-row'))).toContain('找不到裝置內建的中文語音');
+    });
+
     it('sound switch uses the shared sounds.ts switch and unlocks audio inside the tap', async () => {
         vi.stubGlobal('navigator', {});
         await mount();

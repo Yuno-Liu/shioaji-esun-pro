@@ -17,7 +17,11 @@
 //   與量並計入五檔總量；沒有價格可帶入下單面板，所以只顯示、不可點。價格 0 且量 0 才是空檔。
 
 import { useMemo, useRef } from 'react';
+import { useBookLock } from '../../hooks/use-book-lock';
 import { useQuote } from '../../hooks/use-stream';
+import { hasMarketLevel } from '../../lib/contract-market';
+import { displayBook } from '../../lib/display-book';
+import { LOCK_LABEL, TRIAL_WORD } from '../../lib/market-order-text';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { SseTick } from '../../lib/types/market';
 import type { AccountedTrade } from '../../lib/types/order';
@@ -182,6 +186,12 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
     const orderable = contract ? contract.target_code || contract.code : code;
     const marks = useMemo(() => depthOrderMarks(orderable, trades, oddLot), [orderable, trades, oddLot]);
     const unit = contract ? volumeUnit(contract.security_type, oddLot) : '';
+    // 鎖漲停／鎖跌停：與桌面五檔、閃電下單同一套判定（lib/book-lock）；零股五檔不判
+    const stream = useMemo(
+        () => (contract && !oddLot ? displayBook(code, undefined, quote?.bidask, contract.target_code, false, hasMarketLevel(contract)) : undefined),
+        [code, contract, oddLot, quote?.bidask],
+    );
+    const lock = useBookLock(stream, contract, quote, undefined);
     const fmt = (p: number) => (contract ? formatToTick(contract, p) : String(p));
 
     // 內外盤比：試撮期間沿用本元件看過的上一筆真實成交（換商品或整股／零股時重來）
@@ -276,6 +286,18 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
                             <span className={styles.depthTotalLabel}>五檔總量{unit && `（${unit}）`}</span>
                             <span className={styles.depthTotalVolRight} data-testid='depth-total-ask'>{fmtCompactInt(book.askTotal)}</span>
                         </div>
+                        {/* 放在五檔下方：標示出現或消失時，上面五列的點價位置不動 */}
+                        {(lock || stream?.bidMarket || stream?.askMarket) && (
+                            <p className={styles.depthNote} data-testid='depth-note'>
+                                {lock && (
+                                    <span className={`${styles.depthLock} ${styles.dirText[lock.side]}`} data-testid='depth-lock' data-lock={lock.side}>
+                                        {lock.trial ? `${TRIAL_WORD} ` : ''}{LOCK_LABEL[lock.side]}
+                                    </span>
+                                )}
+                                {!!stream?.bidMarket && <span data-testid='depth-market-bid'>含市價買 {fmtCompactInt(stream.bidMarket)}{unit && ` ${unit}`}</span>}
+                                {!!stream?.askMarket && <span data-testid='depth-market-ask'>含市價賣 {fmtCompactInt(stream.askMarket)}{unit && ` ${unit}`}</span>}
+                            </p>
+                        )}
                         {bidAsk && <RatioBar split={bidAsk} leftText='買' rightText='賣' label='五檔買賣比' testId='depth-ratio' />}
                     </>
                 )}

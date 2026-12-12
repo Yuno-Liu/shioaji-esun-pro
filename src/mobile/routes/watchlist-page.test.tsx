@@ -109,6 +109,7 @@ vi.mock('../../lib/theme-store', async importOriginal => ({
 }));
 vi.mock('../motion/haptics', () => ({ haptic: m.haptic }));
 
+import { expiredMembers } from '../../lib/watchlist-expired';
 import { BottomSheet } from '../components/bottom-sheet';
 import { resetRankingForTest } from '../components/ranking-list';
 import { INDEX_SNAPSHOT_TTL_MS, resetIndexSnapshotsForTest } from '../components/watch-index-strip';
@@ -590,6 +591,27 @@ describe('WatchlistPage 操作面板「買進…／賣出…」（S1：只開下
             expect(actionsOpen()).toBe(false);
         });
     }
+
+    it('已到期或下市的列：不訂閱行情、沒有下單鍵；點一下開操作面板，只能移除或調整順序', async () => {
+        const gone = { ...contract('TXFA6', '已到期或下市', 0), security_type: 'FUT', exchange: 'TAIFEX' };
+        expiredMembers.add(gone as never);
+        const before = m.wl.items;
+        m.wl = { ...m.wl, items: [...items, { contract: gone }] as never };
+        try {
+            await render();
+            await setVisible('TXFA6', true);
+            expect(probes()).not.toContain('TXFA6');
+            const li = view!.root.find(n => n.type === 'li' && n.props['data-code'] === 'TXFA6');
+            expect(li.findAll(n => n.props['data-testid'] === 'watch-row-ticket')).toHaveLength(0);
+            await act(async () => { rowButton('TXFA6').props.onClick(); });
+            expect(m.navigate).not.toHaveBeenCalled();
+            expect(actionsOpen()).toBe(true);
+            const ids = (id: string) => view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === id).length;
+            expect([ids('watch-action-expired'), ids('watch-action-open'), ids('watch-action-buy'), ids('watch-action-sell'), ids('watch-remove')]).toEqual([1, 0, 0, 0, 1]);
+        } finally {
+            m.wl = { ...m.wl, items: before };
+        }
+    });
 
     it('買賣入口一律有文字，方向小膠囊用 up／down 實心填色（fill.<tone>.strong）', async () => {
         await render();

@@ -13,6 +13,7 @@ import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type Trade } from './types/
 import type { ContractBase } from './types/contract';
 import { stockDayStart, stockOrderConditions, type StockOrderConditions } from './stock-order-conditions';
 import { tradingDayStart } from './futures-fifo';
+import { esunDealUntimed } from './esun/order-mapping';
 import { isOddLot } from './odd-lot';
 
 export interface SideTotals {
@@ -133,9 +134,12 @@ export function flashOrderTotals(trades: readonly Trade[], matches: (t: Trade) =
 export function dayShortCoverRoom(trades: readonly Trade[], matches: (t: Trade) => boolean, since: number,
     conditionsOf: ConditionsOf = recordedConditions): number {
     const { ds, fills, workingCoverBuy } = collect(trades, matches, true, since, conditionsOf);
-    const { open } = replay(fills, 'shortsFirst');
+    const { sold, open } = replay(fills, 'shortsFirst');
     // 仍在場上的買單只扣現股或條件未知的（融資買成交後也不會回補現沖先賣）
-    return Math.max(0, open - ds.unknownBuy - ds.untimedBuy - workingCoverBuy);
+    // Fork：先賣成交沒有時間（玉山）時改用不看順序的下界：先賣總量扣掉今天全部買進。
+    // 兩個都只會少算，取大的；先賣都有時間時第二個不會比較大，結果與上游相同
+    const bought = fills.reduce((s, f) => s + (f.kind === 'cover' ? f.qty : 0), 0);
+    return Math.max(0, Math.max(open, sold + ds.untimedSell - bought) - ds.unknownBuy - ds.untimedBuy - workingCoverBuy);
 }
 
 function collect(trades: readonly Trade[], matches: (t: Trade) => boolean, stock: boolean, since: number, conditionsOf: ConditionsOf) {
@@ -202,7 +206,7 @@ function dealFills(t: Trade, deal: number, kind: Fill['kind'], out: Fill[]): num
         if (!ok(d.quantity) || d.quantity === 0) continue;
         const qty = Math.min(left, d.quantity);
         left -= qty;
-        if (typeof d.ts === 'number' && Number.isFinite(d.ts) && d.ts > 0) out.push({ ts: d.ts, kind, qty });
+        if (typeof d.ts === 'number' && Number.isFinite(d.ts) && d.ts > 0 && !esunDealUntimed(t, d)) out.push({ ts: d.ts, kind, qty });
         else untimed += qty;
     }
     return untimed + left;

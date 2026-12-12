@@ -129,6 +129,10 @@ function getQueue(): BroadcastQueue {
  *
  * rate 傳的是面板滑桿的語速刻度（-10~20）；實際播放倍率由各 engine 自行換算。
  */
+// Fork（手機）：頁面在背景時不出聲；期間的句子直接丟掉，不補念
+let paused = false;
+export const setBroadcastPaused = (on: boolean) => { paused = on; };
+
 function createSettingsAwareEngine(): TtsEngine {
     const engine = getTtsEngine();
     return {
@@ -146,6 +150,7 @@ function createSettingsAwareEngine(): TtsEngine {
         cancelAll: () => engine.cancelAll(),
         probe: () => engine.probe(),
         speak: (text, options) => {
+            if (paused) return Promise.resolve();
             const settings = getBroadcastSettings();
             // 念的這一刻才依「現在」的遮金額開關處理：排隊中途打開遮金額，這句也會遮
             return engine.speak(resolveBroadcastText(text), {

@@ -22,6 +22,11 @@ const m = vi.hoisted(() => ({
     captureRoute: vi.fn(),
 }));
 
+const x = vi.hoisted(() => ({ check: vi.fn((_o: unknown): unknown => ({ role: 'entry', unit: '張' })), settled: [] as unknown[], holds: [] as unknown[] }));
+vi.mock('../../lib/conditional/exit-intent', () => ({
+    manualExitCheck: x.check,
+    holdManualExit: (o: unknown) => { const i = x.holds.push(o) - 1; return (id: unknown) => { x.settled.push([i, id]); }; },
+}));
 vi.mock('../../lib/contracts-cache', () => ({ getCachedContract: () => h.cachedContract }));
 vi.mock('../../hooks/use-order-context', () => ({ ORDER_CONTEXT_CHANGED_MESSAGE: '商品、交易單位或信用條件已變更，已停止後續下單' }));
 vi.mock('../../lib/esun', async () => {
@@ -150,6 +155,61 @@ beforeEach(() => {
     });
 });
 
+describe('submitMobileOrder — 日虧上限下的平倉（上游 #478）', () => {
+    const limitReached = () => m.risk.mockImplementation(((_q: number, _lot: unknown, exit?: () => { role: string }) =>
+        exit?.().role === 'exit' ? null : '新倉下單封鎖') as never);
+    beforeEach(() => { x.settled.length = 0; x.holds.length = 0; x.check.mockImplementation(() => ({ role: 'entry', unit: '張' })); });
+    const send = (p: Promise<unknown>) => p;
+    /** 傳輸層在送出前再呼叫一次 beforeDispatch */
+    const transport = (result: () => Promise<unknown>) => m.placeStock.mockImplementationOnce((async (...a: unknown[]) => {
+        (a[3] as { beforeDispatch: () => void }).beforeDispatch();
+        return result();
+    }) as never);
+
+    it('平倉送得出去，並佔住可平量到有結果為止（重複檢查不重複佔）', async () => {
+        limitReached();
+        x.check.mockImplementation(() => ({ role: 'exit', unit: '張' }));
+        transport(async () => ({ order: { id: 'c1' } }));
+        await send(submitMobileOrder(stockInput(sinoStock, { action: 'Sell' }), guards));
+        expect(x.holds).toHaveLength(2);
+        expect(x.holds[1]).toMatchObject({ account: sinoStock, orderCode: '2330', action: 'Sell', quantity: 2, orderLot: 'Common', daytradeShort: false });
+        expect(x.settled).toEqual([[0, null], [1, 'c1']]);
+    });
+
+    it('新倉照樣擋，不出現確認面板', async () => {
+        limitReached();
+        expect(await rejection(submitMobileOrder(stockInput(sinoStock), guards))).toMatchObject({ message: '新倉下單封鎖', mutationNotStarted: true });
+        expect(m.confirm).not.toHaveBeenCalled();
+        noOrderSent();
+    });
+
+    it('確認期間部位已不在：不送出、不佔量', async () => {
+        limitReached();
+        x.check.mockImplementation(() => ({ role: 'exit', unit: '張' }));
+        m.confirm.mockImplementationOnce(async () => { x.check.mockImplementation(() => ({ role: 'entry', unit: '張' })); return true; });
+        expect(await rejection(submitMobileOrder(stockInput(sinoStock, { action: 'Sell' }), guards))).toMatchObject({ mutationNotStarted: true });
+        expect(x.holds).toHaveLength(0);
+        noOrderSent();
+    });
+
+    it('確定沒送出就放掉佔量；結果未知時保留', async () => {
+        limitReached();
+        x.check.mockImplementation(() => ({ role: 'exit', unit: '張' }));
+        m.placeStock.mockImplementationOnce(async () => { throw notStarted('擋下'); });
+        await rejection(submitMobileOrder(stockInput(sinoStock, { action: 'Sell' }), guards));
+        expect(x.settled).toEqual([[0, null]]);
+        m.placeStock.mockImplementationOnce(async () => { throw new Error('timeout'); });
+        await rejection(submitMobileOrder(stockInput(sinoStock, { action: 'Sell' }), guards));
+        expect(x.settled.at(-1)).toEqual([1, undefined]);
+    });
+
+    it('沒到上限：不判斷平倉、不佔量', async () => {
+        await submitMobileOrder(stockInput(sinoStock, { action: 'Sell' }), guards);
+        expect(x.check).not.toHaveBeenCalled();
+        expect(x.holds).toHaveLength(0);
+    });
+});
+
 describe('submitMobileOrder — 確認前的閘門', () => {
     it('guards.assertResumeReady 丟出時：不確認、不送單', async () => {
         resumeOk = false;
@@ -171,7 +231,7 @@ describe('submitMobileOrder — 確認前的閘門', () => {
         m.risk.mockImplementation(() => '風控鎖啟動中 — 所有下單已封鎖');
         const err = await rejection(submitMobileOrder(stockInput(sinoStock), guards));
         expect(err).toMatchObject({ message: '風控鎖啟動中 — 所有下單已封鎖', mutationNotStarted: true });
-        expect(m.risk).toHaveBeenCalledWith(2, 'Common');
+        expect(m.risk).toHaveBeenCalledWith(2, 'Common', expect.any(Function));
         expect(m.confirm).not.toHaveBeenCalled();
         noOrderSent();
     });
@@ -179,7 +239,7 @@ describe('submitMobileOrder — 確認前的閘門', () => {
     it('風控以零股換算：傳入單位', async () => {
         m.risk.mockImplementation(() => '超過單筆上限');
         await rejection(submitMobileOrder(stockInput(sinoStock, { lot: 'IntradayOdd', quantity: 300 }), guards));
-        expect(m.risk).toHaveBeenCalledWith(300, 'IntradayOdd');
+        expect(m.risk).toHaveBeenCalledWith(300, 'IntradayOdd', expect.any(Function));
     });
 
     it('玉山規則錯誤（零股 1,000 股）不確認、不送出', async () => {
@@ -306,7 +366,7 @@ describe('submitMobileOrder — 確認與確認後重驗', () => {
         m.confirm.mockImplementation(async () => { m.risk.mockImplementation(() => blocked); return true; });
         const err = await rejection(submitMobileOrder(futuresInput(sinoFutures), guards));
         expect(err).toMatchObject({ message: blocked, mutationNotStarted: true });
-        expect(m.risk).toHaveBeenLastCalledWith(1, undefined);
+        expect(m.risk).toHaveBeenLastCalledWith(1, undefined, expect.any(Function));
         noOrderSent();
     });
 });
@@ -418,7 +478,7 @@ describe('submitMobileOrder — 送出', () => {
         let thrown: unknown;
         try { opts.beforeDispatch(); } catch (err) { thrown = err; }
         expect(thrown).toMatchObject({ message: locked, mutationNotStarted: true });
-        expect(m.risk).toHaveBeenLastCalledWith(300, 'IntradayOdd');
+        expect(m.risk).toHaveBeenLastCalledWith(300, 'IntradayOdd', expect.any(Function));
     });
 
     it('送單函式在送出前呼叫 beforeDispatch 被風控擋下：確定未送出（不是結果未知）', async () => {
@@ -446,7 +506,7 @@ describe('submitMobileOrder — 送出', () => {
         const trade = await submitMobileOrder(stockInput(sinoStock), guards);
         expect(trade).toEqual({ order: { id: 's1' } });
         expect(m.risk).toHaveBeenCalledTimes(4);
-        for (const call of m.risk.mock.calls) expect(call).toEqual([2, 'Common']);
+        for (const call of m.risk.mock.calls) expect(call).toEqual([2, 'Common', expect.any(Function)]);
         expect(m.placeStock).toHaveBeenCalledTimes(1);
     });
 

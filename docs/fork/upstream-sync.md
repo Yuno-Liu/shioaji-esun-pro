@@ -109,10 +109,17 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
   - `Dockerfile`：複製 `scripts/chart-fills-demo`（`tsconfig.app.json` 會編譯它）。
 - **手機版跟進**：中性強調色（`mobile-design.md` §4.8）、美股圖表全時段含夜盤、待對帳的持倉不能平倉（單筆與批次，送出前再查一次）、移除美股新鮮度徽章。
 - **部署**：`SHIOAJI_VERSION` 為 1.8.1，sidecar 映像要重建。`server/`、`deploy/` 沒有改，玉山 bridge 不必重建。
+- **同日後續（手機移植，`mobile-design.md` §16 第 25 項）再新增的 fork 接點**：
+  - `src/lib/trade.ts`：`placeStockExitByShares` 在日虧上限下的買進，整股與零股分開檢查可回補量（上游全以零股計，整股當沖先賣會被誤擋）。桌面的「平倉」鈕同樣受惠。
+  - `src/lib/chart-fills.ts`：`projectChartFills` 的成交先經 `esunTimedDeals`，沒有自己時間的玉山成交不畫在委託時間上。
+  - `src/lib/flash-order-totals.ts`：`dealFills` 把這種玉山成交視為沒有時間；`dayShortCoverRoom` 另取不看順序的下界（先賣總量扣掉今天全部現股買進），先賣沒有成交時間時仍能回補（`src/lib/esun/cover-room-untimed.test.ts`）。
+  - `src/lib/broadcast/broadcast-hub.ts`：`setBroadcastPaused`，手機在背景時不出聲。
+  - `server/esun_trade_server.py`：`esun_fills` 帶 `mat_ts`（見 [esun.md](esun.md)）。**玉山 bridge 要重建才有**；舊 bridge 照常可用，只是重新整理後的玉山成交不標在圖上。
 - **已知、未修**：
-  - 日虧上限已到時，用「平倉」鈕回補現股當沖先賣會被擋（上游 `placeStockExitByShares` 以零股計算可回補量，整股當沖先賣算不到）。可改用桌面下單面板整股買進，或「全平並取消」。
-  - 手機下單面板在日虧上限後一律不能送單，平倉也不行（沒有接 `manualExitCheck`）。合併前就是如此。
   - 玉山「已含在快照內」的第二筆成交只提出整體待對帳，沒有標到個別持倉。
+  - 日虧上限下的平倉判斷沿用上游 `manualExitCheck`，有兩個邊界：
+    - 當天先現股買進、再當沖先賣同量（淨額 0），之後再買同量會被當成回補而放行（上游測試固定了這個規則，桌面與手機相同）。
+    - 永豐的先賣旗標只存在送單的那台裝置；在桌面先賣、改用手機回補時查不到旗標，會被當成新倉擋下。要在原裝置回補。
   - `trading-state-401-review.test.ts` 的「R9 perf」是計時測試（門檻 500ms），電腦忙碌時會失敗；單獨跑純上游 354–421ms、合併後 311–376ms。
 
 ### 2026-11-29（上游 207 個提交，Sinotrade v0.1.58～v0.1.61：美股看盤與下單、台股庫存明細與沖銷明細、Shioaji 1.7.11 → 1.8.0）
