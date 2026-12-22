@@ -73,18 +73,18 @@ export function useMobileUsSnapshot(contract: (Pick<ContractInfo, 'code' | 'exch
                     const mine = cur?.key === key ? cur : null;
                     if (ok) {
                         // 晚回來的舊快照不蓋掉較新的那筆
-                        if (mine?.row && !isNewerSnapshot(row!, mine.row)) return { ...mine, status: 'ready' };
+                        if (mine?.row && !isNewerSnapshot(row!, mine.row)) return { ...mine, status: 'ready', quota: null };
                         return { key, row: row!, status: 'ready' };
                     }
-                    return mine?.row ? mine : { key, row: null, status: 'empty' };
+                    return mine?.row ? { ...mine, quota: null } : { key, row: null, status: 'empty' };
                 });
             })
             .catch((e: unknown) => {
                 if (cancelled) return;
                 setState(cur => {
                     const mine = cur?.key === key ? cur : null;
-                    // 已有快照：背景重抓失敗維持原本的顯示
-                    if (mine?.row) return mine;
+                    // 已有快照：背景重抓失敗維持原本的顯示；流量用完仍要記下，恢復後才會重查
+                    if (mine?.row) return { ...mine, quota: quotaMessage(e) };
                     return { key, row: null, status: isUsHistoryUnavailable(e) ? 'unavailable' : 'error', quota: quotaMessage(e) };
                 });
             });

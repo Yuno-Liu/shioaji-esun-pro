@@ -128,7 +128,7 @@ export function useUsSnapStatus(contract: Pick<ContractBase, 'code' | 'exchange'
                 loaded.current = key;
                 const ok = !!row && usSnapshotHasData(row);
                 // 重抓回空的：保留已有的快照（背景重抓不清掉畫面）
-                setState(prev => (ok ? { key, row, status: 'ready' } : prev?.key === key && prev.status === 'ready' ? prev : { key, row: null, status: 'empty' }));
+                setState(prev => (ok ? { key, row, status: 'ready' } : prev?.key === key && prev.status === 'ready' ? { ...prev, quota: null } : { key, row: null, status: 'empty' }));
             })
             .catch(e => {
                 if (cancelled) return;
@@ -136,7 +136,7 @@ export function useUsSnapStatus(contract: Pick<ContractBase, 'code' | 'exchange'
                 setState(prev => {
                     const kept = prev?.key === key ? prev.row : null;
                     if (isUsHistoryUnavailable(e)) return { key, row: kept, status: 'unavailable' };
-                    return kept ? { key, row: kept, status: 'ready' } : { key, row: null, status: 'error', quota: quotaMessage(e) };
+                    return kept ? { key, row: kept, status: 'ready', quota: quotaMessage(e) } : { key, row: null, status: 'error', quota: quotaMessage(e) };
                 });
             });
         return () => { cancelled = true; };

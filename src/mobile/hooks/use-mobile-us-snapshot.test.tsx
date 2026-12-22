@@ -29,6 +29,7 @@ vi.mock('../../lib/us/us-history', async importOriginal => ({
 import { QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import { UsHistoryUnavailable } from '../../lib/us/us-history';
 import { knownUsReference, resetUsQuotesForTest } from '../../lib/us/us-quotes';
+import { useUsSnapStatus } from './use-us-feed-status';
 import { US_SNAPSHOT_BOUNDARY_RETRY_MS, useMobileUsSnapshot, type MobileUsSnapshot } from './use-mobile-us-snapshot';
 
 const contract = { code: 'AAPL', exchange: 'NASDAQ' } as Pick<ContractInfo, 'code' | 'exchange'>;
@@ -116,6 +117,32 @@ describe('useMobileUsSnapshot', () => {
         await settle();
         expect(out!.status).toBe('ready');
         expect(forces()).toEqual([false, true]);
+    });
+
+    it.each(['快照', '行情狀態'])('%s：已有舊的那筆、重抓時流量用完：保留它，恢復後自動重查一次', async which => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(Date.now() + (which === '快照' ? 2 : 3) * 86_400_000); // 流量的答案會共用一段時間
+        let got: { row: UsSnapshot | null; status: string; retry(): void } | undefined;
+        const Either = () => {
+            got = which === '快照' ? useMobileUsSnapshot(contract, true, 0) : useUsSnapStatus(contract);
+            return null;
+        };
+        m.fetchSnap.mockResolvedValue(snapshot());
+        await act(async () => { view = create(createElement(Either)); });
+        await settle();
+        m.used = true;
+        m.fetchSnap.mockResolvedValue(null);
+        await act(async () => { got!.retry(); });
+        await settle();
+        expect(got).toMatchObject({ status: 'ready', row: { close: 191 } });
+        m.used = false;
+        m.fetchSnap.mockResolvedValue(snapshot({ close: 195, ts: Date.UTC(2026, 10, 24, 16, 0, 0) }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(QUOTA_RECHECK_MS + 1_000); });
+        await settle();
+        expect(got!.row!.close).toBe(195);
+        expect(m.fetchSnap).toHaveBeenCalledTimes(3);
+        await act(async () => { await vi.advanceTimersByTimeAsync(2 * QUOTA_RECHECK_MS); });
+        expect(m.fetchSnap).toHaveBeenCalledTimes(3);
     });
 
     it('UsHistoryUnavailable：unavailable；其他失敗：error；retry() 強制重抓並恢復', async () => {
