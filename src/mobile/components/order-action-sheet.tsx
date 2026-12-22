@@ -21,6 +21,9 @@
 //   刪單不受 ResumeGate、LIVE 與風控鎖限制（降低風險的動作；桌面刪單同樣不要求 LIVE）。
 // - 結果：成功 notify；失敗一律 notify({ kind: 'err', ...mutationErrorNotice(err, verb) })。
 //   「未送出」（mutationNotStarted）面板保留可修改後重試；其餘＝結果未知，關閉面板，不自動重送、不提供重送鍵。
+// - 改價／減量 HTTP 成功只代表有收到：先通知「已送出，等待確認」，再由 notifyAmendResult 在背景看委託列與回報
+//   （lib/change-confirm.ts），通知已生效／委託已無未成交量／結果未知。不綁元件生命週期（面板關閉、換頁後仍通知），
+//   也不影響 runner 的鎖。被拒的原因由回報通知（toast-host 的 onOrderEvent），這裡不重複發。
 // - 面板開啟期間該委託已不在未成交（成交或已刪）時，顯示「此委託已不在未成交」並停用所有動作。
 // - OrderLines（委託頁列、本面板摘要共用）：商品（TradeInstrument：名稱為主、代碼為次；名稱來源見 lib/contract-names.ts）、
 //   類別徽章、成交均價、成交進度條、已取消／原始委託量、券商訊息（遮蔽身分證號）。
@@ -32,17 +35,19 @@ import { Minus, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { mutationErrorNotice, isEsunReservationTrade } from '../../components/esun-order-meta';
 import { useTradingLive } from '../../hooks/use-stream';
+import { changeResult } from '../../lib/change-confirm';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { useEsunOrderMeta, type EsunOrderMeta } from '../../lib/esun/account-details';
 import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/order-mapping';
 import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
+import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
 import { usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
 import { CANCEL_WAIT_MS, CANCEL_WAITING_NOTICE, cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
-import { useTradingState } from '../../lib/trading-state';
+import { getTradingState, useTradingState } from '../../lib/trading-state';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import { type AccountedTrade, type FuturesPriceType, type Trade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
@@ -508,6 +513,32 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
     return { busy: busy || cancelNow || (kind === 'amend' && amendNow), own: busy, slow: busy && slow, resetKey, feedback, run };
 }
 
+/**
+ * 改價／減量送出後確認真的有改到，並通知結果。模組層函式：面板關閉、換頁後仍會通知；絕不 reject。
+ * before＝送出前的委託列；since＝送出前的時間；change.quantity 是減少量。
+ */
+async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<void> {
+    const label = change.kind === 'price' ? '改價' : '減量';
+    // 確認過程出錯＝不知道有沒有改到
+    const result = await changeResult(before, change, since).catch(() => 'unconfirmed' as const);
+    if (result === 'refused') return; // 被拒的回報已由 toast-host 通知（帶原因）
+    if (result === 'unconfirmed') {
+        notify({ kind: 'err', title: `${label}結果未知`, body: `${what}：沒有看到${label}結果，請到委託頁按「更新」核對，勿重送` });
+        return;
+    }
+    // confirmed 也包含委託已結束（全部成交、已刪單）：不能說成已生效
+    const row = findTradeRow(getTradingState().trades, orderRowId(before));
+    if (row && isWorkingTrade(row)) {
+        notify({ kind: 'ok', title: `${label}已生效`, body: what });
+        return;
+    }
+    notify({
+        kind: 'info',
+        title: `${label}結果：委託已無未成交量`,
+        body: `${what}：${row ? `委託目前為「${orderRowStatusLabel(row)}」，` : ''}無法判斷${label}是否生效，請看委託列`,
+    });
+}
+
 /** 「未送出」回饋（role=alert；只分未送出，結果未知已關閉面板並通知） */
 function NotSentNote({ text }: { text: string }) {
     return <InlineNote tone='danger' role='alert' testId='order-action-feedback'>{text}</InlineNote>;
@@ -731,8 +762,11 @@ function PriceForm({ trade, working, gateReason, gate, runner, onBack, onCancelI
                     disabledReason={disabledReason}
                     resetKey={runner.resetKey}
                     onConfirm={() => {
+                        const what = `${trade.contract.code} → ${fmtPrice(price)}`;
+                        const sentAt = Date.now();
                         void runner.run('改價', () => updateOrderPrice(tradeId, price), () => {
-                            notify({ kind: 'ok', title: '改價已送出', body: `${trade.contract.code} → ${fmtPrice(price)}；等待回報確認，請在委託頁核對` });
+                            notify({ kind: 'info', title: '改價已送出', body: `${what}；等待確認` });
+                            void notifyAmendResult(trade, { kind: 'price', price }, sentAt, what);
                         }, { gated: true });
                     }}
                 />
@@ -799,13 +833,17 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                     resetKey={runner.resetKey}
                     onConfirm={() => {
                         // 以送出當下的剩餘量換算減少量（期間部分成交時仍維持使用者要的「新的剩餘數量」）
-                        const now = remainingWorkingOrderQuantity(latest.current);
+                        const before = latest.current;
+                        const now = remainingWorkingOrderQuantity(before);
+                        const what = `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}`;
+                        const sentAt = Date.now();
                         void runner.run('改量', () => {
                             const p = newRemainingProblem(n, now);
                             if (p) return Promise.reject(notStarted(p));
                             return updateOrderQty(tradeId, qtyReduction(now, n));
                         }, () => {
-                            notify({ kind: 'ok', title: '減量已送出', body: `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}；等待回報確認，請在委託頁核對` });
+                            notify({ kind: 'info', title: '減量已送出', body: `${what}；等待確認` });
+                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what);
                         }, { gated: true });
                     }}
                 />
