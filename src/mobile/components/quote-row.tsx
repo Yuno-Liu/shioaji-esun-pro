@@ -15,6 +15,10 @@
 // - 美股列（自選）：rowKey 給連動鍵（US:AAPL：data-code、回呼、行情探針都用它），畫面仍顯示 code（AAPL）；
 //   resolveView 由呼叫端依即時行情推算整列顯示（lib/us-row-view.ts：價格位數、「昨收」「參考價」、延長時段晶片）。
 //   兩者都不給時與原本完全相同。
+// - 漲跌停整列填滿（limitRow，自選；帳戶頁可關閉）：判斷同上，整列改實心 up／down 底、文字一律白色（styles/watchlist.css limitRow）；
+//   關閉或未給時只有成交價是實心底。
+// - 公司標誌（logo，自選；帳戶頁可關閉）：名稱左側固定尺寸的圓，先顯示名稱第一個字；圖與索引讀取器延遲載入
+//   （components/watch-logo.tsx），只有可見的股票列掛載，疊在字上，沒有圖、載入失敗時就是那個字，不影響版面。
 
 import { ArrowLeftRight } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -25,7 +29,7 @@ import type { Snapshot } from '../../lib/types/market';
 import { fmtPct, fmtPrice } from '../../lib/utils/format';
 import { fmtCompactInt } from '../lib/num-format';
 import { useMediaQuery } from '../hooks/use-media-query';
-import { loadWatchSparkline } from '../lib/deferred-modules';
+import { loadWatchLogo, loadWatchSparkline } from '../lib/deferred-modules';
 import { quoteLimit, type LimitState } from '../lib/limit-hit';
 import { useWatchSparklineEnabled } from '../lib/watch-prefs';
 import { haptic } from '../motion/haptics';
@@ -338,6 +342,25 @@ function VisibleSpark({ contract, reference, tick, testId }: { contract: Contrac
 }
 
 // ---------------------------------------------------------------------------
+// 公司標誌
+
+const WatchLogoImage = retryableLazy(() => loadWatchLogo().then(m => m.WatchLogoImage), 'WatchLogoImage');
+
+export type LogoContract = Pick<ContractInfo, 'code' | 'name' | 'region' | 'security_type'>;
+
+/** 可見列的標誌圖：列每次變為可見都重新掛載，上次載入失敗時重新 import（同 VisibleSpark） */
+function VisibleLogo({ contract }: { contract: LogoContract }) {
+    useState(() => WatchLogoImage.reset());
+    return (
+        <ModuleErrorBoundary fallback={() => null}>
+            <Suspense fallback={null}>
+                <WatchLogoImage contract={contract} />
+            </Suspense>
+        </ModuleErrorBoundary>
+    );
+}
+
+// ---------------------------------------------------------------------------
 // 列尾快速下單鍵
 
 /** 只呼叫 onTicket（呼叫端只開下單面板、不帶方向；之後仍需預覽與滑動確認，設計規格 §10 S1） */
@@ -388,6 +411,10 @@ export interface QuoteRowProps {
     onLongPress?: (code: string) => void;
     /** 快速下單鍵；trailing 未給時，可交易商品顯示下單鍵、其他放同寬佔位 */
     onTicket?: (code: string) => void;
+    /** 漲停／跌停時整列填滿漲跌色（自選；缺省只有成交價是實心底） */
+    limitRow?: boolean;
+    /** 顯示這個商品的公司標誌（自選；缺省不顯示、不留佔位） */
+    logo?: LogoContract;
     /** 列按鈕前的兄弟節點（自選編輯模式的移除鍵） */
     leading?: ReactNode;
     /** 取代預設的列尾（下單鍵或佔位） */
@@ -401,7 +428,7 @@ export interface QuoteRowProps {
 export function QuoteRow({
     testPrefix, code, rowKey, resolveView, name, tag, tradable, index, tracker, metric, spark, sparkContract, sparkReference, punished,
     staticView, quoteContract, snapshot, probe: Probe, lead, metaExtra, ariaPrefix = '', ariaSuffix = '',
-    onOpen, onLongPress, onTicket, leading, trailing, dragging = false, onVisibleChange,
+    onOpen, onLongPress, onTicket, limitRow, logo, leading, trailing, dragging = false, onVisibleChange,
 }: QuoteRowProps) {
     const t = (id: string) => `${testPrefix}-${id}`;
     const key = rowKey ?? code;
@@ -475,7 +502,7 @@ export function QuoteRow({
     return (
         <li
             ref={ref}
-            className={dragging ? `${styles.rowItem} ${styles.rowDragging}` : styles.rowItem}
+            className={`${styles.rowItem}${dragging ? ` ${styles.rowDragging}` : ''}${limitRow && limit ? ` ${styles.limitRow[limit]}` : ''}`}
             data-code={key}
             data-testid={t('row')}
             data-visible={visible ? 'true' : 'false'}
@@ -484,7 +511,7 @@ export function QuoteRow({
             {leading}
             <button
                 type='button'
-                className={`${styles.row} ${spark ? styles.rowWithSpark : styles.rowNoSpark} ${pressableRow} ${styles.rowHasTrailing}${leading ? ` ${styles.rowHasLeading}` : ''}`}
+                className={`${styles.row} ${spark ? styles.rowWithSpark : styles.rowNoSpark} ${pressableRow} ${styles.rowHasTrailing}${leading ? ` ${styles.rowHasLeading}` : ''}${logo ? ` ${styles.rowHasLogo}` : ''}`}
                 aria-label={ariaLabel}
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
@@ -511,6 +538,12 @@ export function QuoteRow({
                 }}
                 data-testid={t('row-button')}
             >
+                {logo && (
+                    <span className={styles.logo} aria-hidden='true' data-testid={t('logo')}>
+                        {(logo.region === 'US' ? logo.code : logo.name || logo.code).slice(0, 1)}
+                        {visible && logo.security_type === 'STK' && <VisibleLogo contract={logo} />}
+                    </span>
+                )}
                 <span className={styles.rowName}>
                     {lead ? <span className={styles.rowTitleLead}>{lead}{title}</span> : title}
                     <span className={styles.rowMeta}>

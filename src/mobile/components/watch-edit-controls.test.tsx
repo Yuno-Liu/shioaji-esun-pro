@@ -28,7 +28,7 @@ vi.mock('../../lib/stream', () => ({ onContractEvent: () => () => undefined, reg
 vi.mock('../../lib/trade', () => ({ notify: vi.fn() }));
 
 import { useMobileWatchlist, WatchlistProvider, type MobileWatchlist } from '../lib/watchlist-context';
-import { removeSelected, removeSummary } from './watch-edit-controls';
+import { removeSelected, removeSummary, resetMultiSelectForTest, toggleSelected, WatchEditTools } from './watch-edit-controls';
 
 type Base = { code: string; security_type: string; exchange: string };
 let server: { id: string; name: string; contracts: Base[] }[] = [];
@@ -96,6 +96,78 @@ async function run<T>(p: Promise<T>): Promise<T> {
     expect(done).toBe(true);
     return value;
 }
+
+describe('移動／複製（真的 useWatchlist：操作多選工具）', () => {
+    type Us = Base & { region?: string };
+    const has = (id: string) => server.find(l => l.id === id)!.contracts.map(c => `${(c as Us).region ?? 'TW'}:${c.security_type}:${c.code}`);
+    /** 開啟多選、選取 codes、選目的清單「觀察」後按移動或複製 */
+    async function transfer(codes: string[], action: 'move' | 'copy') {
+        await act(async () => {
+            root = create(createElement(WatchlistProvider, null, createElement(Probe), createElement(WatchEditTools, { confirmDelete: false, reducedMotion: () => true, onOrder: () => undefined })));
+        });
+        const press = (id: string) => act(async () => { root!.root.find(n => n.type === 'button' && n.props['data-testid'] === id).props.onClick(); });
+        await press('watch-multi');
+        await act(async () => { codes.forEach(toggleSelected); });
+        await press('watch-multi-transfer');
+        api.log.length = 0;
+        await press(`watch-transfer-${action}`);
+        for (let i = 0; i < 5; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    }
+    beforeEach(() => {
+        resetMultiSelectForTest();
+        const same = (a: Us, b: Us) => a.code === b.code && a.security_type === b.security_type && (a.region === 'US') === (b.region === 'US');
+        const info = async (code: string, type?: string) => ({ code, name: code, security_type: type ?? 'STK', exchange: 'TSE', target_code: null });
+        api.fetchContractInfo.mockImplementation(info);
+        api.resolveContract.mockImplementation(info);
+        api.addWatchlistContracts.mockImplementation(async (id: string, contracts: Us[]) => {
+            api.log.push(`POST ${id} ${contracts.map(c => c.code).join(',')}`);
+            server = server.map(l => (l.id === id ? { ...l, contracts: [...l.contracts, ...contracts] } : l));
+            return server.find(l => l.id === id)!;
+        });
+        api.removeWatchlistContracts.mockImplementation(async (id: string, contracts: Us[]) => {
+            api.log.push(`DELETE ${id} ${contracts.map(c => c.code).join(',')}`);
+            server = server.map(l => (l.id === id ? { ...l, contracts: l.contracts.filter(c => !contracts.some(x => same(x, c))) } : l));
+        });
+    });
+
+    it('移動：先加入目的清單，確認後才從來源移除；複製不移除', async () => {
+        await transfer(['C', 'A'], 'move');
+        expect(api.log.filter(l => l !== 'GET')).toEqual(['POST watch A,C', 'DELETE main A,C']);
+        expect(has('main')).toEqual(['TW:STK:B', 'TW:STK:D']);
+        expect(has('watch')).toEqual(['TW:STK:X', 'TW:STK:A', 'TW:STK:C']);
+        await act(async () => { root!.unmount(); });
+        await transfer(['B'], 'copy');
+        expect(api.log.filter(l => l !== 'GET')).toEqual(['POST watch B']);
+        expect(has('main')).toEqual(['TW:STK:B', 'TW:STK:D']);
+    });
+
+    it('加入失敗、或伺服器只收下一部分：來源一檔都不移除', async () => {
+        api.addWatchlistContracts.mockRejectedValueOnce(new Error('HTTP 500'));
+        await transfer(['A', 'B'], 'move');
+        expect(api.log.some(l => l.startsWith('DELETE'))).toBe(false);
+        await act(async () => { root!.unmount(); });
+        // 例如超過清單上限：伺服器只收下第一檔
+        api.addWatchlistContracts.mockImplementationOnce(async (id: string, contracts: Base[]) => {
+            server = server.map(l => (l.id === id ? { ...l, contracts: [...l.contracts, contracts[0]!] } : l));
+            return server.find(l => l.id === id)!;
+        });
+        await transfer(['A', 'B'], 'move');
+        expect(api.removeWatchlistContracts).not.toHaveBeenCalled();
+        expect(has('main')).toEqual(['A', 'B', 'C', 'D'].map(c => `TW:STK:${c}`));
+    });
+
+    it('目的清單已有的不重複加入；同代碼的股票與指數各自辨識', async () => {
+        server = [
+            { id: 'main', name: '主要', contracts: [base('A'), { ...base('A'), security_type: 'IND' }, base('X')] },
+            { id: 'watch', name: '觀察', contracts: [base('A'), base('X')] },
+        ];
+        await transfer(['A', 'X'], 'move');
+        expect(api.addWatchlistContracts.mock.calls.map(c => c[1].map((x: Base) => `${x.security_type}:${x.code}`))).toEqual([['IND:A']]);
+        expect(has('watch')).toEqual(['TW:STK:A', 'TW:STK:X', 'TW:IND:A']);
+        // 只移除這次確實加入的；原本就在目的清單的留在來源
+        expect(has('main')).toEqual(['TW:STK:A', 'TW:STK:X']);
+    });
+});
 
 describe('removeSelected（真的 useWatchlist）', () => {
     it('N 檔＝N ×（DELETE＋GET 清單），依序執行，沒有其他請求', async () => {

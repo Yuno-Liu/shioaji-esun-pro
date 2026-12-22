@@ -83,6 +83,35 @@ describe('QuoteRow：漲停／跌停（§7.2）', () => {
     });
 });
 
+describe('QuoteRow：漲跌停整列填滿（limitRow）', () => {
+    const limits = { reference: 1000, security_type: 'STK' as const, limit_up: 1100, limit_down: 900 };
+    const down: RowQuoteView = { close: 900, chg: -100, pct: -10, dir: 'down', simtrade: false };
+    const cls = () => all('ranking-row')[0]!.props.className as string;
+
+    it('漲停、跌停時整列加上對應的填滿；拖曳中仍填滿', async () => {
+        await render({ quoteContract: limits, limitRow: true });
+        expect(cls().split(' ')).toContain(wlStyles.limitRow.up);
+        await act(async () => view!.unmount());
+        await render({ quoteContract: limits, limitRow: true, staticView: down, dragging: true });
+        expect(cls().split(' ')).toEqual([wlStyles.rowItem, wlStyles.rowDragging, wlStyles.limitRow.down]);
+    });
+
+    it('關閉、未給、未到漲跌停、試撮、美股（沒有漲跌停）：列不填滿', async () => {
+        const cases: Partial<QuoteRowProps>[] = [
+            { quoteContract: limits, limitRow: false },
+            { quoteContract: limits },
+            { quoteContract: limits, limitRow: true, staticView: { ...down, close: 905 } },
+            { quoteContract: limits, limitRow: true, staticView: { ...down, simtrade: true } },
+            { quoteContract: { ...limits, limit_up: 0, limit_down: 0 }, limitRow: true },
+        ];
+        for (const c of cases) {
+            await render(c);
+            expect(cls()).toBe(wlStyles.rowItem);
+            await act(async () => view!.unmount());
+        }
+    });
+});
+
 describe('QuoteRow', () => {
     it('testid 以前綴開頭；固定行情顯示價格與「漲跌 漲跌幅」並依漲跌著色', async () => {
         await render();

@@ -3,9 +3,12 @@
 // - 名稱先去頭尾空白；空白、與其他清單同名都不送出（重新命名時不和自己比）。
 // - 送出由父層處理：新增＝useMobileWatchlist().createList（失敗丟錯）；重新命名＝renameCurrentList
 //   （回傳 false＝被拒或失敗，面板保持開啟、顯示原因；注意改名會換清單 id）。成功才關閉面板。
+// - 列大小（lib/watch-prefs）以清單 id 為鍵：改名換 id 後帶到新的 id。
 // - 只做清單管理，不會下單。
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { getWatchDensity, setWatchDensity } from '../lib/watch-prefs';
+import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
 import { button } from '../styles/controls.css';
 import * as styles from '../styles/watchlist.css';
 import { InlineNote } from '../ui/inline-note';
@@ -57,6 +60,18 @@ export function WatchListSheet({ mode, currentName, names, busy, onCreate, onRen
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [mode]);
 
+    // 改名成功後 hook 切到新 id 的清單（可能晚於 onRename 完成才重繪）：以新名稱確認是同一份，把列大小帶過去
+    const wl = useOptionalMobileWatchlist();
+    const listId = wl?.activeListId;
+    const listName = wl?.serverLists.find(l => l.id === listId)?.name;
+    const renaming = useRef<{ id: string; name: string } | null>(null);
+    useLayoutEffect(() => {
+        const from = renaming.current;
+        if (!from || !listId || listId === from.id) return;
+        renaming.current = null;
+        if (listName === from.name) setWatchDensity(listId, getWatchDensity(from.id));
+    }, [listId, listName]);
+
     const rename = shownMode === 'rename';
     const submit = async (e?: FormEvent) => {
         e?.preventDefault();
@@ -72,12 +87,14 @@ export function WatchListSheet({ mode, currentName, names, busy, onCreate, onRen
         }
         setSaving(true);
         setError(null);
+        renaming.current = rename && listId ? { id: listId, name: check.name } : null;
         try {
             const ok = rename ? await onRename(check.name) : (await onCreate(check.name), true);
             if (!mounted.current) return;
             if (ok) {
                 onClose();
             } else {
+                renaming.current = null;
                 setError('重新命名失敗，請稍後再試');
             }
         } catch (err) {
