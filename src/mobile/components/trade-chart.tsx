@@ -100,7 +100,7 @@ import { CLOSE_GRACE, pickIntradayWindow, sessionWindowFor, type SessionWindow }
 import { getChartColors, themeKey, useThemeSettings, type ChartColors } from '../../lib/theme-store';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle, SseIndexQuote } from '../../lib/types/market';
-import { isQuotaUsedText, quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
+import { isQuotaUsedText, quotaMessage, quotaUsedText, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import { aggregate, kbarsToCandles, nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../../lib/utils/ticksize';
 import { isUsHistoryUnavailable } from '../../lib/us/us-history';
@@ -1374,8 +1374,15 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 if (!win) return;
                 if (tickTime > win.end + CLOSE_GRACE) {
                     // 已進入下一個時段（例如日盤收盤後夜盤開盤；試撮也算）：重新挑時段
-                    if (sessionWindowFor(mk.kind, tickTime).start !== win.start) requestReload();
-                    return;
+                    const nextStart = sessionWindowFor(mk.kind, tickTime).start;
+                    if (nextStart === win.start) return;
+                    if (!quotaHold) { requestReload(); return; }
+                    // 流量用完查不到新時段的歷史：直接換到新時段接即時成交，說明留著、恢復後才重抓
+                    if (busy || sim || !Number.isFinite(price) || price <= 0) return;
+                    applyHistory([]);
+                    quotaHold = true;
+                    setQuota(quotaUsedText());
+                    if (win.start !== nextStart) return;
                 }
                 if (sim || !Number.isFinite(price) || price <= 0) return;
                 time = mk.lineBucket(win, tickTime);

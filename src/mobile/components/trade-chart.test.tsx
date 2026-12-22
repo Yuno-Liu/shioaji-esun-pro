@@ -2031,7 +2031,8 @@ describe('每日查詢流量用完的說明（#650）', () => {
             return KBARS;
         });
     });
-    afterEach(() => { m.quotaUsed = false; });
+    // 恢復後的重查彼此錯開：把間隔跑完，不留到下一個測試
+    afterEach(async () => { m.quotaUsed = false; await wait(1_000); });
 
     it('沒有歷史：疊字顯示流量說明而不是「載入失敗」；恢復前不重抓，恢復後重抓一次', async () => {
         await render();
@@ -2065,5 +2066,35 @@ describe('每日查詢流量用完的說明（#650）', () => {
         expect(revisions()).toEqual([101, 102, 103]);
         expect(byTestId('chart-quota-note')).toHaveLength(0);
         expect(m.createChart).toHaveBeenCalledTimes(1);
+    });
+
+    it('流量用完時日盤換夜盤：換到夜盤接即時成交，說明留著、不重抓；恢復後重抓一次', async () => {
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 5));
+        m.quotaUsed = false;
+        m.fetchChartHistory.mockReset().mockImplementation(async () => {
+            if (m.quotaUsed) throw new EmptyAnswerError('used');
+            return { ...KBARS, datetime: ['2026-11-05 13:01:00', '2026-11-05 13:02:00'] };
+        });
+        const fut = { ...contract, security_type: 'FUT', code: 'TXFL6', exchange: 'TAIFEX' } as ContractInfo;
+        await act(async () => { view = create(createElement(TradeChart, { code: 'TXFL6', contract: fut, period: 'line', lines: [] }), { createNodeMock: nodeMock }); });
+        await tick(50);
+        const bars = () => (m.fillProps.at(-1)! as { bars: { get(): { bars: { time: number }[] } } }).bars.get().bars.map(b => new Date(b.time * 1000).toISOString().slice(5, 16));
+        expect(bars()).toHaveLength(2);
+        m.quotaUsed = true;
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 7, 0, 40));
+        await emit({ code: 'TXFL6', time: '15:00:30' }); // 第一筆：重抓，才知道流量用完
+        await wait(100);
+        expect(noteText('chart-quota-note')).toMatch(USED);
+        const asked = revisions().length;
+        await emit({ code: 'TXFL6', time: '15:01:30', close: '1081' });
+        await emit({ code: 'TXFL6', time: '15:02:30', close: '1082' });
+        await wait(100);
+        expect(bars()).toEqual(['11-05T15:02', '11-05T15:03']);
+        expect(noteText('chart-quota-note')).toMatch(USED);
+        expect(revisions()).toHaveLength(asked);
+        m.quotaUsed = false;
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toHaveLength(asked + 1);
+        expect(byTestId('chart-quota-note')).toHaveLength(0);
     });
 });
