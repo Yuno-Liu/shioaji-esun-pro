@@ -10,7 +10,7 @@
 // - ① getStreamStatus() === 'live'；② 回前景之後的串流活動：回前景後發生的重新連線（streamConnectionEpoch()
 //   與回前景當下不同），或回前景 ACTIVITY_SETTLE_MS 之後才收到的 tick／bidask／heartbeat（理由見 resume-gate.ts）；
 //   已斷線 → 回前景當下立即重連；顯示 live 但 RESUME_PROBE_MS 內沒有活動 → 也重連（不等心跳或看門狗）。
-// - 網路恢復（window online）：頁面在前景時立即重連。
+// - 網路恢復（window online）：頁面在前景時同樣重新同步。failed 時回前景或串流重新連上也會自動重來。
 //   ①② 成立後才發出 ③ 委託 reconcileOrdersOnce() → 持倉 refreshTradingState('positions')
 //   與 ④ 目前商品（mobile-store 的 currentCode，經 contracts 快取取得合約）的 fetchSnapshots；
 //   以 nextResumeState() 推進，RESYNC_TIMEOUT_MS 逾時 → failed；③④ 失敗 → stale-data。
@@ -23,6 +23,7 @@
 // - 時鐘、事件來源與 src/lib 呼叫都經 ResumeGateDeps 注入（單元測試用）；預設值在 startResumeGate() 呼叫時才取用。
 
 import { resolveOrderConfirm as libResolveOrderConfirm } from '../../lib/order-confirm';
+import { reconnectEsunStreamNow as libReconnectEsunStreamNow } from '../../lib/esun/stream';
 import { fetchSnapshots as libFetchSnapshots } from '../../lib/shioaji';
 import { getCachedContract as libGetCachedContract } from '../../lib/contracts-cache';
 import {
@@ -49,9 +50,11 @@ import {
     INITIAL_RESUME_CHECKS,
     nextResumeState,
     readsMayStart,
+    RECONNECT_MIN_GAP_MS,
     RECONNECT_RETRY_MS,
     RESUME_PROBE_MS,
     resumeAllowsNewOrders,
+    resumeElapsed,
     shouldResync,
     type ReadSettled,
     type ResumeChecks,
@@ -110,7 +113,7 @@ export interface ResumeGateDeps {
     /** 串流連線世代；非 live 時為 -1 */
     streamConnectionEpoch(): number;
     subscribeStreamStatus(listener: () => void): () => void;
-    /** 立即重新連線行情串流（不等退避計時器與看門狗） */
+    /** 立即重新連線行情與玉山回報串流（不等退避計時器與看門狗） */
     reconnectStream(): void;
     onAnyTick(listener: () => void): () => void;
     onAnyBidAsk(listener: () => void): () => void;
@@ -146,9 +149,10 @@ function defaultDeps(): ResumeGateDeps {
         getStreamStatus: () => libGetStreamStatus(),
         streamConnectionEpoch: () => libStreamConnectionEpoch(),
         subscribeStreamStatus: listener => libSubscribeStatusStore(listener),
-        reconnectStream: () => { libReconnectStreamNow(); },
-        onAnyTick: listener => libOnAnyTick(() => listener()),
-        onAnyBidAsk: listener => libOnAnyBidAsk(() => listener()),
+        reconnectStream: () => { libReconnectStreamNow(); libReconnectEsunStreamNow(); },
+        // 美股報價走另外的連線，不能證明主串流（台股行情與委託回報）活著
+        onAnyTick: listener => libOnAnyTick(t => { if (!isUsKey(t.code)) listener(); }),
+        onAnyBidAsk: listener => libOnAnyBidAsk(b => { if (!isUsKey(b.code)) listener(); }),
         onHeartbeat: listener => libOnStreamEvent('heartbeat', () => listener()),
         readOrders: () => libReconcileOrdersOnce(),
         readPositions: () => libRefreshTradingState('positions'),
@@ -207,6 +211,8 @@ interface Cycle {
     /** 回前景當下（或重試時）的連線世代；之後不同＝回前景後重新連上（隱藏期間的重連不算） */
     baselineEpoch: number;
     readsStarted: boolean;
+    /** ③④ 開始讀取的時間（逾時判斷用） */
+    readsStartedAt: number | null;
     readErrors: string[];
     cleanup: Array<() => void>;
     pollHandle: unknown;
@@ -219,6 +225,8 @@ interface Runtime {
     cycle: Cycle | null;
     /** ② 成立時的連線世代（stale-data 重試時若同一條連線仍 live，沿用已觀察到的活動） */
     activeEpoch: number | null;
+    /** 上一次主動重連的時間 */
+    reconnectedAt: number;
     detach: () => void;
 }
 
@@ -255,9 +263,12 @@ function evaluate(rt: Runtime) {
         cycle.checks = { ...cycle.checks, streamLive: live, activitySinceResume };
     }
     if (live && activitySinceResume && rt.activeEpoch === null) rt.activeEpoch = deps.streamConnectionEpoch();
-    if (!cycle.readsStarted && readsMayStart(cycle.checks)) startReads(rt, cycle);
+    if (!cycle.readsStarted && readsMayStart(cycle.checks)) {
+        cycle.readsStartedAt = deps.now();
+        startReads(rt, cycle);
+    }
 
-    const next = nextResumeState(cycle.checks, deps.now() - cycle.startedAt);
+    const next = nextResumeState(cycle.checks, resumeElapsed(deps.now(), cycle.startedAt, cycle.readsStartedAt));
     if (next === 'resyncing') {
         if (snapshot.checks !== cycle.checks) publish({ ...snapshot, checks: cycle.checks });
         return;
@@ -374,6 +385,7 @@ function beginResync(rt: Runtime, baselineEpoch: number, opts: { carryActivity?:
         checks: { ...INITIAL_RESUME_CHECKS, activitySinceResume: carry },
         baselineEpoch,
         readsStarted: false,
+        readsStartedAt: null,
         readErrors: [],
         cleanup: [],
         pollHandle: null,
@@ -414,18 +426,19 @@ function beginResync(rt: Runtime, baselineEpoch: number, opts: { carryActivity?:
     const probe = () => {
         probeHandle = null;
         if (rt.cycle !== cycle || cycle.checks.activitySinceResume) return;
-        reconnect(deps);
+        reconnect(rt);
         if (rt.cycle === cycle) probeHandle = deps.setTimeout(probe, RECONNECT_RETRY_MS);
     };
     cycle.cleanup.push(() => { if (probeHandle !== null) deps.clearTimeout(probeHandle); });
     const down = deps.getStreamStatus() !== 'live';
     if (!carry) probeHandle = deps.setTimeout(probe, down ? RECONNECT_RETRY_MS : RESUME_PROBE_MS);
-    if (down) reconnect(deps);
+    if (down) reconnect(rt);
     if (rt.cycle === cycle) evaluate(rt);
 }
 
-function reconnect(deps: ResumeGateDeps) {
-    try { deps.reconnectStream(); } catch { /* 重連失敗：lib 的退避與 45 秒逾時仍在 */ }
+function reconnect(rt: Runtime) {
+    rt.reconnectedAt = rt.deps.now();
+    try { rt.deps.reconnectStream(); } catch { /* 重連失敗：lib 的退避與 45 秒逾時仍在 */ }
 }
 
 function markHidden(rt: Runtime) {
@@ -442,8 +455,8 @@ function markVisible(rt: Runtime, opts: { persisted?: boolean } = {}) {
         beginResync(rt, rt.deps.streamConnectionEpoch());
         return;
     }
-    // ② 的重連基準＝回前景當下的連線世代（不是隱藏時的）
-    if (shouldResync(rt.deps.now() - hiddenAt, opts)) beginResync(rt, rt.deps.streamConnectionEpoch());
+    // ② 的重連基準＝回前景當下的連線世代（不是隱藏時的）；已是 failed 時離開再久都重試（隱藏期間可能已重新連上）
+    if (snapshot.state === 'failed' || shouldResync(rt.deps.now() - hiddenAt, opts)) beginResync(rt, rt.deps.streamConnectionEpoch());
 }
 
 /**
@@ -485,7 +498,7 @@ export function assertResumeReady(opts: { allowStale?: boolean } = {}): void {
 export function startResumeGate(deps?: Partial<ResumeGateDeps>): () => void {
     if (runtime) return () => undefined;
     const merged: ResumeGateDeps = { ...defaultDeps(), ...deps };
-    const rt: Runtime = { deps: merged, hiddenAt: null, cycle: null, activeEpoch: null, detach: () => undefined };
+    const rt: Runtime = { deps: merged, hiddenAt: null, cycle: null, activeEpoch: null, reconnectedAt: -Infinity, detach: () => undefined };
     runtime = rt;
 
     const onVisibility = () => {
@@ -504,9 +517,11 @@ export function startResumeGate(deps?: Partial<ResumeGateDeps>): () => void {
             try { merged.reload(); } catch { /* 重新載入失敗：閘門停在 resyncing，45 秒後 failed（請使用者重新整理） */ }
         }
     };
-    // Wi-Fi 與行動網路切換：舊連線已不通，但要等看門狗 75 秒才會發現
+    // 網路曾中斷又恢復：重新同步（斷線就立即重連；仍顯示 live 則先看 2.5 秒內有沒有資料，不切掉健康的連線）
     const onOnline = () => {
-        if (runtime === rt && merged.document?.visibilityState !== 'hidden') reconnect(merged);
+        if (runtime !== rt || rt.hiddenAt !== null) return;
+        if (!rt.cycle) beginResync(rt, merged.streamConnectionEpoch());
+        else if (merged.getStreamStatus() !== 'live' && merged.now() - rt.reconnectedAt >= RECONNECT_MIN_GAP_MS) reconnect(rt);
     };
     // 逾時停在 failed 之後，串流在前景重新連上（非 live → live）→ 自動重新同步，不必手動重試；
     // 剛連上的連線就是新的活動（baseline -1），同步完成前仍擋下送單

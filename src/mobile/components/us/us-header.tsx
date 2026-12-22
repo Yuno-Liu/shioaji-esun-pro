@@ -91,7 +91,8 @@ export function UsQuoteHeader({ code, contract }: { code: string; contract: Cont
                     {stats.time && <span className={styles.subtle} data-testid='us-trade-time'>{`美東 ${stats.time}`}</span>}
                 </div>
             )}
-            <dl className={styles.statsGrid} data-testid='us-trade-stats' data-source={stats.source}>
+            {/* 指數點數較長（21,500.12）：固定兩欄才不截斷 */}
+            <dl className={styles.statsGrid} style={isIndex ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined} data-testid='us-trade-stats' data-source={stats.source}>
                 {cells.map(c => (
                     <div key={c.key} className={styles.statCell} data-testid={`us-trade-stat-${c.key}`}>
                         <dt className={styles.statLabel} title={c.title}>{c.label}</dt>

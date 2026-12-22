@@ -42,7 +42,7 @@ class FakeEventSource {
 
 import { MockEsunDriver } from './mock-driver';
 import { esunTradeService } from './service';
-import { ensureEsunOrderStream, ESUN_STREAM_RESUME_STALE_MS, getEsunStreamStatus, onEsunStreamSignal, stopEsunOrderStream, type EsunStreamSignal } from './stream';
+import { ensureEsunOrderStream, ESUN_STREAM_RESUME_STALE_MS, getEsunStreamStatus, onEsunStreamSignal, reconnectEsunStreamNow, stopEsunOrderStream, type EsunStreamSignal } from './stream';
 
 const latest = () => FakeEventSource.instances[FakeEventSource.instances.length - 1]!;
 const published = (name: string) => bus.published.filter(p => p.name === name);
@@ -309,6 +309,22 @@ describe('E.SUN order stream', () => {
             vi.advanceTimersByTime(10_000);
             expect(FakeEventSource.instances).toHaveLength(2);
             expect(getEsunStreamStatus()).toBe('live');
+        });
+
+        it('reconnectEsunStreamNow rebuilds a quiet live connection from the last event id, but not one opened seconds ago', () => {
+            ensureEsunOrderStream();
+            latest().open();
+            latest().fire('resync', { reason: 'ws_reconnected' }, 'boot1-7');
+            reconnectEsunStreamNow();
+            expect(FakeEventSource.instances).toHaveLength(1);
+            vi.advanceTimersByTime(10_000);
+            reconnectEsunStreamNow();
+            expect(FakeEventSource.instances[0]!.closed).toBe(true);
+            expect(FakeEventSource.instances).toHaveLength(2);
+            expect(latest().url).toBe('/esun/stream/orders?last_event_id=boot1-7');
+            latest().open();
+            expect(getEsunStreamStatus()).toBe('live');
+            expect(seen.map(s => s.kind)).toEqual(['resync', 'down', 'reconnected']);
         });
 
         it('keeps a connection that was active within 30 s', () => {
