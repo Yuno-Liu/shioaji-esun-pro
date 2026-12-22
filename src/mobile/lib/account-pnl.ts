@@ -5,10 +5,14 @@
 // 列表失敗但 sum 有料時只用 sum（沒有明細列）；兩者都失敗 → 合計不完整。
 // 列依 |損益| 由大到小排序。
 //
+// 期貨／選擇權的手續費、期交稅與淨損益（lib/realized-cost）：券商的 pnl 是未扣費稅的平倉損益，證券 pnl 已含費稅。
+// 合計（total）維持券商 pnl 加總；net＝total − 期貨手續費 − 期交稅，只扣一次。任一筆期貨缺費稅時 net 為 null（未知，不當成 0）。
+//
 // 自訂區間（customRangeProblem）：兩家券商一律最多 PNL_MAX_RANGE_DAYS（180）天、含起訖日（迄日 − 起日 ≤ 179），
 // 比玉山 AW00002／AW00003 的 180 天裁切（clampEsunDateRange180Days 允許相差 180 天）更保守，查詢區間永遠不會被裁。
 // 不合法時只回傳原因，不自動修正日期。
 
+import { addCost, EMPTY_COST, futuresCostTotal, type RealizedCostTotal } from '../../lib/realized-cost';
 import type { ProfitLoss, ProfitLossSummaryTotal } from '../../lib/shioaji';
 import type { OnDemandGate } from './account-on-demand';
 
@@ -159,6 +163,18 @@ export function marketPnlTotal(list: readonly Pick<ProfitLoss, 'pnl'>[] | null, 
     return { total: null, source: 'none' };
 }
 
+/**
+ * 一個期貨帳戶的費稅合計。列表與合計對得上時用列表（和畫面各列一致），否則用彙總列（和合計同一來源）；
+ * 有損益卻沒有任何列可以取費稅時算缺（missing）。
+ */
+export function futuresPartCost(list: readonly ProfitLoss[] | null, sum: ProfitLossSummaryTotal | null): RealizedCostTotal {
+    const { total } = marketPnlTotal(list, sum);
+    if (total === null) return EMPTY_COST;
+    if (list && Math.abs(list.reduce((s, r) => s + (Number.isFinite(r.pnl) ? r.pnl : 0), 0) - total) < 0.5) return futuresCostTotal(list);
+    const rows = sum?.profitloss_sum ?? [];
+    return rows.length > 0 ? futuresCostTotal(rows) : { ...EMPTY_COST, missing: 1 };
+}
+
 export interface MarketPnlSummary {
     market: PnlMarket;
     accountKey: string;
@@ -170,6 +186,10 @@ export interface RealizedPnlResult {
     rows: RealizedPnlRow[];
     /** 合計（已知部分）；全部帳戶都失敗時為 null */
     total: number | null;
+    /** 期貨／選擇權的手續費與期交稅合計（沒有期貨列時 rows 與 missing 都是 0） */
+    cost: RealizedCostTotal;
+    /** 淨損益＝total 扣期貨費稅；沒有合計或有期貨缺費稅時為 null */
+    net: number | null;
     /** 有帳戶的合計無法取得（total 只含其餘帳戶） */
     incomplete: boolean;
     markets: MarketPnlSummary[];
@@ -184,10 +204,12 @@ export function aggregateRealizedPnl(parts: readonly PnlPart[]): RealizedPnlResu
     const hints: PnlHint[] = [];
     let total = 0;
     let known = 0;
+    let cost = EMPTY_COST;
     for (const part of parts) {
         for (const r of part.list ?? []) rows.push({ ...r, market: part.market, accountKey: part.accountKey });
         const t = marketPnlTotal(part.list, part.sum);
         markets.push({ market: part.market, accountKey: part.accountKey, ...t });
+        if (part.market === 'F') cost = addCost(cost, futuresPartCost(part.list, part.sum));
         if (t.total !== null) {
             total += t.total;
             known += 1;
@@ -199,6 +221,8 @@ export function aggregateRealizedPnl(parts: readonly PnlPart[]): RealizedPnlResu
     return {
         rows,
         total: known > 0 ? total : null,
+        cost,
+        net: known > 0 && cost.missing === 0 ? total - cost.fee - cost.tax : null,
         incomplete: markets.some(m => m.total === null),
         markets,
         errors,

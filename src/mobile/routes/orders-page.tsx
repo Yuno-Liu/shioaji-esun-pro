@@ -23,10 +23,11 @@
 // - 版面（設計規格 §7.6，流程與 testid 不變）：PageHeader＋「⟳ 更新（N）」；Segmented 分頁；PopUpButton 帳戶；
 //   對帳 InlineNote；委託列三行＋列上 Chip（與列主體為兄弟節點，只呼叫 openOrderAction）；
 //   選取模式的工具列與「刪除已選」以 ShellSlot bottom 放在分頁列上方（測試原地渲染）；全部刪單留在列表尾端（不黏住）。
+// - 成交分頁右上「匯出 CSV」：延遲載入（deals-csv-export.tsx），範圍同畫面的帳戶篩選；資料不完整時說明、不匯出。
 //   載入 Skeleton（保留「委託載入中…」）、空狀態 EmptyState；全部刪單／批次刪單面板為 GroupedSection＋footer 滑塊。
 
 import { Inbox } from 'lucide-react';
-import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { mutationErrorNotice } from '../../components/esun-order-meta';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
 import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
@@ -56,6 +57,7 @@ import {
 } from '../components/order-action-sheet';
 import { OrderDetailSheet } from '../components/order-detail-sheet';
 import { routeBadgeText, useRowRoute } from '../components/route-badge';
+import { ModuleErrorBoundary, retryableLazy } from '../components/route-error-boundary';
 import { SlideToConfirm } from '../components/slide-to-confirm';
 import { instrumentText } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
@@ -73,6 +75,10 @@ import { PopUpButton } from '../ui/pop-up-button';
 import { Segmented } from '../ui/segmented';
 import { ShellSlot } from '../ui/shell-slots';
 import { Skeleton } from '../ui/skeleton';
+
+// 匯出成交 CSV：成交分頁有成交時才掛載；模組先載入，按下時才能在手勢內開分享面板
+const DealsCsvExport = retryableLazy(() => import('../components/deals-csv-export').then(m => m.DealsCsvExport), 'DealsCsvExport');
+const resetDealsCsvExport = () => { DealsCsvExport.reset(); };
 
 /** 「更新」冷卻（玉山委託查詢 refresh 5 秒最小間隔、10 次／分） */
 export const ORDERS_REFRESH_COOLDOWN_MS = 6_000;
@@ -278,6 +284,20 @@ export function OrdersPage() {
                         <button type='button' className={styles.textButton} data-testid='orders-select' onClick={() => setSelecting(true)}>
                             選取
                         </button>
+                    </div>
+                )}
+                {tab === 'deals' && dealRows.length > 0 && (
+                    <div className={styles.toolbar}>
+                        <ModuleErrorBoundary
+                            onRetry={resetDealsCsvExport}
+                            fallback={({ retry }) => (
+                                <button type='button' className={styles.textButton} data-testid='deals-export-retry' onClick={retry}>匯出載入失敗，重試</button>
+                            )}
+                        >
+                            <Suspense fallback={null}>
+                                <DealsCsvExport trades={scoped} orders={query} />
+                            </Suspense>
+                        </ModuleErrorBoundary>
                     </div>
                 )}
             </div>

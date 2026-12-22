@@ -65,6 +65,39 @@ describe('marketPnlTotal', () => {
     });
 });
 
+describe('期貨手續費、期交稅與淨損益', () => {
+    const fut = (id: number, pnl: number, over: object = { fee: 40, tax: 20 }): ProfitLoss =>
+        ({ id, code: 'TXFL6', quantity: 1, pnl, date: '20261105', direction: 'Buy', entry_price: 1, cover_price: 2, ...over }) as ProfitLoss;
+    const futSum = (pnl: number, rows: object[]) => ({ ...sum(pnl), profitloss_sum: rows }) as unknown as ProfitLossSummaryTotal;
+    const part = (over: Partial<PnlPart>): PnlPart => ({ market: 'F', accountKey: 'f', list: null, sum: null, errors: [], ...over });
+
+    it('費稅只扣一次；證券損益已含費稅不再扣；淨損益等於各列淨額加總', () => {
+        const list = [fut(1, 2000), fut(2, -500, { fee: -40, tax: 18 })];
+        const r = aggregateRealizedPnl([part({ list, sum: sum(0) }), part({ market: 'S', accountKey: 's', list: [stockRow(1, '2330', 300)], sum: sum(300, 1) })]);
+        expect(r.total).toBe(1800);
+        expect(r.cost).toEqual({ fee: 80, tax: 38, rows: 2, missing: 0 });
+        expect(r.net).toBe(1800 - 118); // (2000−60)＋(−500−58)＋300
+    });
+    it('任一筆缺費稅：淨損益未知，不當成 0', () => {
+        for (const over of [{ fee: 40 }, { tax: 20 }, { fee: null, tax: 20 }, {}]) {
+            expect(aggregateRealizedPnl([part({ list: [fut(1, 2000), fut(2, 100, over)] })])).toMatchObject({ total: 2100, net: null, cost: { rows: 1, missing: 1 } });
+        }
+    });
+    it('彙總與列表對得上時費稅取列表；對不上時取彙總列，和合計同一來源', () => {
+        const summary = futSum(2000, [{ pnl: 2000, fee: 50, tax: 25 }]);
+        expect(aggregateRealizedPnl([part({ list: [fut(1, 2000)], sum: summary })])).toMatchObject({ total: 2000, net: 1940 });
+        expect(aggregateRealizedPnl([part({ list: [fut(1, 900)], sum: summary })])).toMatchObject({ total: 2000, net: 1925 });
+        expect(aggregateRealizedPnl([part({ list: null, sum: summary })])).toMatchObject({ total: 2000, net: 1925 });
+        expect(aggregateRealizedPnl([part({ list: null, sum: futSum(2000, []) })])).toMatchObject({ total: 2000, net: null });
+    });
+    it('只有證券：淨損益等於合計；期貨整個查不到時不影響其他帳戶', () => {
+        const stock = part({ market: 'S', accountKey: 's', list: [stockRow(1, '2330', 300)] });
+        expect(aggregateRealizedPnl([stock])).toMatchObject({ total: 300, net: 300, cost: { rows: 0, missing: 0 } });
+        expect(aggregateRealizedPnl([stock, part({ errors: ['x'] })])).toMatchObject({ total: 300, net: 300, incomplete: true });
+        expect(aggregateRealizedPnl([part({ errors: ['x'] })])).toMatchObject({ total: null, net: null });
+    });
+});
+
 describe('aggregateRealizedPnl', () => {
     it('decides sum vs list per account and sorts rows by |pnl|', () => {
         const parts: PnlPart[] = [
