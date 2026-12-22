@@ -9,7 +9,7 @@ import { createElement, useSyncExternalStore } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-type Item = { contract: { code: string; name: string; reference: number; security_type: string; exchange: string; target_code: null } };
+type Item = { contract: { code: string; name: string; reference: number; security_type: string; exchange: string; target_code: null; region?: string } };
 const m = vi.hoisted(() => ({
     navigate: vi.fn(),
     notify: vi.fn(),
@@ -68,8 +68,9 @@ vi.mock('../motion/haptics', () => ({ haptic: vi.fn(() => false) }));
 import { BottomSheet } from '../components/bottom-sheet';
 import { resetMultiSelectForTest } from '../components/watch-edit-controls';
 import { resetPunishedCodesForTest } from '../lib/regulatory-punish';
-import { resetWatchPrefsForTest, setWatchSparklineEnabled } from '../lib/watch-prefs';
+import { resetWatchPrefsForTest, setWatchLimitRow, setWatchLogo, setWatchSparklineEnabled } from '../lib/watch-prefs';
 import { WatchlistProvider } from '../lib/watchlist-context';
+import * as wlStyles from '../styles/watchlist.css';
 import { resetWatchlistSegmentForTest, WatchlistPage } from './watchlist-page';
 
 const ORDER_FNS = [
@@ -186,7 +187,7 @@ describe('多選模式的進出與勾選', () => {
         await click(toggle);
         expect(one('watch-multi').props['aria-pressed']).toBe(true);
         // 說明文字改為多選的說明
-        expect(textOf(one('watch-edit-hint'))).toBe('勾選要移除的商品（點一列也可以勾選），再按下方「刪除」。');
+        expect(textOf(one('watch-edit-hint'))).toBe('勾選商品（點一列也可以勾選），再按下方「移動／複製」或「刪除」。');
         expect(all('watch-row-remove')).toHaveLength(0);
         expect(checks()).toHaveLength(3);
         const first = inRow('2330', 'watch-row-select')[0]!;
@@ -259,6 +260,128 @@ describe('多選模式的進出與勾選', () => {
         await settleUntil(() => all('watch-multi').length === 1);
         expect(one('watch-multi').props['aria-pressed']).toBe(false);
         expect(checks()).toHaveLength(0);
+    });
+});
+
+describe('移動／複製到其他清單', () => {
+    const pick = async (listId: string) => {
+        const row = all('watch-transfer-list').find(n => n.props['data-list-id'] === listId)!;
+        await act(async () => { row.findByType('input').props.onChange(); });
+    };
+    const LISTS3 = [...LISTS, { id: 'c', name: '長期', contracts: [] }];
+
+    it('選目的清單後一次交給 transferSymbols（合約物件、清單順序）；進行中面板鎖住；結束後離開多選，不另外通知', async () => {
+        let finish!: () => void;
+        const transferSymbols = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+        const us = { contract: { ...contract('T', 'AT&T'), region: 'US' } };
+        setWl({ serverLists: LISTS3, transferSymbols, items: [...ITEMS, us] });
+        await render();
+        await enterMulti();
+        expect(one('watch-multi-transfer').props.disabled).toBe(true);
+        await click(inRow('US:T', 'watch-row-select')[0]!);
+        await click(inRow('2330', 'watch-row-select')[0]!);
+        await click(one('watch-multi-transfer'));
+        expect(sheet('watch-transfer')!.props).toMatchObject({ open: true, title: '移動或複製 2 檔', dismissible: true });
+        // 不列出目前清單；沒選目的清單前不能送出
+        expect(all('watch-transfer-list').map(n => n.props['data-list-id'])).toEqual(['b', 'c']);
+        expect(one('watch-transfer-move').props.disabled).toBe(true);
+        await pick('c');
+        await click(one('watch-transfer-move'));
+        expect(transferSymbols).toHaveBeenCalledExactlyOnceWith([ITEMS[0]!.contract, us.contract], 'c', true);
+        expect(sheet('watch-transfer')!.props.dismissible).toBe(false);
+        expect(one('watch-transfer-move').props.disabled).toBe(true);
+        expect(one('watch-transfer-copy').props.disabled).toBe(true);
+        expect(textOf(one('watch-transfer-progress'))).toBe('處理中…');
+        await act(async () => { finish(); });
+        expect(sheet('watch-transfer')!.props.open).toBe(false);
+        expect(one('watch-multi').props['aria-pressed']).toBe(false);
+        expect(removeSymbol).not.toHaveBeenCalled();
+        expect(m.notify).not.toHaveBeenCalled();
+    });
+
+    it('只有一個其他清單時直接選好；「複製」不移除；清單忙碌、沒有其他清單時停用', async () => {
+        const transferSymbols = vi.fn(async () => undefined);
+        setWl({ transferSymbols });
+        await render();
+        await enterMulti();
+        await click(inRow('2317', 'watch-row-select')[0]!);
+        await act(async () => { setWl({ structureBusy: true }); });
+        expect(one('watch-multi-transfer').props.disabled).toBe(true);
+        await act(async () => { setWl({ structureBusy: false, serverLists: LISTS.slice(0, 1) }); });
+        expect(one('watch-multi-transfer').props.disabled).toBe(true);
+        await act(async () => { setWl({ serverLists: LISTS }); });
+        await click(one('watch-multi-transfer'));
+        await click(one('watch-transfer-copy'));
+        expect(transferSymbols).toHaveBeenCalledExactlyOnceWith([ITEMS[1]!.contract], 'b', false);
+    });
+});
+
+describe('列大小', () => {
+    it('每個清單各自套用與記住；切換時列不重掛；多選中不顯示', async () => {
+        await render();
+        expect(one('watch-list').props['data-density']).toBe('standard');
+        await enterEdit();
+        expect(one('watch-density-standard').props['aria-pressed']).toBe(true);
+        const row = rowItem('2330').parent;
+        await click(one('watch-density-compact'));
+        expect(one('watch-list').props['data-density']).toBe('compact');
+        expect(one('watch-density-compact').props['aria-pressed']).toBe(true);
+        expect(rowItem('2330').parent).toBe(row);
+        await act(async () => { setWl({ activeListId: 'b' }); });
+        expect(one('watch-list').props['data-density']).toBe('standard');
+        await click(one('watch-density-large'));
+        await act(async () => { setWl({ activeListId: 'a' }); });
+        expect(one('watch-list').props['data-density']).toBe('compact');
+        await click(one('watch-multi'));
+        expect(all('watch-density')).toHaveLength(0);
+    });
+
+    it('改名換了清單 id：列大小跟到新的 id', async () => {
+        const renameCurrentList = vi.fn(async (name: string) => {
+            setWl({ activeListId: 'a2', serverLists: [{ id: 'a2', name, contracts: [] }, LISTS[1]] });
+            return true;
+        });
+        setWl({ renameCurrentList });
+        await render();
+        await enterEdit();
+        await click(one('watch-density-large'));
+        await click(one('watch-list-rename'));
+        await settleUntil(() => all('watch-list-name-input').length === 1);
+        await act(async () => { one('watch-list-name-input').props.onChange({ target: { value: '核心' } }); });
+        await act(async () => { view!.root.findByType('form').props.onSubmit({ preventDefault: () => undefined }); });
+        expect(renameCurrentList).toHaveBeenCalledWith('核心');
+        expect(one('watch-list').props['data-density']).toBe('large');
+        // 之後換到別的清單不受影響
+        await act(async () => { setWl({ activeListId: 'b' }); });
+        expect(one('watch-list').props['data-density']).toBe('standard');
+    });
+});
+
+describe('漲跌停整列填滿與公司標誌的設定', () => {
+    const limited = () => setWl({ items: [{ contract: { ...contract('2330', '台積電'), limit_up: 110, limit_down: 90 }, snapshot: { close: 110, change_price: 10, change_rate: 10 } }] });
+
+    it('預設開啟：漲停列填滿、列首有標誌；編輯模式不顯示標誌、仍填滿', async () => {
+        limited();
+        await render();
+        expect(rowItem('2330').props.className).toContain(wlStyles.limitRow.up);
+        expect(all('watch-logo')).toHaveLength(1);
+        await enterEdit();
+        expect(all('watch-logo')).toHaveLength(0);
+        expect(rowItem('2330').props.className).toContain(wlStyles.limitRow.up);
+    });
+
+    it('關閉：回到只有成交價實心底；標誌不掛載，也不讀標誌索引', async () => {
+        const fetchSpy = vi.fn(() => Promise.reject(new TypeError('offline')));
+        vi.stubGlobal('fetch', fetchSpy);
+        setWatchLimitRow(false);
+        setWatchLogo(false);
+        limited();
+        await render();
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(rowItem('2330').props.className).toBe(wlStyles.rowItem);
+        expect(inRow('2330', 'watch-price')[0]!.parent!.props.className).toContain(wlStyles.limitPrice.up);
+        expect(all('watch-logo')).toHaveLength(0);
+        expect(fetchSpy).not.toHaveBeenCalled();
     });
 });
 

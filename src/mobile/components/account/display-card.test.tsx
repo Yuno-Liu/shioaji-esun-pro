@@ -36,7 +36,7 @@ vi.mock('../../../lib/sounds', () => ({ soundEnabled: () => false, setSoundEnabl
 vi.mock('../../lib/fill-audio', () => ({ unlockFillAudio: vi.fn(() => true), playFillSound: vi.fn(() => true) }));
 
 import { getMobileUiSettings, resetMobileUiSettingsForTest } from '../../lib/ui-settings';
-import { getWatchSparklineEnabled, resetWatchPrefsForTest, WATCH_SPARK_KEY } from '../../lib/watch-prefs';
+import { getWatchLimitRow, getWatchLogo, getWatchSparklineEnabled, resetWatchPrefsForTest, WATCH_LIMIT_ROW_KEY, WATCH_LOGO_KEY, WATCH_SPARK_KEY } from '../../lib/watch-prefs';
 import { resetMobileDeviceSettingsForTest } from '../../lib/mobile-device-settings';
 import { resetWakeLockStatusForTest } from '../../lib/wake-lock';
 import { DeviceSettingsSection } from './device-settings-section';
@@ -119,6 +119,22 @@ describe('DisplayCard 自選迷你走勢', () => {
         expect(sw().props['aria-checked']).toBe(true);
         await act(async () => sw().props.onClick());
         expect(sw().props['aria-checked']).toBe(false);
+    });
+});
+
+describe('DisplayCard 漲跌停整列填滿、公司標誌', () => {
+    it.each([
+        ['display-watch-limit-row', '漲跌停整列填滿', WATCH_LIMIT_ROW_KEY, getWatchLimitRow],
+        ['display-watch-logo', '公司標誌', WATCH_LOGO_KEY, getWatchLogo],
+    ] as const)('%s 預設開啟，切換後寫入本裝置', async (id, label, key, get) => {
+        const data = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } });
+        await act(async () => { view = create(createElement(DisplayCard)); });
+        expect(byTestId(id).props).toMatchObject({ role: 'switch', 'aria-label': label, 'aria-checked': true });
+        await act(async () => byTestId(id).props.onClick());
+        expect(byTestId(id).props['aria-checked']).toBe(false);
+        expect(data).toEqual(new Map([[key, '0']]));
+        expect(get()).toBe(false);
     });
 });
 

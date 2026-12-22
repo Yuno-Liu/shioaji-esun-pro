@@ -18,6 +18,10 @@
 //   - 「刪除 N 檔」→ 確認面板列出要移除的商品；確定後依序（逐檔 await）呼叫 hook 的 removeSymbol（每檔 DELETE＋GET 清單），
 //     顯示進度；清單變忙碌（載入、結構更新）、出錯、換清單時停止。結束後關閉面板、結束多選並以 notify() 回報移除幾檔、幾檔未移除。
 //     開始前清單載入中、結構更新中、載入失敗（canReorderList 同一組條件）時停用。只改自選，不下單（S1）。
+// - 多選移動／複製（使用者要求；components/watch-transfer-sheet.tsx）：底部「移動／複製」→ 選目的清單 → hook 的 transferSymbols 一次完成：
+//   先把還沒有的加入目的清單（一次 POST），寫入回應確認收齊後才從來源移除（一次 DELETE）；加入失敗、或伺服器只收下一部分時來源不動。
+//   傳的是合約物件（不是代碼），美股、同代碼的股票與指數各自辨識。結果由 hook 通知，這裡不重複。
+// - 列大小（標準／緊湊／大字；lib/watch-prefs）：每個清單各自記住，只存在這台裝置；多選中不顯示。
 // - 排序群組（GroupSortSheet，工具列「排序群組」開啟；兩個以上清單才可用、多選中不顯示）：
 //   面板直列每個群組（清單），握把拖曳（useListReorder，與自選列相同的手勢規則與減少動態）、握把上 ↑／↓ 鍵與每列的 ↑／↓ 鍵
 //   一次移一格；放手或移動即存（saveListOrder → localStorage，再以 onOrder 通知自選頁重繪），「完成」關閉。伺服器的自選清單沒有順序欄位與排序 API，
@@ -35,6 +39,7 @@ import { notify } from '../../lib/trade';
 import { emitWatchlistChanged } from '../../lib/watchlist-sync';
 import { displayCode, rowKeyOf } from '../lib/product-key';
 import { LIST_ORDER_KEY, orderLists, readListOrder } from '../lib/watch-list-order';
+import { setWatchDensity, useWatchDensity, type WatchDensity } from '../lib/watch-prefs';
 import { useListReorder, type ListReorder } from '../lib/watch-reorder';
 import { getLatestMobileWatchlist, useMobileWatchlist, type MobileWatchlist } from '../lib/watchlist-context';
 import { button } from '../styles/controls.css';
@@ -43,8 +48,10 @@ import * as edit from '../styles/watch-edit.css';
 import * as styles from '../styles/watchlist.css';
 import * as iconStyles from '../ui/icon-button.css';
 import { IconButton } from '../ui/icon-button';
+import { Segmented } from '../ui/segmented';
 import { ShellSlot } from '../ui/shell-slots';
 import { BottomSheet } from './bottom-sheet';
+import { WatchTransferSheet } from './watch-transfer-sheet';
 
 // ---------------------------------------------------------------------------
 // 多選狀態（本 chunk 內的小 store）
@@ -677,9 +684,33 @@ function GroupSortSheet({ open, onClose, reducedMotion, onOrder }: { open: boole
 
 /** 編輯模式說明文字（自選頁原本的 watch-edit-hint；移到這裡減少首屏體積）。confirmDelete＝刪除清單的確認中 */
 export function editHint(multiOn: boolean, lists: number, confirmDelete: boolean): string {
-    if (multiOn) return '勾選要移除的商品（點一列也可以勾選），再按下方「刪除」。';
+    if (multiOn) return '勾選商品（點一列也可以勾選），再按下方「移動／複製」或「刪除」。';
     if (lists < 2) return '只剩一個清單時不能刪除。按住右側握把拖曳可調整順序，按「−」移除。';
     return confirmDelete ? '自選清單與桌面共用，刪除後桌面也會看不到。' : '按住右側握把拖曳可調整順序，按「−」移除；也可按「⋯」或長按一列。';
+}
+
+export const DENSITY_OPTIONS: readonly { value: WatchDensity; label: string; testId: string }[] = [
+    { value: 'standard', label: '標準', testId: 'watch-density-standard' },
+    { value: 'compact', label: '緊湊', testId: 'watch-density-compact' },
+    { value: 'large', label: '大字', testId: 'watch-density-large' },
+];
+
+/** 目前清單的列大小 */
+function DensityControl({ listId }: { listId: string }) {
+    const density = useWatchDensity(listId);
+    return (
+        <div className={edit.density}>
+            <span aria-hidden='true'>列大小</span>
+            <Segmented<WatchDensity>
+                items={DENSITY_OPTIONS}
+                value={density}
+                onChange={next => setWatchDensity(listId, next)}
+                semantics='toggle'
+                ariaLabel='列大小'
+                testId='watch-density'
+            />
+        </div>
+    );
 }
 
 /**
@@ -694,6 +725,7 @@ export function WatchEditTools({ confirmDelete, reducedMotion, onOrder }: { conf
     const { on, sel, run } = useMultiSelect();
     const [confirming, setConfirming] = useState(false);
     const [sorting, setSorting] = useState(false);
+    const [transferring, setTransferring] = useState(false);
     /** 刪除開始時的清單（進行中面板列出的仍是全部要移除的商品） */
     const [frozen, setFrozen] = useState<readonly { code: string; name: string }[] | null>(null);
     const listName = wl.serverLists.find(l => l.id === wl.activeListId)?.name ?? '自選';
@@ -728,6 +760,19 @@ export function WatchEditTools({ confirmDelete, reducedMotion, onOrder }: { conf
         setFrozen(null);
         endMulti();
         notify(removeSummary(result, codes.length, listName));
+    };
+
+    const transfer = async (target: string, move: boolean) => {
+        if (busy || multi.run || !n) return;
+        const contracts = wl.items.filter(i => sel.has(rowKeyOf(i.contract))).map(i => i.contract);
+        setMulti({ run: { done: 0, total: contracts.length } });
+        try {
+            // 成功、部分留在來源、失敗都由 hook 通知；只有清單忙碌時它會直接返回，busy 已擋下
+            await wl.transferSymbols(contracts, target, move);
+        } finally {
+            setTransferring(false);
+            endMulti();
+        }
     };
 
     return (
@@ -774,21 +819,33 @@ export function WatchEditTools({ confirmDelete, reducedMotion, onOrder }: { conf
                 <ShellSlot slot='bottom'>
                     <div className={edit.bar} data-testid='watch-multi-bar'>
                         <span className={edit.barCount} role='status' data-testid='watch-multi-count'>已選 {n} 檔</span>
-                        <button type='button' className={button.neutral} disabled={run !== null} onClick={endMulti} data-testid='watch-multi-cancel'>
-                            取消
-                        </button>
-                        <button
-                            type='button'
-                            className={`${edit.dangerOutline} ${pressable} ${focusRing}`}
-                            disabled={busy || run !== null || !n}
-                            onClick={() => setConfirming(true)}
-                            data-testid='watch-multi-delete'
-                        >
-                            刪除 {n} 檔
-                        </button>
+                        <div className={edit.barActions}>
+                            <button type='button' className={button.neutral} disabled={run !== null} onClick={endMulti} data-testid='watch-multi-cancel'>
+                                取消
+                            </button>
+                            <button
+                                type='button'
+                                className={`${edit.outline} ${pressable} ${focusRing}`}
+                                disabled={busy || run !== null || !n || wl.serverLists.length < 2}
+                                onClick={() => setTransferring(true)}
+                                data-testid='watch-multi-transfer'
+                            >
+                                移動／複製
+                            </button>
+                            <button
+                                type='button'
+                                className={`${edit.dangerOutline} ${pressable} ${focusRing}`}
+                                disabled={busy || run !== null || !n}
+                                onClick={() => setConfirming(true)}
+                                data-testid='watch-multi-delete'
+                            >
+                                刪除 {n} 檔
+                            </button>
+                        </div>
                     </div>
                 </ShellSlot>
             )}
+            {!on && <DensityControl listId={wl.activeListId} />}
             <p className={`${styles.listName} ${edit.hint}`} data-testid='watch-edit-hint'>{editHint(on, wl.serverLists.length, confirmDelete)}</p>
             <RemoveConfirmSheet
                 open={confirming && (n > 0 || frozen !== null)}
@@ -798,6 +855,15 @@ export function WatchEditTools({ confirmDelete, reducedMotion, onOrder }: { conf
                 run={run}
                 onCancel={() => { if (!multi.run) setConfirming(false); }}
                 onConfirm={() => void confirm()}
+            />
+            <WatchTransferSheet
+                open={transferring}
+                count={run?.total ?? n}
+                wl={wl}
+                running={run !== null}
+                disabled={busy}
+                onClose={() => { if (!multi.run) setTransferring(false); }}
+                onTransfer={(target, move) => void transfer(target, move)}
             />
             <GroupSortSheet open={sorting} onClose={() => setSorting(false)} reducedMotion={reducedMotion} onOrder={onOrder} />
         </>

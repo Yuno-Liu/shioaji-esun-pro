@@ -20,6 +20,8 @@ export const loadWatchSort = () => import('../components/watch-sort');
  * 載入前與載入失敗時走勢欄是同尺寸空白佔位，不影響列與頁面。
  */
 export const loadWatchSparkline = () => import('../components/watch-sparkline');
+/** 自選列的公司標誌圖（連同標誌索引的讀取器 lib/symbol-logos、company-data）：設定開啟時由可見的股票列載入；載入前與失敗時只有名稱第一個字 */
+export const loadWatchLogo = () => import('../components/watch-logo');
 /** 自選頁商品搜尋面板（按「搜尋」或空清單的「搜尋並加入」才掛載；連同 lib/product-search 約 4 KiB gzip） */
 export const loadSearchSheet = () => import('../components/search-sheet');
 /** 自選清單名稱面板（新增清單、重新命名；按「＋」或編輯模式的「重新命名」才掛載） */
