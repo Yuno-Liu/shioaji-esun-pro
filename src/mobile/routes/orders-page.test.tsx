@@ -33,8 +33,11 @@ vi.mock('../../lib/account-store', async (importOriginal) => {
     return { ...actual, getAccountState: () => ({ ...actual.getAccountState(), accounts: m.storeAccounts }) };
 });
 
+// 改單送出後的結果確認見 order-amend-result.test.tsx；這裡一律不再發通知
+vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve('refused') }));
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => h.state,
+    canReleaseOrder: (t: { released?: boolean }) => t.released === false,
     refreshTradingState: m.refresh,
     reconcileOrdersOnce: m.reconcile,
     RECONCILE_REASON_LABELS: { disconnect: '串流中斷', 'mutation-outcome': '改刪待確認', 'query-failed': '查詢失敗' },
@@ -270,7 +273,7 @@ describe('OrdersPage — 委託操作', () => {
         await confirmSlide('order-action-slide');
         expect(m.updateQty).toHaveBeenCalledTimes(1);
         expect(m.updateQty).toHaveBeenCalledWith('o1', 3);
-        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ok' }));
+        expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'info', title: '減量已送出' }));
         expect(getMobileUi().orderAction).toBeNull();
     });
 
@@ -576,6 +579,16 @@ describe('OrdersPage — 委託列新欄位', () => {
 });
 
 describe('OrdersPage — 委託明細', () => {
+    it('更新委託後仍沒有結果的委託標示「結果未確認，點開處理」；其他委託與選取模式不標示', async () => {
+        setState([{ ...trade('u1'), released: false } as AccountedTrade, trade('o1')]);
+        await render();
+        const marks = (id: string) => testIdIn(row(id)!, 'order-unconfirmed').map(text);
+        expect(marks('u1')).toEqual(['結果未確認，點開處理']);
+        expect(marks('o1')).toEqual([]);
+        await press(buttonsWithText('選取')[0]!);
+        expect(marks('u1')).toEqual([]);
+    });
+
     it('tapping a row opens the detail sheet with the deal timeline; its actions open the existing action sheet', async () => {
         setState([trade('o1', {
             status: { status: 'PartFilled', deal_quantity: 3, deals: [deal('d2', 1085, 2, 1_700_000_200), deal('d1', 1080, 1, 1_700_000_100)] },
