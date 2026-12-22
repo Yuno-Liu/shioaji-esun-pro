@@ -13,9 +13,10 @@ const lib = vi.hoisted(() => ({
     onStreamEvent: vi.fn(() => () => undefined),
     reconnectStreamNow: vi.fn(() => true),
     reconnectEsunStreamNow: vi.fn(),
-    refreshTradingState: vi.fn(async () => undefined),
+    retryPositions: vi.fn(async () => undefined),
     reconcileOrdersOnce: vi.fn(async () => undefined),
     getTradingState: vi.fn(),
+    subscribeTradingState: vi.fn(() => () => undefined),
 }));
 vi.mock('../../lib/order-confirm', () => ({ resolveOrderConfirm: lib.resolveOrderConfirm }));
 vi.mock('../../lib/shioaji', () => ({ fetchSnapshots: lib.fetchSnapshots }));
@@ -31,9 +32,10 @@ vi.mock('../../lib/stream', () => ({
 }));
 vi.mock('../../lib/esun/stream', () => ({ reconnectEsunStreamNow: lib.reconnectEsunStreamNow }));
 vi.mock('../../lib/trading-state', () => ({
-    refreshTradingState: lib.refreshTradingState,
+    retryPositions: lib.retryPositions,
     reconcileOrdersOnce: lib.reconcileOrdersOnce,
     getTradingState: lib.getTradingState,
+    subscribeTradingState: lib.subscribeTradingState,
 }));
 
 import type { ContractBase } from '../../lib/types/contract';
@@ -66,15 +68,20 @@ function harness(over: Partial<ResumeGateDeps> = {}) {
     const doc = new FakeDocument();
     const win = new EventTarget();
     const stream = { status: 'live', epoch: 7 };
+    /** lib 正在讀（state.loading） */
+    const loading = { on: false };
+    const trading = new Set<() => void>();
     const tick = new Set<() => void>();
     const bidask = new Set<() => void>();
     const heartbeat = new Set<() => void>();
     const status = new Set<() => void>();
     const readFailed: Record<Scope, string | null> = { orders: null, positions: null };
-    /** queries[scope].updatedAt；'now'＝剛讀完（目前時鐘） */
+    /** queries[scope].updatedAt；'now'＝每次讀取完成的時間（還沒讀過是舊的） */
     const updatedAt: Record<Scope, number | null | 'now'> = { orders: 'now', positions: 'now' };
     /** ③ 的讀取（readOrders → 'orders'、readPositions → 'positions'） */
     const read = vi.fn(async (_scope: Scope): Promise<void> => undefined);
+    const doneAt: Record<Scope, number> = { orders: 1, positions: 1 };
+    const readAndStamp = async (scope: Scope) => { await read(scope); doneAt[scope] = now; };
     const contract = { code: '2330', security_type: 'STK', exchange: 'TSE' } as ContractBase;
     const sub = (set: Set<() => void>) => (l: () => void) => { set.add(l); return () => { set.delete(l); }; };
     const base = {
@@ -90,10 +97,12 @@ function harness(over: Partial<ResumeGateDeps> = {}) {
         onAnyTick: vi.fn(sub(tick)),
         onAnyBidAsk: vi.fn(sub(bidask)),
         onHeartbeat: vi.fn(sub(heartbeat)),
-        readOrders: () => read('orders'),
-        readPositions: () => read('positions'),
+        readOrders: () => readAndStamp('orders'),
+        readPositions: () => readAndStamp('positions'),
+        tradingLoading: () => loading.on,
+        subscribeTrading: sub(trading),
         tradingReadFailed: (scope: Scope) => readFailed[scope],
-        tradingUpdatedAt: (scope: Scope) => (updatedAt[scope] === 'now' ? now : updatedAt[scope]),
+        tradingUpdatedAt: (scope: Scope) => (updatedAt[scope] === 'now' ? doneAt[scope] : updatedAt[scope]),
         getCurrentCode: vi.fn((): string | null => '2330'),
         getCachedContract: vi.fn((code: string) => (code === '2330' ? contract : undefined)),
         fetchSnapshots: vi.fn(async (_c: ContractBase[]): Promise<unknown> => []),
@@ -107,6 +116,7 @@ function harness(over: Partial<ResumeGateDeps> = {}) {
         doc,
         win,
         stream,
+        setLoading(on: boolean) { loading.on = on; h.emit(trading); },
         tick,
         bidask,
         heartbeat,
@@ -549,6 +559,130 @@ describe('回前景主動重連（不等心跳與看門狗）', () => {
         expect(h.deps.reconnectStream).toHaveBeenCalledTimes(calls);
     });
 
+    it('回前景後才收到斷線事件：立即重連一次（不等退避），延到事件處理之後', async () => {
+        const h = harness();
+        stop = h.start();
+        h.away(6_000);
+        h.setStatus('down');
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.advance(0);
+        await flush();
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.advance(4_000); // 過了最短間隔又斷：每個週期只立即重連一次，之後交給退避與探測
+        h.setStatus('down');
+        h.advance(100);
+        await flush();
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+    });
+
+    /** lib 的一批讀取完成：更新完成時間後結束 loading */
+    const finishLibRead = (h: ReturnType<typeof harness>) => {
+        h.updatedAt.orders = h.now();
+        h.updatedAt.positions = h.now();
+        h.setLoading(false);
+    };
+    const staleReads = (h: ReturnType<typeof harness>) => {
+        h.updatedAt.orders = 1;
+        h.updatedAt.positions = 1;
+        h.read.mockImplementation(async scope => { h.advance(5); h.updatedAt[scope] = h.now(); });
+    };
+
+    it('連線恢復後 lib 自己完整讀過一次：直接採用，不再重讀一輪；讀完前不放行', async () => {
+        const h = harness();
+        staleReads(h);
+        stop = h.start();
+        h.away(6_000);
+        h.stream.epoch = 8; // 已連上，但狀態通知還沒輪到 gate，lib 就先開始讀
+        h.setLoading(true);
+        h.setStatus('live', 8);
+        for (let i = 0; i < 30; i++) { h.advance(100); await flush(); }
+        expect(getResumeGate().state).toBe('resyncing');
+        expect(getResumeGate().checks).toMatchObject({ streamLive: true, activitySinceResume: true });
+        expect(notStartedOrPass(() => assertResumeReady())).toBe('not-started');
+        finishLibRead(h);
+        h.advance(100);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        expect(h.read).not.toHaveBeenCalled();
+    });
+
+    it('連線恢復後 lib 的讀取失敗：不採用', async () => {
+        const h = harness();
+        staleReads(h);
+        stop = h.start();
+        h.away(6_000);
+        h.setStatus('live', 8);
+        h.setLoading(true);
+        h.advance(100);
+        h.readFailed.positions = '持倉讀取失敗';
+        finishLibRead(h);
+        h.advance(100);
+        await flush();
+        expect(getResumeGate().state).toBe('stale-data');
+    });
+
+    it.each([
+        ['回前景當下就在跑', true],
+        ['回前景後、連線恢復前才開始', false],
+    ])('%s的讀取不採用（可能漏掉中斷期間的回報）：結束後重新讀', async (_name, beforeResume) => {
+        const h = harness();
+        staleReads(h);
+        stop = h.start();
+        if (beforeResume) h.setLoading(true);
+        h.setStatus('down');
+        h.away(6_000);
+        if (!beforeResume) h.setLoading(true);
+        h.advance(300);
+        h.setStatus('live', 8);
+        h.advance(500);
+        await flush();
+        expect(h.read).not.toHaveBeenCalled(); // 等它結束
+        finishLibRead(h);
+        h.advance(100);
+        await flush();
+        expect(h.read.mock.calls.map(c => c[0])).toEqual(['orders', 'positions']);
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('讀取期間斷線又連上：之前讀到的作廢，在新連線上全部重讀後才放行', async () => {
+        const h = harness();
+        staleReads(h);
+        let snapshots = 0;
+        h.deps.fetchSnapshots.mockImplementation(() => (++snapshots === 1 ? new Promise(() => undefined) : Promise.resolve([])));
+        stop = h.start();
+        h.away(6_000);
+        h.setStatus('live', 8);
+        await flush();
+        expect(getResumeGate().checks).toMatchObject({ tradingReadSettled: 'ok', snapshotSettled: 'pending' });
+        h.setStatus('down');
+        h.advance(100);
+        h.setStatus('live', 9);
+        expect(getResumeGate().state).toBe('resyncing');
+        expect(getResumeGate().checks).toMatchObject({ tradingReadSettled: 'pending', snapshotSettled: 'pending' });
+        await flush();
+        expect(h.read.mock.calls.map(c => c[0])).toEqual(['orders', 'positions', 'orders', 'positions']);
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('讀取作廢、lib 接著重讀：留著的舊失敗原因不算，等重讀結果', async () => {
+        const h = harness();
+        staleReads(h);
+        h.readFailed.orders = '委託讀取失敗（切背景時中斷）';
+        h.read.mockImplementationOnce(async () => { h.setLoading(true); }); // /info 剛回來：這次作廢，lib 重讀
+        stop = h.start();
+        h.away(6_000);
+        h.setStatus('live', 8);
+        await flush();
+        expect(getResumeGate().state).toBe('resyncing');
+        h.advance(300);
+        h.readFailed.orders = null;
+        finishLibRead(h);
+        h.advance(100);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        expect(h.read).toHaveBeenCalledTimes(1);
+    });
+
     it('failed 之後串流重新連上：自動重新同步到 ready；同步完成前仍擋下送單', async () => {
         const h = harness();
         stop = h.start();
@@ -631,6 +765,7 @@ describe('回前景主動重連（不等心跳與看門狗）', () => {
     });
 
     it('預設依賴：美股報價不算主串流活動；重連時玉山回報串流一併重建', () => {
+        lib.getTradingState.mockReturnValue({ loading: false, queries: { orders: { reasons: [], updatedAt: 1 }, positions: { reasons: [], updatedAt: 1 } } });
         const doc = new FakeDocument();
         vi.useFakeTimers();
         try {
@@ -903,7 +1038,7 @@ describe('重試與生命週期', () => {
 });
 
 describe('預設依賴接到 src/lib（vi.mock）', () => {
-    it('resolveOrderConfirm(false)、委託 reconcileOrdersOnce → 持倉 refreshTradingState(positions)、經合約快取讀目前商品快照、query-failed 判為讀取失敗', async () => {
+    it('resolveOrderConfirm(false)、委託 reconcileOrdersOnce → 持倉 retryPositions（等冷卻）、經合約快取讀目前商品快照、query-failed 判為讀取失敗', async () => {
         const doc = new FakeDocument();
         const win = new EventTarget();
         let now = 0;
@@ -912,12 +1047,13 @@ describe('預設依賴接到 src/lib（vi.mock）', () => {
         const contract = { code: '2330', security_type: 'STK', exchange: 'TSE' };
         lib.getCachedContract.mockImplementation((code: string) => (code === '2330' ? contract : undefined));
         lib.fetchSnapshots.mockResolvedValue([]);
-        lib.getTradingState.mockReturnValue({
+        lib.getTradingState.mockImplementation(() => ({
+            loading: false,
             queries: {
-                orders: { reasons: [], error: null, updatedAt: 7_000 },
+                orders: { reasons: [], error: null, updatedAt: lib.reconcileOrdersOnce.mock.calls.length ? 7_000 : 1 },
                 positions: { reasons: ['query-failed'], error: 'S 持倉查詢失敗，保留上次資料', updatedAt: 1 },
             },
-        });
+        }));
         setCurrentCode('2330');
         stop = startResumeGate({ now: () => now, setTimeout: () => 0, clearTimeout: () => undefined, document: doc, window: win });
 
@@ -934,7 +1070,7 @@ describe('預設依賴接到 src/lib（vi.mock）', () => {
         await flush();
         // A-4：委託走 reconcileOrdersOnce（等進行中讀取與冷卻後真的讀一次），不直接呼叫 refreshTradingState('orders')
         expect(lib.reconcileOrdersOnce).toHaveBeenCalledTimes(1);
-        expect(lib.refreshTradingState.mock.calls).toEqual([['positions']]);
+        expect(lib.retryPositions).toHaveBeenCalledTimes(1);
         expect(lib.fetchSnapshots).toHaveBeenCalledWith([contract]);
         expect(getResumeGate().state).toBe('stale-data');
         expect(getResumeGate().message).toContain('S 持倉查詢失敗');

@@ -11,14 +11,15 @@
 //   與回前景當下不同），或回前景 ACTIVITY_SETTLE_MS 之後才收到的 tick／bidask／heartbeat（理由見 resume-gate.ts）；
 //   已斷線 → 回前景當下立即重連；顯示 live 但 RESUME_PROBE_MS 內沒有活動 → 也重連（不等心跳或看門狗）。
 // - 網路恢復（window online）：頁面在前景時同樣重新同步。failed 時回前景或串流重新連上也會自動重來。
-//   ①② 成立後才發出 ③ 委託 reconcileOrdersOnce() → 持倉 refreshTradingState('positions')
+//   ①② 成立後才發出 ③ 委託 reconcileOrdersOnce() → 持倉 retryPositions()
 //   與 ④ 目前商品（mobile-store 的 currentCode，經 contracts 快取取得合約）的 fetchSnapshots；
 //   以 nextResumeState() 推進，RESYNC_TIMEOUT_MS 逾時 → failed；③④ 失敗 → stale-data。
 //   目前商品是美股（region 'US'）：上游 fetchSnapshots 對美股一律拒絕，改在背景以 fetchUsSnapshotShared(…, { force: true })
 //   更新共用快照，④ 直接算完成（美股手機版只看盤、沒有下單，報價快照失敗不影響送單安全）。
 // - ③ 必須確認真的讀過：lib 的 refreshTradingState() 可能回傳其他範圍進行中的讀取，或在 1.5 秒冷卻內直接 resolve。
-//   讀完後以 queries[scope].updatedAt 確認完成時間不早於本週期開始，否則冷卻後重讀一次；仍不符合 → stale-data。
-// - 每個同步週期 ③ 每個範圍最多讀 MAX_READS_PER_SCOPE 次、④ 最多一次；活動監聽在第一筆算數的活動後立即解除，
+//   讀完後以 queries[scope].updatedAt 確認完成時間不早於發出讀取的時間，否則冷卻後重讀一次；仍不符合 → stale-data。
+// - 讀取期間換了連線（斷線又連上）：中間可能漏收回報，③④ 全部作廢，在新連線上重讀。
+// - 每條連線 ③ 每個範圍最多讀 MAX_READS_PER_SCOPE 次、④ 最多一次；活動監聽在第一筆算數的活動後立即解除，
 //   所以頻繁切換 App 不會造成查詢風暴。
 // - 時鐘、事件來源與 src/lib 呼叫都經 ResumeGateDeps 注入（單元測試用）；預設值在 startResumeGate() 呼叫時才取用。
 
@@ -37,8 +38,9 @@ import {
 } from '../../lib/stream';
 import {
     getTradingState as libGetTradingState,
+    subscribeTradingState as libSubscribeTradingState,
     reconcileOrdersOnce as libReconcileOrdersOnce,
-    refreshTradingState as libRefreshTradingState,
+    retryPositions as libRetryPositions,
 } from '../../lib/trading-state';
 import type { ContractBase } from '../../lib/types/contract';
 import { fetchUsSnapshotShared as libFetchUsSnapshotShared } from '../../lib/us/us-history';
@@ -99,6 +101,8 @@ const READ_FAILURE_REASONS: readonly string[] = ['query-failed', 'not-subscribed
 export const MAX_READS_PER_SCOPE = 2;
 /** 持倉重讀前的等待：src/lib/trading-state.ts 每範圍讀完後冷卻 1.5 秒，加一點餘裕 */
 export const READ_RETRY_DELAY_MS = 1_600;
+/** 等 lib 進行中的讀取結束時的檢查間隔（只讀本地狀態） */
+export const LOADING_POLL_MS = 100;
 
 /** ResumeGate 的外部依賴（全部可注入；未提供者使用 src/lib 與瀏覽器的預設值） */
 export interface ResumeGateDeps {
@@ -120,8 +124,11 @@ export interface ResumeGateDeps {
     onHeartbeat(listener: () => void): () => void;
     /** 委託：一次真正的讀取（等進行中的讀取與冷卻結束；src/lib 的 reconcileOrdersOnce） */
     readOrders(): Promise<void>;
-    /** 持倉：refreshTradingState('positions')（可能被冷卻或其他讀取吸收，讀完以 tradingUpdatedAt 確認） */
+    /** 持倉：等冷卻結束後讀一次（src/lib 的 retryPositions；仍可能被其他讀取吸收，讀完以 tradingUpdatedAt 確認） */
     readPositions(): Promise<void>;
+    /** lib 正在讀委託／持倉／餘額（state.loading） */
+    tradingLoading(): boolean;
+    subscribeTrading(listener: () => void): () => void;
     /** 讀取完成後：該範圍讀取失敗時回傳原因，成功回傳 null */
     tradingReadFailed(scope: 'orders' | 'positions'): string | null;
     /** 該範圍最後一次完整讀取的完成時間（queries[scope].updatedAt；與 now() 同一時鐘） */
@@ -155,7 +162,9 @@ function defaultDeps(): ResumeGateDeps {
         onAnyBidAsk: listener => libOnAnyBidAsk(b => { if (!isUsKey(b.code)) listener(); }),
         onHeartbeat: listener => libOnStreamEvent('heartbeat', () => listener()),
         readOrders: () => libReconcileOrdersOnce(),
-        readPositions: () => libRefreshTradingState('positions'),
+        readPositions: () => libRetryPositions(),
+        tradingLoading: () => libGetTradingState().loading,
+        subscribeTrading: listener => libSubscribeTradingState(listener),
         tradingReadFailed: scope => {
             const query = libGetTradingState().queries[scope];
             if (!query.reasons.some(r => READ_FAILURE_REASONS.includes(r))) return null;
@@ -210,10 +219,15 @@ interface Cycle {
     checks: ResumeChecks;
     /** 回前景當下（或重試時）的連線世代；之後不同＝回前景後重新連上（隱藏期間的重連不算） */
     baselineEpoch: number;
-    readsStarted: boolean;
+    /** ③④ 是在哪一條連線（世代）上開始讀的；null＝還沒開始 */
+    readsEpoch: number | null;
     /** ③④ 開始讀取的時間（逾時判斷用） */
     readsStartedAt: number | null;
     readErrors: string[];
+    /** 連線確認恢復（①②）之後，lib 第一次開始讀取的時間；null＝還沒有。更早開始的讀取可能漏掉連線中斷期間的回報，不採用 */
+    libReadStartedAt: number | null;
+    /** 本週期已因回前景後的斷線事件立即重連過；之後交給退避與探測 */
+    downReconnected: boolean;
     cleanup: Array<() => void>;
     pollHandle: unknown;
 }
@@ -263,9 +277,15 @@ function evaluate(rt: Runtime) {
         cycle.checks = { ...cycle.checks, streamLive: live, activitySinceResume };
     }
     if (live && activitySinceResume && rt.activeEpoch === null) rt.activeEpoch = deps.streamConnectionEpoch();
-    if (!cycle.readsStarted && readsMayStart(cycle.checks)) {
+    if (readsMayStart(cycle.checks) && cycle.readsEpoch !== deps.streamConnectionEpoch()) {
+        // 第一次，或讀取期間換了連線：中斷期間可能漏收回報，之前讀到的一律作廢重讀
+        cycle.readsEpoch = deps.streamConnectionEpoch();
+        rt.activeEpoch = cycle.readsEpoch;
         cycle.readsStartedAt = deps.now();
-        startReads(rt, cycle);
+        cycle.libReadStartedAt = null;
+        cycle.readErrors = [];
+        cycle.checks = { ...cycle.checks, tradingReadSettled: 'pending', snapshotSettled: 'pending' };
+        startReads(rt, cycle, cycle.readsEpoch);
     }
 
     const next = nextResumeState(cycle.checks, resumeElapsed(deps.now(), cycle.startedAt, cycle.readsStartedAt));
@@ -284,8 +304,13 @@ function evaluate(rt: Runtime) {
     }
 }
 
-function settle(rt: Runtime, cycle: Cycle, key: 'tradingReadSettled' | 'snapshotSettled', value: ReadSettled, error?: string) {
-    if (rt.cycle !== cycle) return; // 週期已結束（逾時、重新觸發或停止）：結果不再影響狀態
+/** 這一輪 ③④ 是否仍有效：週期還在、也沒有換連線重讀 */
+function readsCurrent(rt: Runtime, cycle: Cycle, epoch: number): boolean {
+    return rt.cycle === cycle && cycle.readsEpoch === epoch;
+}
+
+function settle(rt: Runtime, cycle: Cycle, epoch: number, key: 'tradingReadSettled' | 'snapshotSettled', value: ReadSettled, error?: string) {
+    if (!readsCurrent(rt, cycle, epoch)) return; // 週期已結束（逾時、重新觸發或停止）或已換連線重讀：結果不再影響狀態
     if (error) cycle.readErrors.push(error);
     cycle.checks = { ...cycle.checks, [key]: value };
     evaluate(rt);
@@ -304,47 +329,64 @@ function cycleDelay(rt: Runtime, cycle: Cycle, ms: number): Promise<void> {
 }
 
 /**
- * ③ 讀一個範圍，並確認真的讀過：完成後 queries[scope].updatedAt 不早於本週期開始。
+ * ③ 讀一個範圍，並確認真的讀過：完成後 queries[scope].updatedAt 不早於這次發出讀取的時間。
+ * 重連時 lib 自己也會讀一次；在連線確認恢復之後才開始的那次讀取直接採用，不重讀。
  * 不符合（被冷卻吸收、共用了只讀其他範圍的讀取，或讀取期間有回報／串流中斷而 lib 未標記完成）→ 冷卻後重讀一次；
  * 仍不符合 → 視為讀取失敗（stale-data）。每個範圍最多 MAX_READS_PER_SCOPE 次。回傳錯誤文字或 null。
  */
-async function readScope(rt: Runtime, cycle: Cycle, scope: 'orders' | 'positions'): Promise<string | null> {
+async function readScope(rt: Runtime, cycle: Cycle, epoch: number, scope: 'orders' | 'positions'): Promise<string | null> {
     const { deps } = rt;
+    /** lib 的讀取一次只跑一批，所以完成時間晚於「恢復後第一次開始讀取」＝那一批（或更後面）讀到的；同一毫秒完成的不算 */
+    const readByLib = () => {
+        const at = deps.tradingUpdatedAt(scope);
+        return cycle.libReadStartedAt !== null && at !== null && at > cycle.libReadStartedAt && !deps.tradingReadFailed(scope);
+    };
     for (let attempt = 1; ; attempt += 1) {
+        // 重新連線時 lib 自己會完整讀一次委託、持倉與餘額：等它結束，讀到的就直接採用，不再等冷卻重讀一輪
+        while (deps.tradingLoading()) {
+            await cycleDelay(rt, cycle, LOADING_POLL_MS);
+            if (!readsCurrent(rt, cycle, epoch)) return null;
+        }
+        if (readByLib()) return null;
+        const askedAt = deps.now();
         try {
             await (scope === 'orders' ? deps.readOrders() : deps.readPositions());
         } catch (err) {
             return `${SCOPE_LABEL[scope]}讀取失敗：${errorText(err)}`;
         }
-        if (rt.cycle !== cycle) return null;
+        if (!readsCurrent(rt, cycle, epoch)) return null;
         const failed = deps.tradingReadFailed(scope);
-        if (failed) return failed;
         const updatedAt = deps.tradingUpdatedAt(scope);
-        if (updatedAt !== null && updatedAt >= cycle.startedAt) return null;
+        if (!failed && updatedAt !== null && updatedAt >= askedAt) return null;
+        if (deps.tradingLoading()) {
+            // 剛才那次作廢、lib 已接著重讀（例如 /info 剛回來）：等它的結果，留下的舊失敗原因不算，也不計次數
+            attempt -= 1;
+            continue;
+        }
+        if (failed) return failed;
         if (attempt >= MAX_READS_PER_SCOPE) return `${SCOPE_LABEL[scope]}未能確認已重新讀取（讀取期間可能有回報或連線中斷）`;
         // 委託的 reconcileOrdersOnce() 自己會等冷卻；持倉在這裡等冷卻結束再讀
         if (scope === 'positions') {
             await cycleDelay(rt, cycle, READ_RETRY_DELAY_MS);
-            if (rt.cycle !== cycle) return null;
+            if (!readsCurrent(rt, cycle, epoch)) return null;
         }
     }
 }
 
-/** ①② 成立後發出 ③④（每個週期各一次） */
-function startReads(rt: Runtime, cycle: Cycle) {
-    cycle.readsStarted = true;
+/** ①② 成立後發出 ③④（每條連線各一次） */
+function startReads(rt: Runtime, cycle: Cycle, epoch: number) {
     const { deps } = rt;
     // ③ 委託 → 持倉依序讀：refreshTradingState() 執行中再呼叫會共用進行中的那一次讀取，同時發出會漏讀持倉；
     // 委託先用 reconcileOrdersOnce() 等完回前景前就在跑的讀取，持倉才不會共用到舊的那一次
     void (async () => {
         const errors: string[] = [];
         for (const scope of ['orders', 'positions'] as const) {
-            const failed = await readScope(rt, cycle, scope);
-            if (rt.cycle !== cycle) return;
+            const failed = await readScope(rt, cycle, epoch, scope);
+            if (!readsCurrent(rt, cycle, epoch)) return;
             if (failed) errors.push(failed);
         }
-        if (errors.length) settle(rt, cycle, 'tradingReadSettled', 'failed', errors.join('；'));
-        else settle(rt, cycle, 'tradingReadSettled', 'ok');
+        if (errors.length) settle(rt, cycle, epoch, 'tradingReadSettled', 'failed', errors.join('；'));
+        else settle(rt, cycle, epoch, 'tradingReadSettled', 'ok');
     })();
     // ④ 目前商品快照；沒有目前商品或合約尚未進快取（畫面上也還沒有它的報價）→ 視為完成
     const code = deps.getCurrentCode();
@@ -369,8 +411,8 @@ function startReads(rt: Runtime, cycle: Cycle) {
         request = Promise.reject(err);
     }
     request.then(
-        () => settle(rt, cycle, 'snapshotSettled', 'ok'),
-        err => settle(rt, cycle, 'snapshotSettled', 'failed', `${code} 報價快照讀取失敗：${errorText(err)}`),
+        () => settle(rt, cycle, epoch, 'snapshotSettled', 'ok'),
+        err => settle(rt, cycle, epoch, 'snapshotSettled', 'failed', `${code} 報價快照讀取失敗：${errorText(err)}`),
     );
 }
 
@@ -384,9 +426,11 @@ function beginResync(rt: Runtime, baselineEpoch: number, opts: { carryActivity?:
         startedAt,
         checks: { ...INITIAL_RESUME_CHECKS, activitySinceResume: carry },
         baselineEpoch,
-        readsStarted: false,
+        readsEpoch: null,
         readsStartedAt: null,
         readErrors: [],
+        libReadStartedAt: null,
+        downReconnected: false,
         cleanup: [],
         pollHandle: null,
     };
@@ -411,7 +455,22 @@ function beginResync(rt: Runtime, baselineEpoch: number, opts: { carryActivity?:
         activityOff.push(deps.onAnyTick(onActivity), deps.onAnyBidAsk(onActivity), deps.onHeartbeat(onActivity));
         cycle.cleanup.push(() => activityOff.splice(0).forEach(fn => fn()));
     }
-    cycle.cleanup.push(deps.subscribeStreamStatus(() => evaluate(rt)));
+    let loading = deps.tradingLoading();
+    cycle.cleanup.push(deps.subscribeTrading(() => {
+        const was = loading;
+        loading = deps.tradingLoading();
+        if (was || !loading) return;
+        evaluate(rt); // 串流剛恢復、狀態通知還沒輪到這裡時，先更新①②
+        if (rt.cycle === cycle && readsMayStart(cycle.checks)) cycle.libReadStartedAt ??= deps.now();
+    }));
+    cycle.cleanup.push(deps.subscribeStreamStatus(() => {
+        evaluate(rt);
+        // iOS 回到前景後才派送背景期間的斷線事件：立即重連，不等 lib 的 1 秒退避。
+        // 延到事件處理之後才做：lib 在通知狀態後會關閉連線並排定退避，同步重連會被它關掉
+        if (rt.cycle !== cycle || cycle.downReconnected || deps.getStreamStatus() !== 'down' || deps.now() - rt.reconnectedAt < RECONNECT_MIN_GAP_MS) return;
+        cycle.downReconnected = true;
+        void cycleDelay(rt, cycle, 0).then(() => { if (rt.cycle === cycle && deps.getStreamStatus() !== 'live') reconnect(rt); });
+    }));
 
     const poll = () => {
         if (rt.cycle !== cycle) return;
@@ -426,6 +485,9 @@ function beginResync(rt: Runtime, baselineEpoch: number, opts: { carryActivity?:
     const probe = () => {
         probeHandle = null;
         if (rt.cycle !== cycle || cycle.checks.activitySinceResume) return;
+        // 本週期剛因斷線事件重連過：給它完整的時間，不打斷建立中的連線
+        const wait = rt.reconnectedAt >= cycle.startedAt ? rt.reconnectedAt + RECONNECT_RETRY_MS - deps.now() : 0;
+        if (wait > 0) { probeHandle = deps.setTimeout(probe, wait); return; }
         reconnect(rt);
         if (rt.cycle === cycle) probeHandle = deps.setTimeout(probe, RECONNECT_RETRY_MS);
     };
