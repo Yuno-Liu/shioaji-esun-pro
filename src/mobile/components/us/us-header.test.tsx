@@ -228,6 +228,20 @@ describe('美股指數的報價摘要列（US:IND:COMP）', () => {
         expect([knownUsReference('US:IND:COMP', D), knownUsReference('US:COMP', D)]).toEqual(['24000', null]);
     });
 
+    it('14:00 的舊報價留著、收盤後抓到較新的快照：價格、漲跌、統計格、時間都換成快照並標「快照」；之後有更新的報價再換回即時', async () => {
+        m.index = { code: 'US:IND:COMP', exchange: 'NASDAQ', date: '2026/11/24', time: '14:00:00.115000', reference: '24000', open: '24010', high: '24100', low: '23990', close: '24050' };
+        m.fetchSnap.mockResolvedValue(snapshot({ code: 'COMP', ts: Date.UTC(2026, 10, 24, 21, 0, 5), open: 24011, high: 24250, low: 23950, close: 24200, changePrice: 200, reference: 24000 }));
+        await render(comp, 'US:IND:COMP');
+        expect([text('us-trade-last'), text('us-trade-change'), text('us-trade-time')]).toEqual(['24,200.00', '▲200.00 (+0.83%)', '美東 16:00:05']);
+        expect(cells.map(stat)).toEqual(['24,011.00', '24,250.00', '23,950.00', '24,000.00']);
+        expect(all('us-trade-snapshot')).toHaveLength(1);
+
+        m.index = { ...(m.index as object), time: '16:00:06.000000', close: '24201' };
+        await act(async () => { view!.update(createElement(UsQuoteHeader, { code: 'US:IND:COMP', contract: { ...comp } })); });
+        expect([text('us-trade-last'), text('us-trade-time')]).toEqual(['24,201.00', '美東 16:00:06']);
+        expect(all('us-trade-snapshot')).toHaveLength(0);
+    });
+
     it('都沒有：價格「—」，參考價用合約檔的', async () => {
         await render(comp, 'US:IND:COMP');
         expect(text('us-trade-last')).toBe('—');

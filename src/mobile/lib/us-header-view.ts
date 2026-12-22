@@ -38,7 +38,7 @@ const pos = (v: number | string | null | undefined): number | undefined => {
 };
 
 /**
- * 指數的統計格：即時 quote_idx，沒有才用快照（同 usIndexRowView）；沒有成交量。
+ * 指數的統計格：來源跟著主價（view.source：即時 quote_idx，沒有或快照較新時用快照，由 usIndexRowView 決定）；沒有成交量。
  * 參考價跟著報價走（view.ref），還沒有報價時用合約檔的。
  */
 export function usIndexHeaderStats(

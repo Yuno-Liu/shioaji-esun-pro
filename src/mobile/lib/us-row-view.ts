@@ -14,6 +14,7 @@ import { usSessionViewFor } from '../../hooks/use-us-snapshot';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { SseIndexQuote, SseTick } from '../../lib/types/market';
 import { fmtUsChange, usPriceDecimals } from '../../lib/us/decimal';
+import { nyDateTime } from '../../lib/us/us-quotes';
 import { fmtPrice } from '../../lib/utils/format';
 import type { UsSnapshot } from '../../lib/us/us-history';
 import type { UsClock, UsExtLine } from '../../lib/us/us-session-view';
@@ -78,14 +79,26 @@ export function usRowView(
 }
 
 /**
- * 美股指數列（與桌面 watchlist-quotes 相同規則）：現價取即時 index，其次快照收盤（還沒開盤的快照收盤是 0，當成沒有價格）；
+ * 快照比最後一筆 quote_idx 新（先比美東交易日，同一天再比時間到秒）：斷線、鎖屏或離開頁面後，舊報價留在 store，不可蓋過重抓到的收盤。
+ * 快照還沒有價格（開盤前收盤 0）或缺日期、時間時不判定，照用即時報價。quote_idx 的日期是 2026/12/09，快照是 2026-12-09。
+ */
+function usIndexSnapNewer(index: SseIndexQuote, snap: UsSnapshot | undefined): boolean {
+    if (!snap || pos(snap.close) === undefined || !snap.tradeDate || !index.date) return false;
+    const quoteDate = index.date.replaceAll('/', '-');
+    if (snap.tradeDate !== quoteDate) return snap.tradeDate > quoteDate;
+    return !!snap.ts && !!index.time && nyDateTime(snap.ts * 1000).time > index.time.slice(0, 8);
+}
+
+/**
+ * 美股指數列（與桌面 watchlist-quotes 相同規則）：現價取即時 index，沒有或快照較新時取快照收盤（還沒開盤的快照收盤是 0，當成沒有價格）；
  * 漲跌基準跟著報價走（index.reference、快照 收盤 − 漲跌），沒有才用 contract.reference。固定兩位小數；都沒有時列顯示「—」。
  */
 export function usIndexRowView(
     contract: Partial<Pick<ContractInfo, 'reference'>>,
-    index: SseIndexQuote | undefined,
+    live: SseIndexQuote | undefined,
     snap: UsSnapshot | undefined,
 ): UsRowView {
+    const index = live && !usIndexSnapNewer(live, snap) ? live : undefined;
     const quote = index ?? snap;
     const close = pos(quote?.close);
     const ref = close === undefined ? undefined
