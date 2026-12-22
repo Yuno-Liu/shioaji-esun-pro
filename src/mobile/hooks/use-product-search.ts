@@ -8,6 +8,7 @@
 //   結果與狀態維持原樣（退場中的畫面不變回空白，晚到的結果也不會換掉它）。
 // - 美股（比照桌面 src/hooks/use-product-search.ts）：輸入像美股代碼（英文字母開頭）時才 ensureUsContracts() 載入美股代碼清單
 //   （約 1.3 萬檔、回應約 1.15 MB，不進首屏）；清單就緒（subscribeUsContracts）後以同一查詢重查，searchProducts 會併入美股列。
+// - 美股指數（COMP、那斯達克；34 檔的清單）：比照桌面，輸入含非數字時才 ensureUsIndices()，就緒後重查。
 // - 美股公司名稱（蘋果、apple）：比照桌面，輸入中文或 2 字以上英文時才讀 shioaji-data 的名稱（公司分頁同一個來源，
 //   依 manifest 快取）；命中名稱才載入美股清單。讀不到名稱時只是查不到中文名，代碼與內建英文名照常。
 
@@ -17,6 +18,7 @@ import { useProductCatalogVersion } from '../../lib/product-catalog-version';
 import { searchProducts, type ProductSuggestion } from '../../lib/product-search';
 import { loadStockCatalog } from '../../lib/stock-index';
 import { ensureUsContracts, subscribeUsContracts, usCatalogStatus } from '../../lib/us/us-contracts';
+import { ensureUsIndices, subscribeUsIndices, usIndexCatalogStatus } from '../../lib/us/us-indices';
 import { ensureUsNames, hasUsNameHit, subscribeUsNames, usNamesVersion, wantsUsNameData } from '../../lib/us/us-names';
 
 /** 輸入停頓多久才查詢（ms） */
@@ -32,6 +34,7 @@ export function looksLikeUsQuery(raw: string): boolean {
 }
 
 const usCatalogReady = () => usCatalogStatus() === 'ready';
+const usIndexReady = () => usIndexCatalogStatus() === 'ready';
 
 const TYPE_TEXT: Record<string, string> = { STK: '股票', FUT: '期貨', OPT: '選擇權', IND: '指數', WRT: '權證' };
 
@@ -69,6 +72,12 @@ export function useProductSearch(
         if (wantsUs && !usReady) void ensureUsContracts().catch(() => undefined);
     }, [wantsUs, usReady]);
 
+    const usIndicesReady = useSyncExternalStore(subscribeUsIndices, usIndexReady, usIndexReady);
+    const wantsUsIndex = active && !paused && /[^\d\s]/.test(query.trim());
+    useEffect(() => {
+        if (wantsUsIndex && !usIndicesReady) void ensureUsIndices().catch(() => undefined);
+    }, [wantsUsIndex, usIndicesReady]);
+
     // 開啟時預熱股票目錄（不帶 signal）：每次搜尋讀目錄有 1.2 秒期限，期限到會取消唯一的讀取者；
     // 預熱讓共享請求能完成並寫入快取，高延遲網路下名稱搜尋才不會一直失敗（同桌面頂欄 focus 時的預熱）
     useEffect(() => {
@@ -104,7 +113,7 @@ export function useProductSearch(
             clearTimeout(timer);
             controller.abort();
         };
-    }, [query, active, paused, catalogVersion, namesVersion, usReady, usNames]);
+    }, [query, active, paused, catalogVersion, namesVersion, usReady, usIndicesReady, usNames]);
 
     return { results, status };
 }

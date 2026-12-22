@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyCumulativeVolume } from '../../lib/chart-live-bars';
 import { recordUsTick, resetUsQuotesForTest, noteUsReference, type UsTickMeta } from '../../lib/us/us-quotes';
 import { splitDateRange } from '../../lib/us/us-history';
-import { liveBarTime } from './chart-model';
+import { aggregate } from '../../lib/utils/kbars';
 import { chartQueryRange } from './chart-ranges';
 import { chartMarketFor, nyDateOffset, resetCumulativeVolume, US_CHART_DAYS, usChartQueryRange, usExtendedFor, usLineReference, type ChartTradeEvent } from './chart-market';
 
@@ -42,7 +42,8 @@ describe('台股：原本的函式（行為不變）', () => {
         expect(mk.kind).toBe('STK');
         for (const p of ['line', '1m', '5m', '15m', '60m', '1D'] as const) expect(mk.queryRange(p)).toEqual(chartQueryRange(p, 'STK'));
         const t = wall(2026, 11, 5, 9, 36, 0);
-        for (const n of [1, 5, 60, 1440]) expect(mk.barTime(t, n)).toBe(liveBarTime(n, t));
+        // 09:36:00 的成交屬於 09:37 那一分（[m, m+60) → m+60）
+        expect([1, 5, 60, 1440].map(n => mk.barTime(t, n))).toEqual([wall(2026, 11, 5, 9, 37), wall(2026, 11, 5, 9, 40), wall(2026, 11, 5, 10, 0), wall(2026, 11, 5, 0, 0)]);
         expect(mk.extendedOnly(t)).toBe(false);
         expect(mk.tradable).toBe(true);
         expect(chartMarketFor({ security_type: 'IND' }).tradable).toBe(false);
@@ -66,6 +67,46 @@ describe('台股：原本的函式（行為不變）', () => {
         ]);
         off();
         expect(m.tickListeners.size).toBe(0);
+    });
+});
+
+describe('N 分 K 分桶：歷史與即時同一個函式', () => {
+    const FUT = { security_type: 'FUT', underlying_kind: 'I' } as const;
+    /** 一整天每分鐘的成交，逐分鐘比對：即時落的那一根＝把那一分的歷史 K 棒聚合後的那一根 */
+    function assertSame(mk: ReturnType<typeof chartMarketFor>, from: number, to: number, minutes: readonly number[], labelOf = (t: number) => Math.floor(t / 60) * 60 + 60) {
+        for (const n of minutes) {
+            for (let t = from + 30; t < to; t += 60) {
+                const bar = { time: labelOf(t), open: 1, high: 1, low: 1, close: 1, volume: 1 };
+                const [agg] = aggregate([bar], n, 0, label => mk.labelTime(label, n));
+                expect(mk.barTime(t, n)).toBe(agg!.time);
+            }
+        }
+    }
+
+    it('整點對齊與從開盤起算都一致（含跨午夜的夜盤、不整除的分鐘數、日 K）', () => {
+        const d = wall(2026, 11, 5, 0, 0);
+        for (const anchor of ['clock', 'session'] as const) {
+            assertSame(chartMarketFor(TW, { anchor }), d + 9 * 3600, d + 13.5 * 3600, [1, 3, 7, 45, 240, 1440]);
+            assertSame(chartMarketFor(FUT, { anchor }), d + 8.75 * 3600, d + 29 * 3600, [1, 7, 45, 60, 240, 1440]);
+            assertSame(chartMarketFor(US, { anchor }), d + 9.5 * 3600, d + 16 * 3600, [1, 7, 60, 240, 1440]);
+        }
+    });
+
+    it('從開盤起算：股票 09:00、期貨日盤 08:45／夜盤 15:00；預設整點', () => {
+        const at = (h: number, mi: number) => wall(2026, 11, 5, h, mi);
+        const stk = chartMarketFor(TW, { anchor: 'session' });
+        expect(stk.barTime(at(9, 10), 45)).toBe(at(9, 45));
+        expect(stk.barTime(at(13, 29), 60)).toBe(at(13, 30)); // 最後一根截到收盤
+        const fut = chartMarketFor(FUT, { anchor: 'session' });
+        expect(fut.barTime(at(8, 45), 60)).toBe(at(9, 45));
+        expect(fut.barTime(at(15, 0), 45)).toBe(at(15, 45));
+        const clock = chartMarketFor(FUT);
+        expect(clock.anchorKind).toBeNull();
+        expect(clock.barTime(at(8, 45), 60)).toBe(at(9, 0));
+    });
+
+    it('日盤較長的期貨沒有可靠的時段表：維持整點對齊', () => {
+        expect(chartMarketFor({ security_type: 'FUT', underlying_kind: 'C' }, { anchor: 'session' }).anchorKind).toBeNull();
     });
 });
 
@@ -112,7 +153,12 @@ describe('美股：查詢區間（紐約日期，1 分 K 天數）', () => {
     const now = Date.UTC(2026, 10, 27, 15, 0, 0);
 
     it('走勢 5、1 分 5（今天−4，與台股走勢、桌面美股 1 分 K 相同）、5 分 7、15 分 14、60 分 30（1 個請求）、日 90（3 段）', () => {
-        expect(US_CHART_DAYS).toEqual({ line: 5, '1m': 5, '5m': 7, '15m': 14, '60m': 30, '1D': 90 });
+        expect(US_CHART_DAYS).toEqual([[1, 5], [5, 7], [15, 14], [30, 21], [60, 30], [240, 60], [1440, 90]]);
+        // 自訂分鐘取不小於 N 的那一級，最多 60 天（2 段）
+        expect(usChartQueryRange('3m', now)).toEqual(usChartQueryRange('5m', now));
+        const h240 = usChartQueryRange('240m', now);
+        expect(h240).toEqual({ start: '2026-09-29', end: '2026-11-27' });
+        expect(splitDateRange(h240.start, h240.end)).toHaveLength(2);
         expect(usChartQueryRange('line', now)).toEqual({ start: '2026-11-23', end: '2026-11-27' });
         expect(usChartQueryRange('1m', now)).toEqual({ start: '2026-11-23', end: '2026-11-27' });
         expect(splitDateRange('2026-11-23', '2026-11-27')).toHaveLength(1);

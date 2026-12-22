@@ -1,7 +1,7 @@
 // src/mobile/components/trade-chart.tsx — 手機交易圖表（lightweight-charts v5；規格 §6.2、§9.3、Phase 2／3）
 //
 // - 週期：走勢（BaselineSeries，以參考價為基準線＋均價線＋當日最高最低＋成交量副圖）或
-//   K 線（1／5／15／60 分、日）＋成交量（疊在主圖底部 20%）＋使用者自訂的技術指標（lib/mobile-indicators.ts；預設 MA5／MA20）。
+//   K 線（1–240 分、日；週期列見 chart-period-row.tsx）＋成交量（疊在主圖底部 20%）＋使用者自訂的技術指標（lib/mobile-indicators.ts；預設 MA5／MA20）。
 // - 走勢成交量：價格下方獨立的副圖（pane 1，高 PANE_HEIGHT_PX，外框同 K 線副圖加高，價格區不縮小），右側為量的座標，
 //   左上小標「成交量」＋該分鐘的量。量柱顏色：本分鐘收盤對前一分鐘收盤（第一根對參考價）漲紅跌綠、平盤中性灰，
 //   跟著使用者的漲跌配色（ChartColors upVol／downVol，比價格線淡）。指數、量全為 0 或沒有資料時不建副圖（外框維持 0 副圖）；
@@ -53,11 +53,15 @@
 // - 橫向全螢幕：手機轉橫向（lib/chart-fullscreen.ts）或按「全螢幕」→ CSS 固定定位覆蓋全畫面（留安全區），
 //   上方週期＋指標＋「退出」，下方買進／賣出（只開下單面板）。iPhone Safari 沒有元素 Fullscreen API，
 //   手動進入時若支援才另對 <html> 呼叫 requestFullscreen（底部面板才仍看得到），不依賴它。
+// - 「週期」鍵（工具列）開 chart-period-sheet.tsx（延遲載入）：週期列要列哪些、自訂 1–240 分、N 分 K 起算點、對數價格座標。
+//   起算點改變時重建圖表；歷史聚合、即時成交、補抓、「我的成交」都用 chart-market 的同一個分桶（anchorKind）。
+//   對數座標只套主圖的 K 線（走勢、副圖、組合商品維持線性），不重建圖表；委託線標籤隨價格座標重新定位。
 // - 市場轉接（lib/chart-market.ts）：時段種類、「現在」、查詢區間、K 棒標籤、走勢分桶、即時成交來源、可否下單都經過它；
 //   台股照原本的函式（行為不變）。美股（region US，唯讀看盤）：歷史走 fetchUsKbars（usExtended＝含盤前盤後，日 K 固定一般盤，
 //   新鮮度鍵加 |ext）、即時成交走逐筆通知＋usChartTrade（09:30:00 歸 09:31、收盤競價歸 16:00、零股只加量）、
 //   漏量判斷比前後兩筆的累計量、延長時段的稀疏成交不補抓；走勢基準線取該時段交易日的參考價（usLineReference，沒有就不畫、線為中性色）；
 //   沒有選價列、沒有全螢幕買賣鍵（tradable=false；呼叫端 lines=[]）；歷史不支援顯示「這個伺服器版本沒有美股歷史行情」。
+//   美股指數（US:IND:COMP）同樣只有一般盤，即時用 quote_idx（同台股指數）；盤外送來的報價不入圖。
 
 import {
     BaselineSeries,
@@ -68,6 +72,7 @@ import {
     HistogramSeries,
     LineSeries,
     LineStyle,
+    PriceScaleMode,
     TrackingModeExitMode,
     type AutoscaleInfo,
     type IChartApi,
@@ -79,30 +84,33 @@ import {
     type Time,
     type UTCTimestamp,
 } from 'lightweight-charts';
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { nextChartHistoryRevision } from '../../lib/chart-history';
+import { useChartBucketAnchor } from '../../lib/chart-interval';
 import { DEF_BY_TYPE, type IndicatorDef, type OutputDef } from '../../lib/indicator-defs';
 import type { IndicatorPoint } from '../../lib/indicators';
 import { emptyCumulativeVolume } from '../../lib/chart-live-bars';
 import { CLOSE_GRACE, pickIntradayWindow, sessionWindowFor, type SessionWindow } from '../../lib/intraday-session';
 import { getChartColors, themeKey, useThemeSettings, type ChartColors } from '../../lib/theme-store';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { Candle } from '../../lib/types/market';
+import type { Candle, SseIndexQuote } from '../../lib/types/market';
 import { aggregate, kbarsToCandles, nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../../lib/utils/ticksize';
 import { isUsHistoryUnavailable } from '../../lib/us/us-history';
+import { isUsRegularLabel } from '../../lib/us/us-quotes';
 import { formatToTick } from '../lib/num-format';
 import { chartFillMarket, createBarStore } from '../lib/chart-fill-view';
 import { chartReadout, createReadoutStore, type ReadoutStore } from '../lib/chart-readout';
 import { currentOrientationEnv, shouldAutoFullscreen } from '../lib/chart-fullscreen';
 import { hasLimitRange, setLimitRange, toggleLimitRange, useLimitRange } from '../lib/chart-limit-range';
+import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
 import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
 import { dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
-import { capBars, CHART_PERIODS, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
+import { capBars, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
     indicatorLabel,
     indicatorSettingsKey,
@@ -124,9 +132,15 @@ import { prefersReducedMotion } from '../motion/prefs';
 import * as cs from '../styles/chart.css';
 import * as styles from '../styles/trade.css';
 import { Chip } from '../ui/chip';
-import { Segmented } from '../ui/segmented';
 import { ChartFills, type FillSeries } from './chart-fills';
+import { ChartPeriodRow } from './chart-period-row';
 import { IndicatorSheet } from './indicator-sheet';
+import { loadChartPeriodSheet } from './load-chart-period-sheet';
+import { ModuleErrorBoundary, retryableLazy, SheetLoadError } from './route-error-boundary';
+
+// 「週期」面板：第一次按「週期」才 import；第一次開啟後保持掛載（開關動畫正常）
+const ChartPeriodSheet = retryableLazy(() => loadChartPeriodSheet().then(m => m.ChartPeriodSheet), 'ChartPeriodSheet');
+const resetPeriodSheet = () => { ChartPeriodSheet.reset(); };
 
 /** 即時成交合併重畫的間隔（行情 store 的 QUOTE_FLUSH_MS 未匯出，自行節流） */
 export const CHART_FLUSH_MS = 100;
@@ -134,8 +148,6 @@ export const CHART_FLUSH_MS = 100;
 export const INDICATOR_FLUSH_MS = 500;
 /** 長按進入追蹤模式的時間與容許位移 */
 export const LONG_PRESS_MS = 450;
-/** 全螢幕週期 Segmented 的選項 */
-const PERIOD_ITEMS = CHART_PERIODS.map(p => ({ value: p.key, label: p.label }));
 export const LONG_PRESS_SLOP_PX = 10;
 /** 輕點釘住價格資訊後，再點離那一根 x 在這個距離內＝「再點同一點」（收起） */
 export const TAP_SAME_SPOT_PX = 12;
@@ -345,7 +357,16 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     /** 市場轉接（台股原本的函式；美股見 lib/chart-market.ts） */
     const us = contract.region === 'US';
     const usExt = us && usExtended;
-    const market = useMemo(() => chartMarketFor(contract, { usExtended: usExt }), [contract, usExt]);
+    const bucketAnchor = useChartBucketAnchor();
+    const market = useMemo(() => chartMarketFor(contract, { usExtended: usExt, anchor: bucketAnchor }), [contract, usExt, bucketAnchor]);
+    /** 這張圖實際的分桶起算點：走勢、1 分 K、日 K 不受設定影響（改設定時不重建） */
+    const chartMinutes = periodDef(period).minutes;
+    const anchorKind = chartMinutes > 1 && chartMinutes < 1440 ? market.anchorKind : null;
+    /** 對數價格座標（本機設定，預設關） */
+    const logScale = useChartLogScale();
+    const logScaleRef = useRef(logScale);
+    logScaleRef.current = logScale;
+    const applyScaleRef = useRef<() => void>(() => undefined);
     /** 圖表長按選價下單（本裝置設定，預設關）：關閉時長按只看價格，不浮出選價列。美股不可選價（手機規格 S1） */
     const device = useMobileDeviceSettings();
     const pricePick = device.chartPricePick && !us;
@@ -357,6 +378,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const mainRef = useRef<ISeriesApi<SeriesType> | null>(null);
     const ingestRef = useRef<((price: number, tickTime: number, volume: number, total: number | null, sim: boolean, avg?: number) => void) | null>(null);
     const lastReloadAt = useRef(0);
+    /** 指數最新一筆報價（美股指數的走勢基準線取它的參考價） */
+    const indexRef = useRef<SseIndexQuote | undefined>(undefined);
     const layoutRef = useRef<() => void>(() => undefined);
     /** 指標設定改變：在既有圖表上重建指標 series（不重建圖表） */
     const rebuildRef = useRef<(key: string) => void>(() => undefined);
@@ -405,6 +428,9 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const [paneCount, setPaneCount] = useState(0);
     const [paneTops, setPaneTops] = useState<number[]>([]);
     const [sheetOpen, setSheetOpen] = useState(false);
+    const [periodSheetOpen, setPeriodSheetOpen] = useState(false);
+    const [periodSheetMounted, setPeriodSheetMounted] = useState(false);
+    const closePeriodSheet = () => setPeriodSheetOpen(false);
 
     // ---- 全螢幕 ----
     const [manualFs, setManualFs] = useState(false);
@@ -426,7 +452,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         if (!host) return;
         const c = colorsRef.current;
         const ct = contractRef.current;
-        const mk = chartMarketFor(ct, { usExtended: usExt, targetCode: () => contractRef.current.target_code });
+        const mk = chartMarketFor(ct, { usExtended: usExt, targetCode: () => contractRef.current.target_code, anchor: anchorKind ? 'session' : 'clock' });
         const minutes = periodDef(period).minutes;
         const isIndex = ct.security_type === 'IND';
         // 指數沒有跳動單位：價格軸固定兩位、minMove 0.01（tickSizeFor 對 IND 會套股票級距，23,456.78 會變成整數）
@@ -598,7 +624,10 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         /** 美股走勢：依時段交易日（框架結束那天；全時段從前一天 21:00 開始）套用基準線（參考價晚到時由 flush 再試）；沒有參考價時線為中性色 */
         const syncUsBase = () => {
             if (!mk.us || !isLine || !win) return;
-            const next = usLineReference(code, contractRef.current, dateOfWallClock(win.end)) ?? NaN;
+            const day = dateOfWallClock(win.end);
+            // 指數：即時報價自帶的參考價（同一天的才用），沒有就看快照
+            const live = isIndex && indexRef.current?.date.replaceAll('/', '-') === day ? Number(indexRef.current.reference) : NaN;
+            const next = live > 0 ? live : usLineReference(code, contractRef.current, day) ?? NaN;
             if (next === usRef || (Number.isNaN(next) && Number.isNaN(usRef))) return;
             usRef = next;
             const has = next > 0;
@@ -913,9 +942,27 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             }
             setPaneCount(subPanes);
             computeIndicators(true);
+            applyScale();
             scheduleLayout();
         };
         rebuildRef.current = buildIndicators;
+
+        /**
+         * 對數座標：只給 K 線的主圖。組合商品的價差可能是負的，一律線性。
+         * 程式庫把主圖右側價格軸的設定當成之後新建 pane 的預設：指標副圖重建後要明確設回線性（RSI、MACD 用對數會變形）。
+         */
+        let logApplied = false;
+        const applyScale = () => {
+            const log = !isLine && logScaleRef.current && !contractRef.current.combo;
+            if (cancelled || (!log && !logApplied)) return; // 沒開過就不碰價格軸
+            logApplied = log;
+            try {
+                chart.priceScale('right').applyOptions({ mode: log ? PriceScaleMode.Logarithmic : PriceScaleMode.Normal, autoScale: true });
+                for (let i = 1; i < chart.panes().length; i++) chart.priceScale('right', i).applyOptions({ mode: PriceScaleMode.Normal });
+            } catch { /* 價格軸 API 差異不能讓圖表掛掉 */ }
+            scheduleLayout();
+        };
+        applyScaleRef.current = applyScale;
 
         // ---- 走勢：均價、最高最低 ----
         const recomputeLineExtras = () => {
@@ -1169,7 +1216,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 win = nextWin;
                 next = intradayBars(raw, nextWin, CLOSE_GRACE);
             } else {
-                next = aggregate(raw, minutes);
+                next = aggregate(raw, minutes, 0, label => mk.labelTime(label, minutes));
             }
             const tail = next.length ? next[next.length - 1]!.time : -Infinity;
             const kept = live.filter(b => b.time > tail).map(b => ({ ...b }));
@@ -1281,7 +1328,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 const last = bars[bars.length - 1];
                 // 斷圖超過 3 分鐘：累計量顯示真的漏量（回前景、斷線）才補抓；冷門商品幾分鐘一筆是常態。
                 // 美股：累計量含哪些時段由 SDK 決定，只比前後兩筆的差；延長時段的稀疏成交不補抓
-                if (mk.us) {
+                if (mk.us && !isIndex) {
                     if (last && time > last.time + LINE_GAP_SECONDS && !mk.extendedOnly(time)
                         && total !== null && lastTotal !== null && total > lastTotal + own) requestReload();
                     if (total !== null) lastTotal = total;
@@ -1509,6 +1556,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             ingestRef.current = null;
             tapRef.current = () => undefined;
             rescaleRef.current = () => undefined;
+            applyScaleRef.current = () => undefined;
             hideTapRef.current = () => undefined;
             readout.set(null);
             layoutRef.current = () => undefined;
@@ -1531,12 +1579,14 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             for (const layer of fillLayers) main.detachPrimitive(layer);
             chart.remove();
         };
-        // 合約、配色、resumeSeq、指標設定以 ref 讀取；只有商品、週期、配色鍵（美股另加時段切換）才重建
+        // 合約、配色、resumeSeq、指標設定以 ref 讀取；只有商品、週期、分桶起算點、配色鍵（美股另加時段切換）才重建
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [code, secType, period, themeK, isLine, usExt]);
+    }, [code, secType, period, themeK, isLine, usExt, anchorKind]);
 
     // 指標設定改變（或圖表重建後）：在既有圖表上重建指標 series
     useEffect(() => { rebuildRef.current(settingsKey); }, [settingsKey, chartGen]);
+    // 對數座標開關：直接換主圖價格軸的模式（圖表重建後由指標重建那一步套用）
+    useEffect(() => { applyScaleRef.current(); }, [logScale]);
     // 走勢副圖設定改變（或圖表重建後）：增減副圖、換門檻、開始或停止取用逐筆彙總
     useEffect(() => { flowRebuildRef.current(); }, [lineSettingsKey, chartGen]);
 
@@ -1551,10 +1601,14 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
 
     // 指數沒有 tick 串流：用 quote_idx 更新最後一根
     const index = useQuote(secType === 'IND' ? code : null, { narrow: true })?.index;
+    indexRef.current = index;
     useEffect(() => {
         if (!index) return;
-        ingestRef.current?.(Number(index.close), wallClockToUtc(`${index.date}T${index.time}`), 0, null, false);
-    }, [index]);
+        const at = wallClockToUtc(`${index.date}T${index.time}`);
+        // 美股指數：開盤前、收盤後送來的報價（多半是前一筆收盤）不入圖，歷史也只有一般盤
+        if (us && !isUsRegularLabel(market.barTime(at, 1))) return;
+        ingestRef.current?.(Number(index.close), at, 0, null, false);
+    }, [index]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // ---- 漲跌停範圍（走勢） ----
     const limitOn = useLimitRange();
@@ -1798,7 +1852,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         if (l.pane > 0 && paneTops[l.pane] !== undefined) paneLegends.set(l.pane, [...(paneLegends.get(l.pane) ?? []), l]);
     }
     const frameClass = fullscreen ? cs.frameFullscreen : cs.frame[(Math.min(paneCount, 3)) as 0 | 1 | 2 | 3];
-    const periodLabel = CHART_PERIODS.find(p => p.key === period)?.label ?? '';
+    const periodLabel = periodDef(period).label;
 
     const renderLegend = (entries: LegendEntry[], top?: number, withReadout = false) => (
         <div className={cs.legend} style={top !== undefined ? { top: `${top + 4}px` } : undefined} data-testid='chart-legend' aria-live='off'>
@@ -1825,7 +1879,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                     readout={readout}
                     contract={contract}
                     market={fillMarket}
-                    minutes={periodDef(period).minutes}
+                    minutes={chartMinutes}
+                    anchorKind={anchorKind}
                     colors={colors}
                 />
             )}
@@ -1860,7 +1915,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                     <div className={cs.fsPeriods}>
                         {/* 全螢幕上列空間窄（直向手動全螢幕只剩約一半寬）：用可橫向捲動的膠囊，不用等寬 thumb（會擠成文字重疊） */}
                         {onPeriodChange
-                            ? <Segmented items={PERIOD_ITEMS} value={period} onChange={onPeriodChange} semantics='toggle' ariaLabel='圖表週期' size='compact' variant='scroll' />
+                            ? <ChartPeriodRow period={period} onChange={onPeriodChange} scroll />
                             : <span className={cs.fsTitle}>{periodLabel}</span>}
                     </div>
                     <Chip label='指標' className={cs.toolButton} onClick={() => setSheetOpen(true)} testId='chart-indicators' />
@@ -1938,6 +1993,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                     <p className={cs.toolNote}>
                         {chartToolNote(isLine, hasLimitRange(contract), period === '1D', pricePick)}
                     </p>
+                    <Chip label='週期' ariaLabel='週期設定' className={cs.toolButton} onClick={() => { setPeriodSheetMounted(true); setPeriodSheetOpen(true); }} testId='chart-periods' />
                     <Chip label='指標' className={cs.toolButton} onClick={() => setSheetOpen(true)} testId='chart-indicators' />
                     <Chip label='全螢幕' className={cs.toolButton} onClick={enterFullscreen} testId='chart-fs-enter' />
                 </div>
@@ -1949,6 +2005,16 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 </div>
             )}
             <IndicatorSheet open={sheetOpen} onClose={() => setSheetOpen(false)} lineMode={isLine} lineFlowSupported={lineFlowSupported(contract)} />
+            {periodSheetMounted && (
+                <ModuleErrorBoundary
+                    onRetry={resetPeriodSheet}
+                    fallback={props => <SheetLoadError {...props} open={periodSheetOpen} onClose={closePeriodSheet} testId='chart-period-load-error' />}
+                >
+                    <Suspense fallback={null}>
+                        <ChartPeriodSheet open={periodSheetOpen} onClose={closePeriodSheet} onPeriodChange={onPeriodChange} />
+                    </Suspense>
+                </ModuleErrorBoundary>
+            )}
         </div>
     );
 }

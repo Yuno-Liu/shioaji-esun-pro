@@ -6,28 +6,31 @@
 // | 時段框架種類   | security_type                                  | 'US'（一般盤 09:30–16:00）／'US_ALL'（全時段：前一天 21:00–20:00） |
 // | 現在（牆鐘）   | nowWallClockUtc()（台北）                      | 紐約牆鐘（sessionNow）                                        |
 // | 查詢區間       | chartQueryRange（台灣日期）                    | US_CHART_DAYS（紐約日期，1 分 K 天數；fetchUsKbars 自動 30 天分段） |
-// | K 棒標籤       | liveBarTime（[m, m+60) → m+60）                | candleBarTime：09:30:00 歸 09:31、收盤競價歸 16:00             |
+// | 1 分 K 標籤    | [m, m+60) → m+60                               | 09:30:00 歸 09:31、收盤競價歸 16:00                            |
 // | 走勢分桶       | tickBucket                                     | 同 K 棒標籤（1 分），夾在時段內                                |
-// | 即時成交       | onAnyTick（行情 store 的 tick）                | subscribeUsSessionTicks＋usChartTrade（逐筆；零股只加量）      |
+// | 即時成交       | onAnyTick（行情 store 的 tick）                | subscribeUsSessionTicks＋usChartTrade（逐筆；零股只加量）；指數兩邊都用 quote_idx |
 // | 成交量         | liveTradeVolume（累計量前後兩筆的差，#555）    | 同左；差只在同一個盤別內算                                    |
 // | 可下單         | 非指數、非組合                                 | 否（手機規格 S1：沒有選價列、沒有全螢幕買賣鍵）               |
+// N 分 K 分桶只有一個函式 labelTime（1 分 K 標籤 → N 分 K 標籤）：歷史聚合、即時成交（barTime 先換成 1 分 K 標籤）、
+// 補抓後的歷史都用它，起算點（整點對齊／從開盤起算，上游 lib/chart-bucket-anchor）也在裡面，即時與重抓的 K 棒不會落在不同根。
 // 美股時間全部是紐約牆鐘當 UTC 編碼（與歷史 usCandlesToKbars 相同），與台股的台北牆鐘同一套圖表時間軸。
 
+import { anchoredBarTime, bucketAnchorKind, type ChartBucketAnchor } from '../../lib/chart-bucket-anchor';
 import { emptyCumulativeVolume, liveTradeVolume, type CumulativeVolume } from '../../lib/chart-live-bars';
-import { candleBarTime, usChartTrade } from '../../lib/chart-trade';
-import { sessionKindOf, sessionNow, tickBucket, type SessionKind, type SessionWindow } from '../../lib/intraday-session';
+import { candleMinuteLabel, usChartTrade } from '../../lib/chart-trade';
+import { sessionKindOf, sessionNow, tickBucket, type SessionContractLike, type SessionKind, type SessionWindow } from '../../lib/intraday-session';
 import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../../lib/stream';
 import type { ContractInfo } from '../../lib/types/contract';
-import { contractReferenceApplies, getUsTickMeta, isUsRegularLabel, isUsRegularTrade, knownUsReference, nyDateTime, nyWallClockSec, subscribeUsSessionTicks } from '../../lib/us/us-quotes';
+import { contractReferenceApplies, getUsTickMeta, isUsRegularLabel, isUsRegularTrade, knownUsReference, nyDateTime, nyWallClockSec, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../../lib/us/us-quotes';
 import { wallClockToUtc } from '../../lib/utils/kbars';
-import { liveBarTime } from './chart-model';
-import { chartQueryRange, type ChartPeriod } from './chart-ranges';
+import { chartQueryRange, periodDef, tierDays, type ChartPeriod, type RangeTiers } from './chart-ranges';
 
 /**
- * 美股各週期查詢的 1 分 K 天數（含今天，紐約日期）；60 分＝30 天（1 個請求），日 K＝90 天（3 段依序，由 1 分 K 聚合）。
+ * 美股各週期查詢的 1 分 K 天數（含今天，紐約日期；自訂 N 分取不小於 N 的那一級）；60 分＝30 天（1 個請求），
+ * 超過 60 分＝60 天（2 段），日 K＝90 天（3 段依序，由 1 分 K 聚合）。
  * 走勢與 1 分 K 從今天−4 起（與台股走勢、桌面美股 1 分 K 相同）：週末接連假的下一個交易日開盤前，也看得到上一個交易日。
  */
-export const US_CHART_DAYS: Readonly<Record<ChartPeriod, number>> = { line: 5, '1m': 5, '5m': 7, '15m': 14, '60m': 30, '1D': 90 };
+export const US_CHART_DAYS: RangeTiers = [[1, 5], [5, 7], [15, 14], [30, 21], [60, 30], [240, 60], [1440, 90]];
 
 /** 一筆要畫進圖的成交（牆鐘編碼秒數） */
 export interface ChartTradeEvent {
@@ -56,6 +59,10 @@ export interface ChartMarket {
     now(): number;
     /** 歷史查詢起訖日 */
     queryRange(period: ChartPeriod): { start: string; end: string };
+    /** N 分 K 從開盤起算時的時段種類；null＝整點對齊（預設、日盤較長的期貨） */
+    anchorKind: SessionKind | null;
+    /** K 線：1 分 K 標籤 → N 分 K／日 K 標籤（歷史聚合用；barTime 也經過它） */
+    labelTime(label: number, minutes: number): number;
     /** K 線：成交所屬的 K 棒標籤 */
     barTime(t: number, minutes: number): number;
     /** 走勢：成交所屬的分鐘（夾在時段內） */
@@ -80,7 +87,7 @@ export function nyDateOffset(daysAgo: number, nowMs = Date.now()): string {
 
 /** 美股查詢區間：含今天共 US_CHART_DAYS 天（紐約日期） */
 export function usChartQueryRange(period: ChartPeriod, nowMs = Date.now()): { start: string; end: string } {
-    return { start: nyDateOffset(US_CHART_DAYS[period] - 1, nowMs), end: nyDateOffset(0, nowMs) };
+    return { start: nyDateOffset(tierDays(US_CHART_DAYS, periodDef(period).minutes) - 1, nowMs), end: nyDateOffset(0, nowMs) };
 }
 
 /** 美股時段切換的實際值：日 K 固定一般盤 */
@@ -88,25 +95,33 @@ export function usExtendedFor(period: ChartPeriod, wantExtended: boolean): boole
     return wantExtended && period !== '1D';
 }
 
-type MarketContract = Pick<ContractInfo, 'security_type' | 'region' | 'combo'>;
+type MarketContract = Pick<ContractInfo, 'security_type' | 'region' | 'combo'> & SessionContractLike;
 
 /** 累計量重新記基準：下一筆只算自己的量，不把累計整包算進一根 */
 export function resetCumulativeVolume(cum: CumulativeVolume): void {
     Object.assign(cum, emptyCumulativeVolume());
 }
 
-/** targetCode：連續月目前的實際合約（換約時累計量不能接著相減） */
-export function chartMarketFor(contract: MarketContract, opts: { usExtended?: boolean; targetCode?: () => string | null | undefined } = {}): ChartMarket {
+function bucketing(kind: SessionKind, contract: MarketContract, anchor: ChartBucketAnchor, dayShiftSec: number): Pick<ChartMarket, 'anchorKind' | 'labelTime' | 'barTime'> {
+    const anchorKind = bucketAnchorKind(anchor, kind, contract);
+    const labelTime = (label: number, minutes: number) => anchoredBarTime(anchorKind, label, minutes, dayShiftSec);
+    return { anchorKind, labelTime, barTime: (t, minutes) => labelTime(candleMinuteLabel(kind, t), minutes) };
+}
+
+/** targetCode：連續月目前的實際合約（換約時累計量不能接著相減）；anchor：N 分 K 起算點（預設整點對齊） */
+export function chartMarketFor(contract: MarketContract, opts: { usExtended?: boolean; targetCode?: () => string | null | undefined; anchor?: ChartBucketAnchor } = {}): ChartMarket {
+    const anchor = opts.anchor ?? 'clock';
     const secType = contract.security_type;
     if (contract.region !== 'US') {
         // 台股：原本 trade-chart 內的函式，行為不變
+        const kind = sessionKindOf(contract);
         return {
             us: false,
             usExtended: false,
-            kind: sessionKindOf(contract),
+            kind,
             now: () => sessionNow(secType),
             queryRange: period => chartQueryRange(period, secType),
-            barTime: (t, minutes) => liveBarTime(minutes, t),
+            ...bucketing(kind, contract, anchor, 0),
             lineBucket: tickBucket,
             extendedOnly: () => false,
             subscribeTrades: (key, cb, cum = emptyCumulativeVolume()) => onAnyTick(tk => {
@@ -133,8 +148,8 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
         kind,
         now: () => sessionNow(kind),
         queryRange: period => usChartQueryRange(period),
-        barTime: (t, minutes) => candleBarTime(kind, t, minutes),
-        lineBucket: (win, t) => Math.min(Math.max(candleBarTime(kind, t, 1), win.start + 60), win.end),
+        ...bucketing(kind, contract, anchor, US_TRADING_DAY_SHIFT_SEC),
+        lineBucket: (win, t) => Math.min(Math.max(candleMinuteLabel(kind, t), win.start + 60), win.end),
         extendedOnly: label => extended && !isUsRegularLabel(label),
         // 美股不走行情 store（相近的多筆會合併成最後一筆、量會漏）：逐筆通知帶 session 與單筆量
         subscribeTrades: (key, cb, cum = emptyCumulativeVolume()) => {
@@ -179,6 +194,7 @@ export const US_HISTORY_UNAVAILABLE_TEXT = '這個伺服器版本沒有美股歷
 export function usLineReference(key: string, contract: Pick<ContractInfo, 'us_reference' | 'reference_date'>, tradeDate: string): number | null {
     const known = Number(knownUsReference(key, tradeDate));
     if (Number.isFinite(known) && known > 0) return known;
+    // 指數的合約沒有 us_reference（參考價在 reference）：呼叫端另以報價的參考價補
     const own = Number(contract.us_reference);
     if (contract.us_reference && Number.isFinite(own) && own > 0 && contractReferenceApplies(contract.reference_date, tradeDate)) return own;
     return null;

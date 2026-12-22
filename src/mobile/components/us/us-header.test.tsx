@@ -15,6 +15,7 @@ const PREV = '2026-11-23';
 
 const m = vi.hoisted(() => ({
     tick: undefined as unknown,
+    index: undefined as unknown,
     clock: { phase: 'regular', date: '2026-11-24', lastPost: '2026-11-23' } as UsClock,
     fetchSnap: vi.fn(),
     subscribed: [] as (string | null)[],
@@ -22,7 +23,7 @@ const m = vi.hoisted(() => ({
 vi.mock('../../../hooks/use-stream', () => ({
     useQuote: (code: string | null) => {
         m.subscribed.push(code);
-        return code && m.tick ? { tick: m.tick } : undefined;
+        return code && (m.tick || m.index) ? { tick: m.tick, index: m.index } : undefined;
     },
 }));
 vi.mock('../../../hooks/use-us-market-clock', () => ({ useUsMarketClock: () => m.clock }));
@@ -32,7 +33,7 @@ vi.mock('../../../lib/us/us-history', async importOriginal => ({
 }));
 vi.mock('../../hooks/use-resume-gate', () => ({ useResumeGate: () => ({ resumeSeq: 0 }) }));
 
-import { recordUsTick, resetUsQuotesForTest } from '../../../lib/us/us-quotes';
+import { knownUsReference, recordUsTick, resetUsQuotesForTest } from '../../../lib/us/us-quotes';
 import { US_SNAPSHOT_BADGE, UsQuoteHeader } from './us-header';
 
 const apple = {
@@ -62,14 +63,15 @@ const text = (id: string) => (all(id)[0] ? textOf(all(id)[0]!) : null);
 const stat = (k: string) => textOf(all(`us-trade-stat-${k}`)[0]!.findByType('dd'));
 const stats = () => ['open', 'high', 'low', 'volume', 'reference'].map(stat);
 
-async function render(contract: ContractInfo | null = apple) {
-    await act(async () => { view = create(createElement(UsQuoteHeader, { code: 'US:AAPL', contract: contract ?? undefined })); });
+async function render(contract: ContractInfo | null = apple, code = 'US:AAPL') {
+    await act(async () => { view = create(createElement(UsQuoteHeader, { code, contract: contract ?? undefined })); });
     for (let i = 0; i < 5; i++) await act(async () => { await Promise.resolve(); });
 }
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.tick = undefined;
+    m.index = undefined;
     m.clock = { phase: 'regular', date: D, lastPost: PREV };
     m.fetchSnap.mockReset().mockResolvedValue(null);
     m.subscribed.length = 0;
@@ -198,5 +200,37 @@ describe('美股報價摘要列', () => {
         await render({ ...apple, trading_suspended: true } as ContractInfo);
         expect(text('us-trade-suspended')).toBe('暫停交易');
         expect(all('us-trade-fresh')).toHaveLength(0);
+    });
+});
+
+describe('美股指數的報價摘要列（US:IND:COMP）', () => {
+    const comp = { ...apple, code: 'COMP', security_type: 'IND', name: 'NASDAQ Composite', reference: 24000, us_reference: undefined, reference_date: undefined } as unknown as ContractInfo;
+    const cells = ['open', 'high', 'low', 'reference'];
+
+    it('報價取 quote.index；統計格沒有「量」；快照以 IND 合約抓', async () => {
+        m.index = { code: 'US:IND:COMP', exchange: 'NASDAQ', date: D, time: '10:15:30.5', reference: '24000', open: '24010', high: '24100', low: '23990', close: '24063.3819' };
+        await render(comp, 'US:IND:COMP');
+        expect(m.subscribed).toContain('US:IND:COMP');
+        expect(text('us-trade-last')).toBe('24,063.38');
+        expect(text('us-trade-change')).toBe('▲63.38 (+0.26%)');
+        expect(cells.map(stat)).toEqual(['24,010.00', '24,100.00', '23,990.00', '24,000.00']);
+        expect(all('us-trade-stat-volume')).toHaveLength(0);
+        expect(text('us-trade-time')).toBe('美東 10:15:30');
+        expect(m.fetchSnap.mock.calls[0]![0]).toMatchObject({ code: 'COMP', security_type: 'IND' });
+    });
+
+    it('還沒有即時報價：用快照並標「快照」；參考價記在指數的鍵、不記到同代碼個股', async () => {
+        m.fetchSnap.mockResolvedValue(snapshot({ code: 'COMP', open: 24010, high: 24100, low: 23990, close: 24050, changePrice: 50, reference: 24000 }));
+        await render(comp, 'US:IND:COMP');
+        expect(text('us-trade-last')).toBe('24,050.00');
+        expect(all('us-trade-snapshot')).toHaveLength(1);
+        expect(cells.map(stat)).toEqual(['24,010.00', '24,100.00', '23,990.00', '24,000.00']);
+        expect([knownUsReference('US:IND:COMP', D), knownUsReference('US:COMP', D)]).toEqual(['24000', null]);
+    });
+
+    it('都沒有：價格「—」，參考價用合約檔的', async () => {
+        await render(comp, 'US:IND:COMP');
+        expect(text('us-trade-last')).toBe('—');
+        expect(cells.map(stat)).toEqual(['—', '—', '—', '24,000.00']);
     });
 });

@@ -16,6 +16,7 @@ import { useContext, useEffect, useId, useMemo, useRef, useState, type MutableRe
 import type { ProductSuggestion } from '../../lib/product-search';
 import { securityTypeText, suggestionSubText, useProductSearch } from '../hooks/use-product-search';
 import type { FocusProxy } from '../lib/focus-proxy';
+import { isUsIndexKey } from '../../lib/contract-key';
 import { displayCode, isUsKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { loadRecentCodes } from '../lib/recent-codes';
 import { isExpiredMember } from '../../lib/watchlist-expired';
@@ -56,6 +57,9 @@ interface PickRowProps {
     onPick: (code: string) => void;
     children?: ReactNode;
 }
+
+/** 美股的種類：指數和同代碼個股（COMP）要分得出來 */
+const usProductText = (index: boolean) => (index ? '美股指數' : '美股');
 
 /** 一列：整列（主鍵）＝切換；列尾可放晶片 */
 function PickRow({ code, pickKey = code, name, sub, current, onPick, children }: PickRowProps) {
@@ -210,7 +214,7 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
                                     code={displayCode(r.code)}
                                     pickKey={r.code}
                                     name={r.name}
-                                    sub={isUsKey(r.code) ? '美股' : securityTypeText(r.securityType)}
+                                    sub={isUsKey(r.code) ? usProductText(isUsIndexKey(r.code)) : securityTypeText(r.securityType)}
                                     current={r.code === currentCode}
                                     onPick={pick}
                                 />
@@ -227,7 +231,7 @@ function SwitchBody({ open, currentCode, onSelect, onClose, focusProxy }: TradeS
                             const key = rowKeyOf(c);
                             return (
                                 <li key={key} className={styles.resultItem}>
-                                    <PickRow code={c.code} pickKey={key} name={c.name} sub={c.region === 'US' ? '美股' : securityTypeText(c.security_type)} current={key === currentCode} onPick={pick} />
+                                    <PickRow code={c.code} pickKey={key} name={c.name} sub={c.region === 'US' ? usProductText(c.security_type === 'IND') : securityTypeText(c.security_type)} current={key === currentCode} onPick={pick} />
                                 </li>
                             );
                         })}

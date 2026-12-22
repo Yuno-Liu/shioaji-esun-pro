@@ -19,8 +19,8 @@ const last = () => m.props[m.props.length - 1]!;
 const button = (label: string) => view!.root.findAll(n => n.type === 'button' && n.children.includes(label))[0]!;
 const textOf = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : textOf(c))).join('');
 
-async function render() {
-    await act(async () => { view = create(createElement(UsChart, { code: 'US:AAPL', contract: apple })); });
+async function render(code = 'US:AAPL', contract = apple) {
+    await act(async () => { view = create(createElement(UsChart, { code, contract })); });
 }
 
 beforeEach(() => {
@@ -56,6 +56,14 @@ describe('UsChart', () => {
         await act(async () => view?.unmount());
         await render();
         expect(last()).toMatchObject({ period: '5m', usExtended: true });
+    });
+
+    it('指數：沒有時段切換，固定一般盤（即使本機記著全時段）；週期列照常', async () => {
+        data.set(US_SESSION_KEY, 'ext');
+        await render('US:IND:COMP', { ...apple, code: 'COMP', security_type: 'IND' } as ContractInfo);
+        expect(view!.root.findAll(n => n.props['data-testid'] === 'us-chart-session')).toHaveLength(0);
+        await act(async () => { button('5分').props.onClick(); });
+        expect(last()).toMatchObject({ code: 'US:IND:COMP', period: '5m', usExtended: false });
     });
 
     it('日 K 固定一般盤：切換鍵停用並註明；回到分 K 恢復使用者的選擇', async () => {

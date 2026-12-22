@@ -16,9 +16,10 @@ const m = vi.hoisted(() => {
         setData: ReturnType<typeof vi.fn>;
         update: ReturnType<typeof vi.fn>;
         createPriceLine: ReturnType<typeof vi.fn>;
+        priceToCoordinate: ReturnType<typeof vi.fn>;
         priceLines: Array<{ opts: Record<string, unknown>; applyOptions: ReturnType<typeof vi.fn> }>;
     }> = [];
-    const state = { paneMax: 0 };
+    const state = { paneMax: 0, scales: [] as Record<string, unknown>[] };
     const series = () => {
         const s = {
             setData: vi.fn(),
@@ -60,7 +61,7 @@ const m = vi.hoisted(() => {
         removeSeries: vi.fn(),
         panes: vi.fn(() => paneObjs.slice(0, state.paneMax + 1)),
         removePane: vi.fn((i: number) => { state.paneMax = Math.min(state.paneMax, i - 1); }),
-        priceScale: vi.fn(() => ({ applyOptions: vi.fn() })),
+        priceScale: vi.fn((id: string, pane = 0) => ({ applyOptions: (o: Record<string, unknown>) => { state.scales.push({ id, pane, ...o }); } })),
         timeScale: vi.fn(() => timeScale),
         subscribeCrosshairMove: vi.fn(),
         setCrosshairPosition: vi.fn(),
@@ -101,6 +102,7 @@ vi.mock('lightweight-charts', () => ({
     ColorType: { Solid: 'solid' },
     CrosshairMode: { Normal: 0 },
     LineStyle: { Solid: 0, Dotted: 1, Dashed: 2 },
+    PriceScaleMode: { Normal: 0, Logarithmic: 1 },
     TrackingModeExitMode: { OnTouchEnd: 0 },
     createChart: m.createChart,
 }));
@@ -134,6 +136,9 @@ import {
     updateIndicatorParams,
     type MobileIndicatorSettings,
 } from '../lib/mobile-indicators';
+import { reloadChartIntervalPrefsForTest, setChartBucketAnchor } from '../../lib/chart-interval';
+import type { ChartPeriod } from '../lib/chart-ranges';
+import { resetChartLogScaleForTest, setChartLogScale } from '../lib/chart-log-scale';
 import { getLimitRange, resetLimitRangeForTest } from '../lib/chart-limit-range';
 import { resetLineFlowForTest } from '../lib/line-flow';
 import { resetLineIndicatorSettingsForTest, setLineIndicatorSettings } from '../lib/line-indicators';
@@ -217,6 +222,9 @@ beforeEach(() => {
     resetLineIndicatorSettingsForTest();
     resetLineFlowForTest();
     resetLimitRangeForTest();
+    reloadChartIntervalPrefsForTest();
+    resetChartLogScaleForTest();
+    m.state.scales.length = 0;
     // 既有長按選價的測試：先開啟「圖表長按選價下單」（預設關；關閉時的行為見檔尾）
     resetMobileDeviceSettingsForTest();
     setMobileDeviceSettings({ chartPricePick: true });
@@ -243,7 +251,7 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
-async function render(lines: PriceLineSpec[] = [ORDER_LINE], period: '5m' | 'line' = '5m') {
+async function render(lines: PriceLineSpec[] = [ORDER_LINE], period: ChartPeriod = '5m') {
     await act(async () => {
         view = create(createElement(TradeChart, { code: '2330', contract, period, lines }), { createNodeMock: nodeMock });
     });
@@ -1882,5 +1890,82 @@ describe('TradeChart 圖表長按選價下單設定', () => {
         expect(m.openTicket).not.toHaveBeenCalled();
         expect(m.haptic).not.toHaveBeenCalled();
         for (const [name, fn] of Object.entries(m.send)) expect(fn, name).not.toHaveBeenCalled();
+    });
+});
+
+describe('N 分 K 起算點、自訂週期、對數座標', () => {
+    const wall = (hhmm: string) => Date.parse(`2026-11-05T${hhmm}:00Z`) / 1000;
+    const times = () => (mainSeries().setData.mock.calls.at(-1)![0] as { time: number }[]).map(p => p.time);
+    const modes = () => m.state.scales.filter(o => o.id === 'right' && 'mode' in o).map(o => [o.pane, o.mode]);
+
+    it('自訂 45 分：歷史、即時與補抓後的 K 棒落在同一根；改成從開盤起算後重建並一起換', async () => {
+        m.fetchChartHistory.mockResolvedValue(minuteKbars(60));
+        await render([], '45m');
+        expect(times()).toEqual([wall('09:45'), wall('10:30')]); // 整點對齊：每天 00:00 起每 45 分
+        await emit({ time: '10:00:30' });
+        expect(mainSeries().update.mock.calls.at(-1)![0]).toMatchObject({ time: wall('10:30') });
+        expect(m.createChart).toHaveBeenCalledTimes(1);
+
+        // 45 分從 09:00 起算和整點對齊同一組邊界，改用 50 分才分得出來
+        await unmount();
+        m.allSeries.length = 0;
+        await render([], '50m');
+        expect(times()).toEqual([wall('09:10'), wall('10:00')]);
+        m.allSeries.length = 0;
+        await act(async () => { setChartBucketAnchor('session'); });
+        await tick(50);
+        expect(times()).toEqual([wall('09:50'), wall('10:40')]);
+        expect(m.fillProps.at(-1)).toMatchObject({ minutes: 50, anchorKind: 'STK' });
+        await emit({ time: '10:00:30' });
+        expect(mainSeries().update.mock.calls.at(-1)![0]).toMatchObject({ time: wall('10:40') });
+    });
+
+    it('走勢與 1 分 K 不受起算點影響：改設定不重建圖表', async () => {
+        await render([], 'line');
+        await act(async () => { setChartBucketAnchor('session'); });
+        await tick(50);
+        expect(m.createChart).toHaveBeenCalledTimes(1);
+    });
+
+    it('對數座標預設關：不碰右側價格軸；開啟只套主圖、副圖設回線性、不重建；委託線標籤重新定位', async () => {
+        setIndicatorSettings({ version: 1, volume: true, items: [{ id: 'r', type: 'rsi', params: { period: 14 }, color: 0 }] });
+        await render();
+        expect(modes()).toEqual([]);
+        const before = mainSeries().priceToCoordinate.mock.calls.length;
+        await act(async () => { setChartLogScale(true); });
+        await tick(50);
+        expect(modes()).toEqual([[0, 1], [1, 0]]);
+        expect(mainSeries().priceToCoordinate.mock.calls.length).toBeGreaterThan(before);
+        expect(m.createChart).toHaveBeenCalledTimes(1);
+        // 指標副圖重建後，新的副圖仍是線性
+        m.state.scales.length = 0;
+        await act(async () => { setIndicatorSettings({ version: 1, volume: true, items: [{ id: 'm', type: 'macd', params: {}, color: 0 }] }); });
+        await tick(50);
+        expect(modes()).toEqual([[0, 1], [1, 0]]);
+        m.state.scales.length = 0;
+        await act(async () => { setChartLogScale(false); });
+        expect(modes()).toEqual([[0, 0], [1, 0]]);
+    });
+
+    it('走勢維持線性', async () => {
+        setChartLogScale(true);
+        await render([], 'line');
+        expect(modes()).toEqual([]);
+    });
+
+    it('「週期」鍵：延遲載入面板；加入自訂分鐘後切換過去', async () => {
+        const onPeriodChange = vi.fn();
+        await act(async () => {
+            view = create(createElement(TradeChart, { code: '2330', contract, period: '5m', lines: [], onPeriodChange }), { createNodeMock: nodeMock });
+        });
+        await tick(50);
+        await act(async () => { byTestId('chart-periods')[0]!.props.onClick(); });
+        for (let i = 0; i < 20 && !byTestId('chart-period-input').length; i++) {
+            await act(async () => { await vi.dynamicImportSettled(); });
+            await tick(20);
+        }
+        await act(async () => { byTestId('chart-period-input')[0]!.props.onChange({ target: { value: '3' } }); });
+        await act(async () => { byTestId('chart-period-add')[0]!.props.onClick(); });
+        expect(onPeriodChange).toHaveBeenCalledWith('3m');
     });
 });

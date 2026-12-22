@@ -15,7 +15,6 @@ import {
     intradayBars,
     lastMovingAverage,
     limitLines,
-    liveBarTime,
     movingAverage,
     positionCostLines,
     priceKey,
@@ -272,17 +271,6 @@ describe('intradayBars', () => {
         const out = intradayBars([c(940, 1), c(1000, 2), c(1060, 3), c(1120, 4), c(1180, 5), c(1240, 6, 2), c(1500, 7)], win, 240);
         expect(out.map(b => b.time)).toEqual([1060, 1120, 1180]);
         expect(out[2]).toMatchObject({ close: 6, high: 6, low: 5, volume: 3 });
-    });
-});
-
-describe('liveBarTime', () => {
-    it('close-label-right：N 分 K 為 floor+N，日 K 為日曆日', () => {
-        // 09:00:30 的成交 → 1 分 K label 09:01、5 分 K label 09:05
-        const t = 9 * 3600 + 30;
-        expect(liveBarTime(1, t)).toBe(9 * 3600 + 60);
-        expect(liveBarTime(5, t)).toBe(9 * 3600 + 300);
-        expect(liveBarTime(60, t)).toBe(10 * 3600);
-        expect(liveBarTime(1440, 86400 * 3 + t)).toBe(86400 * 3);
     });
 });
 

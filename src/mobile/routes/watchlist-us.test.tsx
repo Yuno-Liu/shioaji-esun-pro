@@ -270,7 +270,7 @@ describe('美股列', () => {
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2330' });
     });
 
-    it('美股指數（US:IND:COMP）：以連動鍵取行情、顯示 COMP＋「指」與 index 價格；和同代碼個股分開；點列提示不支援', async () => {
+    it('美股指數（US:IND:COMP）：以連動鍵取行情、顯示 COMP＋「指」與 index 價格；和同代碼個股分開；點列開各自的交易頁', async () => {
         const comp = us('COMP', 'NASDAQ Composite', { security_type: 'IND', reference: 24000, us_reference: undefined });
         m.quotes.set('US:IND:COMP', { tick: undefined, index: { code: 'US:IND:COMP', exchange: 'NASDAQ', date: '2026-11-24', time: '10:00:00', reference: '24000', open: '24010', high: '24100', low: '23990', close: '24063.3819' } });
         setWl({ items: [{ contract: comp }, { contract: us('COMP', 'Compass') }, { contract: us('SOX', 'PHLX Semiconductor', { security_type: 'IND', us_reference: undefined }) }] });
@@ -284,9 +284,9 @@ describe('美股列', () => {
         expect([row('watch-market', 'US:COMP'), row('watch-price', 'US:COMP')]).toEqual(['美', '190.00']);
         expect([row('watch-price', 'US:IND:SOX'), row('watch-change', 'US:IND:SOX')]).toEqual(['—', '—']);
         await click(inRow('US:IND:COMP', 'watch-row-button')[0]!);
-        await settleUntil(() => m.notify.mock.calls.length > 0, 2000);
-        expect(m.navigate).not.toHaveBeenCalled();
-        expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'info', body: UNSUPPORTED_PRODUCT_TEXT });
+        await click(inRow('US:COMP', 'watch-row-button')[0]!);
+        expect(m.navigate.mock.calls.map(c => c[0])).toEqual([{ name: 'trade', code: 'US:IND:COMP' }, { name: 'trade', code: 'US:COMP' }]);
+        expect(m.notify).not.toHaveBeenCalled();
         // 編輯模式與移除確認也顯示 COMP
         await enterEdit();
         expect(inRow('US:IND:COMP', 'watch-more')[0]!.props['aria-label']).toBe('COMP 更多操作');

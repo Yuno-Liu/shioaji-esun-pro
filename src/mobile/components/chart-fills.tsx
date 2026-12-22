@@ -14,6 +14,7 @@ import { useAccounts } from '../../lib/account-store';
 import { canTrade } from '../../lib/account-tradable';
 import { currentProtectionEnv } from '../../lib/protection-env';
 import { subscribeServerInfo } from '../../lib/server-info-store';
+import type { SessionKind } from '../../lib/intraday-session';
 import type { ChartColors } from '../../lib/theme-store';
 import { useTradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -34,10 +35,12 @@ export interface ChartFillsProps {
     contract: ContractInfo;
     market: 'S' | 'F';
     minutes: number;
+    /** N 分 K 從開盤起算時的時段種類（同圖表的分桶）；null＝整點對齊 */
+    anchorKind: SessionKind | null;
     colors: ChartColors;
 }
 
-export function ChartFills({ chartRef, seriesRef, bars, readout, contract, market, minutes, colors }: ChartFillsProps) {
+export function ChartFills({ chartRef, seriesRef, bars, readout, contract, market, minutes, anchorKind, colors }: ChartFillsProps) {
     const { trades, ordersSnapshotEnv, queries } = useTradingState();
     const live = useTradingLive();
     const env = useSyncExternalStore(subscribeServerInfo, currentProtectionEnv);
@@ -51,8 +54,8 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
     const view = useChartFills({
         chartRef, seriesRef: seriesRef as unknown as RefObject<ISeriesApi<'Candlestick'> | null>,
         trades, contract, account: undefined, accounts: scope,
-        bars: snapshot.bars, dataVersion: snapshot.version, minutes, dayOnly: false, visible: true,
-        ready, retain: true, env, context: `${contract.code}:${contract.target_code}|${minutes}|${env}`,
+        bars: snapshot.bars, dataVersion: snapshot.version, minutes, anchorKind, dayOnly: false, visible: true,
+        ready, retain: true, env, context: `${contract.code}:${contract.target_code}|${minutes}|${anchorKind ?? 'clock'}|${env}`,
         style: 'price', priceDecimals, up: colors.up, down: colors.down, labelBg: colors.labelBg,
     });
     const traded = useMemo(() => tradedToday(contract, trades), [contract, trades]);

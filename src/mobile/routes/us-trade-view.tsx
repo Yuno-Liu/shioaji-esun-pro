@@ -14,11 +14,14 @@
 //   chart 插槽預設為 components/us/us-chart.tsx（沿用 TradeChart，經 lib/chart-market.ts 轉接美股；週期、一般盤｜含盤前盤後）。
 // 第 3 期：panel 插槽預設為 components/us/us-panel.tsx（「最佳一檔｜明細」與行情狀態說明）。
 // 合約：快取沒有時只查這一檔的商品資訊（loadUsInfo），不下載整份美股清單（設計 §3：清單只在搜尋輸入英文字母時載入）。
+// 美股指數（US:IND:COMP）：同一頁，標「美股指數」；只有報價與圖表，沒有「最佳一檔｜明細」（指數沒有委買賣與逐筆）。
+//   合約用 ensureContract（指數清單只有 34 檔，不必像個股另外避開）。
 // 路由不改寫（US:AAPL 不會變成 AAPL）；合約載入後記入最近查看（US:AAPL）。合約載入失敗：「找不到商品或載入失敗」＋重試。
 
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useState, type ReactNode, type Ref } from 'react';
-import { getCachedContract, primeContract, useContract } from '../../lib/contracts-cache';
+import { isUsIndexKey } from '../../lib/contract-key';
+import { ensureContract, getCachedContract, primeContract, useContract } from '../../lib/contracts-cache';
 import type { ContractInfo } from '../../lib/types/contract';
 import { getUsContractRecord, loadUsInfo, toUsContractInfo } from '../../lib/us/us-contracts';
 import { UsChart } from '../components/us/us-chart';
@@ -54,6 +57,7 @@ export interface UsTradeViewProps {
  * 商品資訊失敗時，若清單已在別處載入（getUsContractRecord 只讀已就緒的清單、不發請求）就以清單的交易所墊底，同上游。
  */
 async function loadUsContract(code: string): Promise<ContractInfo> {
+    if (isUsIndexKey(code)) return ensureContract(code);
     const c = displayCode(code);
     const record = getUsContractRecord(c);
     let info: Awaited<ReturnType<typeof loadUsInfo>> | undefined;
@@ -82,12 +86,13 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
 
     // 目前商品與最近查看都記連動鍵（US:AAPL）；路由不改寫
     const loaded = !!contract;
+    const isIndex = isUsIndexKey(code);
     const name = contract?.name ?? '';
     useEffect(() => {
         if (!loaded) return;
         setCurrentCode(code);
-        recordRecentCode({ code, name, securityType: 'STK' });
-    }, [loaded, code, name]);
+        recordRecentCode({ code, name, securityType: isIndex ? 'IND' : 'STK' });
+    }, [loaded, code, name, isIndex]);
 
     const shown = displayCode(code);
     const title = `${shown}${name ? ` ${name}` : ''}`;
@@ -117,7 +122,7 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
                                     : title}
                             </h1>
                             {contract?.exchange && <span className={styles.subtle} data-testid='us-trade-exchange'>{contract.exchange}</span>}
-                            <span className={styles.badge}>美股</span>
+                            <span className={styles.badge}>{isIndex ? '美股指數' : '美股'}</span>
                         </div>
                         <UsQuoteHeader code={code} contract={contract} />
                     </div>
@@ -144,7 +149,7 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
                     : chart ?? <UsChart code={code} contract={contract} />}
             </div>
             <div data-testid='us-trade-panel-slot'>
-                {contract && (panel ?? <UsPanel quoteKey={code} contract={contract} />)}
+                {contract && (panel ?? (isIndex ? null : <UsPanel quoteKey={code} contract={contract} />))}
             </div>
 
             <ShellSlot slot='bottom'>

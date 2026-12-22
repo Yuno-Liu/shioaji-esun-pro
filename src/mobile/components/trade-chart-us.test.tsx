@@ -72,6 +72,8 @@ const m = vi.hoisted(() => {
         tickListeners: new Set<(tk: unknown) => void>(),
         usResets: new Set<() => void>(),
         epoch: 1,
+        /** useQuote().index（指數） */
+        index: undefined as unknown,
         send: { placeStockOrder: vi.fn(), placeFuturesOrder: vi.fn(), cancelOrder: vi.fn(), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn(), fetchKbars: vi.fn() },
     };
 });
@@ -84,6 +86,7 @@ vi.mock('lightweight-charts', () => ({
     ColorType: { Solid: 'solid' },
     CrosshairMode: { Normal: 0 },
     LineStyle: { Solid: 0, Dotted: 1, Dashed: 2 },
+    PriceScaleMode: { Normal: 0, Logarithmic: 1 },
     TrackingModeExitMode: { OnTouchEnd: 0 },
     createChart: m.createChart,
 }));
@@ -95,7 +98,7 @@ vi.mock('../../lib/stream', () => ({
     streamConnectionEpoch: () => m.epoch,
 }));
 vi.mock('../hooks/use-resume-gate', () => ({ useResumeGate: () => ({ resumeSeq: 0 }) }));
-vi.mock('../../hooks/use-stream', () => ({ useQuote: () => undefined, useStreamStatus: () => 'live' }));
+vi.mock('../../hooks/use-stream', () => ({ useQuote: (code: string | null) => (code && m.index ? { index: m.index } : undefined), useStreamStatus: () => 'live' }));
 vi.mock('../../lib/theme-store', () => ({
     useThemeSettings: () => ({}),
     themeKey: () => 'dark-tw',
@@ -179,6 +182,7 @@ beforeEach(() => {
     m.tickListeners.clear();
     m.usResets.clear();
     m.epoch = 1;
+    m.index = undefined;
     m.openTicket.mockReset();
     m.openOrderAction.mockReset();
     Object.values(m.send).forEach(f => f.mockReset());
@@ -355,5 +359,48 @@ describe('TradeChart：美股', () => {
         await emit({ ts: Date.UTC(2026, 10, 24, 15, 0, 0), price: '192', volume: 1, totalVolume: 61 });
         const base = mainSeries().applyOptions.mock.calls.map(c => c[0] as { baseValue?: { price: number } }).filter(o => o.baseValue);
         expect(base.at(-1)).toMatchObject({ baseValue: { type: 'price', price: 191.5 }, topLineColor: '#f00', bottomLineColor: '#0f0' });
+    });
+});
+
+describe('美股指數（US:IND:COMP）', () => {
+    const comp = { ...apple, code: 'COMP', security_type: 'IND', name: 'NASDAQ Composite', reference: 100, us_reference: undefined, reference_date: undefined } as ContractInfo;
+    const quote = (time: string, close: string, date = '2026-11-24') => ({ code: 'US:IND:COMP', exchange: 'NASDAQ', date, time, reference: '188', open: '190', high: '195', low: '189', close });
+    const draw = async (period: 'line' | '5m') => {
+        const el = () => createElement(TradeChart, { code: 'US:IND:COMP', contract: comp, period, lines: [] });
+        await act(async () => { if (view) view.update(el()); else view = create(el(), { createNodeMock: nodeMock }); });
+        await tick(150);
+    };
+
+    it('5 分 K：即時報價落在歷史的分桶；不訂閱同代碼個股的逐筆；沒有成交量圖以外的下單入口', async () => {
+        await draw('5m');
+        expect(m.fetchChartHistory.mock.calls[0]![0]).toBe(comp);
+        await act(async () => { recordUsTick(meta({ key: 'US:COMP', ts: Date.UTC(2026, 10, 24, 14, 34, 0), price: '12' })); });
+        await tick(150);
+        expect(mainSeries().update).not.toHaveBeenCalled();
+        m.index = quote('09:34:10', '196');
+        await draw('5m');
+        expect(lastUpdates(mainSeries()).get(wall(2026, 11, 24, 9, 35))).toMatchObject({ close: 196, high: 196 });
+        await act(async () => { byTestId('chart-fs-enter')[0]!.props.onClick(); });
+        expect(byTestId('chart-fs-buy')).toHaveLength(0);
+    });
+
+    it('盤外送來的報價不入圖', async () => {
+        await draw('5m');
+        for (const q of [quote('08:00:00', '300', '2026-11-25'), quote('17:15:00', '300')]) {
+            m.index = q;
+            await draw('5m');
+        }
+        expect(mainSeries().update).not.toHaveBeenCalled();
+        // 收盤那幾秒歸 16:00（離上一根很遠：補抓歷史後以 setData 一起畫）
+        m.index = quote('16:00:02', '197');
+        await draw('5m');
+        expect((mainSeries().setData.mock.calls.at(-1)![0] as { time: number; close: number }[]).at(-1)).toMatchObject({ time: wall(2026, 11, 24, 16, 0), close: 197 });
+    });
+
+    it('走勢基準線取即時報價自帶的參考價（同一天）', async () => {
+        m.index = quote('09:34:10', '196');
+        await draw('line');
+        const base = mainSeries().applyOptions.mock.calls.map(c => c[0] as { baseValue?: { price: number } }).filter(o => o.baseValue);
+        expect(base.at(-1)).toMatchObject({ baseValue: { price: 188 } });
     });
 });

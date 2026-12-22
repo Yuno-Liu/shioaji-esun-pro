@@ -10,7 +10,7 @@
 
 import { pickUsReference } from '../../hooks/use-us-snapshot';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { SseTick } from '../../lib/types/market';
+import type { SseIndexQuote, SseTick } from '../../lib/types/market';
 import type { UsSnapshot } from '../../lib/us/us-history';
 import { nyDateTime } from '../../lib/us/us-quotes';
 import { usTickTradeDate } from '../../lib/us/us-session-view';
@@ -36,6 +36,29 @@ const pos = (v: number | string | null | undefined): number | undefined => {
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : undefined;
 };
+
+/**
+ * 指數的統計格：即時 quote_idx，沒有才用快照（同 usIndexRowView）；沒有成交量。
+ * 參考價跟著報價走（view.ref），還沒有報價時用合約檔的。
+ */
+export function usIndexHeaderStats(
+    contract: Partial<Pick<ContractInfo, 'reference'>>,
+    index: SseIndexQuote | undefined,
+    snap: UsSnapshot | null | undefined,
+    view: Pick<UsRowView, 'high' | 'low' | 'ref' | 'source'>,
+): UsHeaderStats {
+    const live = view.source === 'tick';
+    const shown = view.source !== 'none';
+    return {
+        open: shown ? pos(live ? index?.open : snap?.open) : undefined,
+        high: shown ? view.high : undefined,
+        low: shown ? view.low : undefined,
+        reference: view.ref ?? pos(contract.reference),
+        referenceDate: null,
+        time: (live ? index?.time.slice(0, 8) : snap?.ts ? nyDateTime(snap.ts * 1000).time : '') || null,
+        source: live ? 'tick' : shown ? 'snapshot' : 'none',
+    };
+}
 
 export function usHeaderStats(
     contract: Pick<ContractInfo, 'us_reference' | 'reference_date'>,

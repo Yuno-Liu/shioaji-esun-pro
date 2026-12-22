@@ -11,6 +11,8 @@ const m = vi.hoisted(() => ({
     ensureUsContracts: vi.fn(async () => undefined),
 }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 美股指數清單：不發請求
+vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 // 輸入英文字母開頭（'zz'、'x'）時搜尋 hook 會載入美股代碼清單：以替身取代，不對 VITE_API_BASE 發出真的 GET
 vi.mock('../../lib/us/us-contracts', () => ({
     ensureUsContracts: m.ensureUsContracts,
@@ -231,6 +233,16 @@ describe('TradeSwitchSheet 空白查詢：最近查看與自選', () => {
         await act(async () => { recentCurrent.props.onClick(); });
         expect(onClose).toHaveBeenCalledTimes(1);
         expect(onSelect).toHaveBeenCalledTimes(2);
+    });
+
+    it('美股指數和同代碼個股分得出來', async () => {
+        store.set(RECENT_CODES_KEY, JSON.stringify([{ code: 'US:IND:COMP', name: 'NASDAQ Composite', securityType: 'IND' }, { code: 'US:COMP', name: 'Compass', securityType: 'STK' }]));
+        m.wl = watchlist({ items: [{ contract: { code: 'SOX', name: 'PHLX', security_type: 'IND', region: 'US' } }] } as never);
+        await render();
+        expect(pickCodes('trade-switch-recent')).toEqual(['US:IND:COMP', 'US:COMP']);
+        expect(pickCodes('trade-switch-watchlist')).toEqual(['US:IND:SOX']);
+        const sub = (key: string) => JSON.stringify(view!.root.find(n => typeof n.type === 'string' && n.props['data-code'] === key).findAllByType('span').at(-1)!.children);
+        expect([sub('US:IND:COMP'), sub('US:COMP'), sub('US:IND:SOX')]).toEqual(['["美股指數"]', '["美股"]', '["美股指數"]']);
     });
 
     it('有輸入時隱藏兩區', async () => {

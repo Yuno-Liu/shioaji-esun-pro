@@ -207,9 +207,10 @@ export const rangeBadge = style([focusRing, {
 
 // ---- 工具列 ----
 
-/** 圖表下方：說明文字＋「指標」「全螢幕」Chip */
+/** 圖表下方：說明文字＋「週期」「指標」「全螢幕」Chip；說明不到 5.5rem 寬（字級大）時自成一行，晶片換到下一行 */
 export const toolRow = style({
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: SPACE.s2,
     minHeight: TOUCH_MIN,
@@ -217,7 +218,7 @@ export const toolRow = style({
 });
 
 export const toolNote = style({
-    flex: '1 1 auto',
+    flex: '1 1 5.5rem',
     minWidth: 0,
     margin: 0,
     ...TEXT.footnote,
@@ -440,6 +441,27 @@ export const footer = style({
     flexWrap: 'wrap',
     gap: SPACE.s2,
     paddingTop: SPACE.s2,
+});
+
+// ---- 週期面板（chart-period-sheet.tsx） ----
+
+/** 週期晶片：列間 8px（compact 晶片的點擊區上下各擴 4px，不重疊） */
+export const periodChips = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '8px',
+    padding: '4px 0',
+});
+
+/** 「日」一個字也有 TOUCH_MIN 寬；&& 提高權重，不靠與 chip.css 的載入順序 */
+export const periodChip = style({
+    selectors: { '&&': { minWidth: TOUCH_MIN } },
+});
+
+export const periodInputRow = style({
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr) auto',
+    gap: SPACE.s2,
 });
 
 // ---- 參數編輯 ----
