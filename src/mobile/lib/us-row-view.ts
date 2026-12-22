@@ -59,6 +59,8 @@ export function usRowView(
     const low = prevClose || !main ? undefined : tickDay ? pos(tick!.low) : snap && snap.open > 0 ? pos(snap.low) : undefined;
     const dir: RowQuoteView['dir'] = chg === undefined || chg === 0 ? 'flat' : chg > 0 ? 'up' : 'down';
     const price = close;
+    // 迷你走勢的基準：價格屬於已開盤的那一天才有（盤前、夜盤的漲跌是對新交易日的參考價，不是走勢那一天的前收）
+    const ref = close !== undefined && chg !== undefined && (tick ? tickDay : snap && snap.open > 0) ? pos(close - chg) : undefined;
     return {
         close,
         chg,
@@ -69,6 +71,7 @@ export function usRowView(
         high,
         low,
         limit: null,
+        ...(ref !== undefined ? { ref } : {}),
         fmt: (v: number) => fmtUsChange(v, price ?? v),
         ...(prevClose ? { changeNote: US_PREV_CLOSE_LABEL } : source === 'reference' ? { changeNote: US_REFERENCE_LABEL } : {}),
         ext,

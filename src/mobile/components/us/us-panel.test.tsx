@@ -77,6 +77,7 @@ vi.mock('../../lib/mobile-store', async importOriginal => ({
     openTicket: m.send.openTicket,
 }));
 
+import { EmptyAnswerError } from '../../../lib/quote-quota';
 import { US_FEED_GRACE_MS } from '../../hooks/use-us-feed-status';
 import { UsPanel, usSnapTimeLabel } from './us-panel';
 
@@ -199,6 +200,14 @@ describe('美股 panel：行情狀態', () => {
         await wait(1);
         expect(feedStatus()).toBe('no-data');
         expect(text(byId('us-feed-no-data')[0]!)).toContain('未收到美股行情：這個帳號或環境可能沒有美股行情');
+    });
+
+    it('快照是每日查詢流量用完才沒有的：顯示流量說明，不說帳號沒有美股行情', async () => {
+        m.fetchSnap.mockRejectedValue(new EmptyAnswerError('used'));
+        await mount();
+        await wait(US_FEED_GRACE_MS);
+        expect(panelText()).toMatch(/今日 API 查詢流量已用完.*08:00 恢復/);
+        expect(panelText()).not.toContain('可能沒有美股行情');
     });
 
     it('有快照（休市的收盤快照）：10 秒後也不顯示「未收到美股行情」', async () => {

@@ -15,6 +15,7 @@
 //   不經 useQuote → ensureContract）；行情只為可見列訂閱 Tick（retainQuote，不訂 BidAsk），迷你走勢依設定、只為可見列讀取。
 //   約 300 列：捲動中進入可見範圍的列先不算可見，捲動停下 SCROLL_SETTLE_MS 後才訂閱、讀 K 線（createSettledTracker），
 //   快速滑過整份清單不會一路訂閱／退訂上百檔（永豐行情訂閱有頻率限制）；捲動中列顯示開啟時的批次快照。離開可見範圍立即釋放。
+//   批次快照因每日查詢流量用完沒有查到（#650）：清單上方顯示流量說明，恢復後自動重查一次；上一次的快照保留。
 // - 排序：components/watch-sort.tsx（固定清單預設股票代號：標的代號、一般在小型前）。
 
 import { ChevronsUpDown } from 'lucide-react';
@@ -291,6 +292,11 @@ function FuturesRows({ listId, label, rows, metric, onCycleMetric, onOpen }: Omi
                     <ChevronsUpDown className={styles.metricIcon} aria-hidden='true' focusable='false' />
                 </button>
             </div>
+            {basis.quota && (
+                <div className={styles.stateBlock}>
+                    <InlineNote tone='warn' role='status' testId='futures-quota'>{basis.quota}</InlineNote>
+                </div>
+            )}
             <ul className={styles.list} aria-label={`${label}（${rows.length} 檔，自動產生，不能編輯）`} data-testid='futures-list'>
                 {shown.map((row, index) => (
                     <FuturesRowView

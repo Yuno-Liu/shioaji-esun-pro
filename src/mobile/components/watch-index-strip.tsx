@@ -11,7 +11,8 @@
 //   只在自選頁掛載時訂閱；離開頁面卸載後由 quote-ownership 的寬限期（RELEASE_GRACE_MS）退訂。
 // - 後備（比照桌面 market-bar）：伺服器不一定會補發已推過的指數報價，收盤後、週末或開盤前才開的 App
 //   沒有即時 index。指數列掛載時以一次 fetchSnapshots([IX0001, IX0043]) 取得 close 與 change_price（1 個 POST），
-//   模組層快取、最多每 INDEX_SNAPSHOT_TTL_MS 一次（成功或失敗都算），失敗靜默。有即時 index 時以即時為準。
+//   模組層快取、最多每 INDEX_SNAPSHOT_TTL_MS 一次（成功或失敗都算），失敗靜默；
+//   每日查詢流量用完（#650）沒有查到時，恢復後自動再讀一次。有即時 index 時以即時為準。
 //   兩者都沒有時顯示「—」，aria-label 說明「沒有即時資料」。
 // - 外觀（設計規格 §4.6、§4.8 規則 6／8）：bar 材質上的文字（標籤、數值、漲跌幅）一律 foreground；
 //   方向以有色的 ▲／▼ SVG 圖形表示（aria-hidden，圖形門檻 3:1），漲跌幅文字仍帶正負號。
@@ -25,6 +26,7 @@
 
 import { ChevronDown } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { checkQuoteQuota, onQuotaReset } from '../../lib/quote-quota';
 import { retainContractQuotes } from '../../lib/quote-ownership';
 import { fetchSnapshots } from '../../lib/shioaji';
 import { ensureStream, getQuote, subscribeQuoteStore } from '../../lib/stream';
@@ -58,6 +60,18 @@ function subscribe(listener: () => void): () => void {
     return () => { listeners.delete(listener); };
 }
 
+let stopReset: (() => void) | undefined;
+
+/** 沒有查到快照：是流量用完就等恢復後再讀一次 */
+async function reloadAfterReset(): Promise<void> {
+    if (await checkQuoteQuota() !== 'used' || stopReset) return;
+    stopReset = onQuotaReset(() => {
+        stopReset = undefined;
+        lastLoadAt = Number.NEGATIVE_INFINITY;
+        loadIndexSnapshots();
+    });
+}
+
 /** 讀取指數快照（TTL 內、或已有請求進行中時不再請求） */
 export function loadIndexSnapshots(): void {
     if (loading || Date.now() - lastLoadAt < INDEX_SNAPSHOT_TTL_MS) return;
@@ -72,6 +86,7 @@ export function loadIndexSnapshots(): void {
             }
             snapshots = next;
             listeners.forEach(l => l());
+            if (!Array.isArray(list) || list.length === 0) void reloadAfterReset();
         }, () => undefined)
         .finally(() => { loading = false; });
 }
@@ -81,6 +96,8 @@ export function resetIndexSnapshotsForTest(): void {
     snapshots = new Map();
     lastLoadAt = Number.NEGATIVE_INFINITY;
     loading = false;
+    stopReset?.();
+    stopReset = undefined;
     listeners.clear();
 }
 

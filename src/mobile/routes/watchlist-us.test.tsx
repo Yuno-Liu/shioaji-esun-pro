@@ -1,7 +1,7 @@
 // 自選清單的美股列（唯讀看盤，手機規格 S1）：
 // - 列以連動鍵識別：data-code="US:AAPL"、行情探針 useQuote('US:AAPL')；畫面顯示 AAPL＋「美」。
 // - 主價取一般盤（tick.us.regular），不取 tick.close（含盤前盤後的成交價）。
-// - 沒有快速下單鍵（同寬佔位）、長按面板沒有買進／賣出、迷你走勢空白佔位（data-spark="na"）。
+// - 沒有快速下單鍵（同寬佔位）、長按面板沒有買進／賣出、迷你走勢照台股列（可見才讀，見 watchlist-page.test.tsx）。
 // - 移除、上移、握把（鍵盤）、多選刪除都以連動鍵呼叫 removeSymbol('US:AAPL')、reorderSymbol('US:AAPL', '2330')。
 // - 每個測試結束時確認送單、改單、刪單、開下單面板都沒有被呼叫。
 import { createElement, useSyncExternalStore } from 'react';
@@ -165,7 +165,7 @@ afterEach(async () => {
 });
 
 describe('美股列', () => {
-    it('data-code="US:AAPL"、顯示 AAPL＋「美」；沒有下單鍵（有佔位）；走勢 data-spark="na"；useQuote 收到 US:AAPL', async () => {
+    it('data-code="US:AAPL"、顯示 AAPL＋「美」；沒有下單鍵（有佔位）；走勢佔位 data-spark="loading"（不可見不讀）；useQuote 收到 US:AAPL', async () => {
         setWatchSparklineEnabled(true);
         await render();
         expect(view!.root.findAll(n => n.type === 'li' && n.props['data-code']).map(n => n.props['data-code'])).toEqual(['2330', 'US:AAPL', '2317']);
@@ -174,7 +174,7 @@ describe('美股列', () => {
         expect(inRow('US:AAPL', 'watch-row-ticket')).toHaveLength(0);
         expect(inRow('US:AAPL', 'watch-row-ticket-spacer')).toHaveLength(1);
         expect(inRow('2330', 'watch-row-ticket')).toHaveLength(1);
-        expect(inRow('US:AAPL', 'watch-spark-blank')[0]!.props['data-spark']).toBe('na');
+        expect(inRow('US:AAPL', 'watch-spark-blank')[0]!.props['data-spark']).toBe('loading');
         expect(inRow('US:AAPL', 'watch-punish')).toHaveLength(0);
         expect(m.useQuoteCalls).toContain('US:AAPL');
         expect(m.useQuoteCalls).not.toContain('AAPL');

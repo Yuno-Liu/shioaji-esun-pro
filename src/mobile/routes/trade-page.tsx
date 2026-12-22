@@ -34,6 +34,7 @@ import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { useFuturesTitleTag } from '../../lib/futures-title';
 import { sessionWindowFor } from '../../lib/intraday-session';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
+import { confirmEmpty, isQuotaUsedText, noRows, onQuotaReset } from '../../lib/quote-quota';
 import { fetchSnapshots } from '../../lib/shioaji';
 import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
 import { notify } from '../../lib/trade';
@@ -646,7 +647,19 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
         const ct = contractRef.current;
         // 非正規代碼的頁面會改寫路由後以正規代碼重新掛載，由那一頁查詢
         if (!canonical || !ct || canonical !== code) return;
-        fetchSnapshots([ct]).catch(() => undefined);
+        // 每日查詢流量用完（#650）時回空：恢復後再查一次（說明由圖表與明細顯示）
+        let stop: (() => void) | undefined;
+        let active = true;
+        const load = () => {
+            confirmEmpty(fetchSnapshots([ct]), noRows).catch((e: unknown) => {
+                if (active && isQuotaUsedText(e)) stop = onQuotaReset(load);
+            });
+        };
+        load();
+        return () => {
+            active = false;
+            stop?.();
+        };
     }, [canonical, code]);
 
     // 交易狀態（委託、持倉）不在這裡訂閱：持倉商品每筆成交都會重估市價並發布，整頁重繪會連帶標頭、五檔、圖表外框。

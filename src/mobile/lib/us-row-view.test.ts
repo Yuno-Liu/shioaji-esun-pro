@@ -151,3 +151,13 @@ describe('usWatchRowView：徽章', () => {
         expect(plain.ariaNote).toBeUndefined();
     });
 });
+
+describe('usRowView：迷你走勢的基準（ref）', () => {
+    it('當天一般盤已開盤：收盤 − 漲跌（當天的前收）；盤前、只有合約參考價時沒有', () => {
+        expect(usRowView(contract, regularTick(), undefined, clock('regular')).ref).toBeCloseTo(190);
+        const post = snapshot({ session: 'AfterHours', open: 189, high: 192, low: 188, close: 191.25, changePrice: 1.25, changeRate: 0.66, extClose: 192 });
+        expect(usRowView(contract, undefined, post, clock('post', D, D)).ref).toBeCloseTo(190);
+        expect(usRowView(contract, undefined, snapshot({ session: 'PreMarket', open: 0, extClose: 191.5 }), clock('pre')).ref).toBeUndefined();
+        expect(usRowView(contract, undefined, undefined, clock('regular')).ref).toBeUndefined();
+    });
+});

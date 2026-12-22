@@ -2,13 +2,16 @@
 // 金額門檻分類、累積線、歷史與即時接合（不重複、不漏）、快取與請求數、失敗重試、漏量重抓；設定（lib/line-indicators.ts）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SseTick } from '../../lib/types/market';
+import { QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import type { HistoryTicks } from '../../lib/types/tick';
 
 const m = vi.hoisted(() => ({
     fetch: vi.fn(),
+    used: false,
     listeners: new Set<(tk: unknown) => void>(),
 }));
 vi.mock('../../lib/shioaji', () => ({ fetchHistoryTicks: m.fetch }));
+vi.mock('../../lib/api', () => ({ apiGet: async () => ({ connections: 1, bytes: m.used ? 100 : 1, limit_bytes: 100, remaining_bytes: m.used ? 0 : 99 }) }));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.listeners.add(fn); return () => { m.listeners.delete(fn); }; },
 }));
@@ -272,6 +275,38 @@ describe('line-flow 快取與即時累加', () => {
         expect(m.fetch).toHaveBeenCalledTimes(2);
         expect(h.get().status).toBe('ready');
         h.release();
+    });
+
+    it('每日查詢流量用完（#650）：回空當成失敗並附說明；有人在看時恢復後重抓一次，沒人看不查', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        const recheck = async () => { now += QUOTA_RECHECK_MS; await vi.advanceTimersByTimeAsync(QUOTA_RECHECK_MS + 600); };
+        try {
+            now += 86_400_000; // 流量的答案會共用一段時間
+            m.used = true;
+            m.fetch.mockResolvedValueOnce(hist([])).mockResolvedValueOnce(hist([])).mockResolvedValue(hist([['09:00:30', 100, 10, 1]]));
+            const h = retainLineFlow(contract, '2026-11-05', () => undefined);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(h.get().status).toBe('error');
+            expect(h.get().quota).toMatch(/流量已用完.*08:00 恢復/);
+            h.release();
+            m.used = false;
+            await recheck();
+            expect(m.fetch).toHaveBeenCalledTimes(1);
+            m.used = true;
+            now += 120_000;
+            const again = retainLineFlow(contract, '2026-11-05', () => undefined);
+            await vi.advanceTimersByTimeAsync(1);
+            await recheck();
+            expect(m.fetch).toHaveBeenCalledTimes(2); // 還沒恢復
+            m.used = false;
+            await recheck();
+            expect(m.fetch).toHaveBeenCalledTimes(3);
+            expect(again.get()).toMatchObject({ status: 'ready', quota: null });
+            again.release();
+        } finally {
+            m.used = false;
+            vi.useRealTimers();
+        }
     });
 });
 

@@ -10,7 +10,7 @@ import type { ContractBase } from '../../lib/types/contract';
 const m = vi.hoisted(() => ({ fetchKbars: vi.fn(), apiPost: vi.fn() }));
 vi.mock('../../lib/shioaji', () => ({ fetchKbars: m.fetchKbars }));
 vi.mock('../../lib/runtime', () => ({ getApiBase: () => 'http://api' }));
-vi.mock('../../lib/api', () => ({ apiPost: m.apiPost }));
+vi.mock('../../lib/api', () => ({ apiPost: m.apiPost, apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }) }));
 
 import { isUsHistoryUnavailable, resetUsHistoryForTest } from '../../lib/us/us-history';
 import { usChartQueryRange } from './chart-market';

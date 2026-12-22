@@ -13,9 +13,12 @@
 // 實際通常只有目前與最近幾個 (商品, 週期) 各一份；不再隨 revision 次數成長。
 // 美股（region US）：不呼叫 fetchKbars（台股 kbars 含美股就丟錯），改走 fetchUsKbars（只有 1 分 K、一次 30 天自動分段）
 // → usCandlesToKbars（紐約牆鐘、台股 kbars 欄位形狀）；分組另加 region 與 usExtended（含盤前盤後與一般盤分開快取）。
+// 每日查詢流量用完（#650）時查詢回空、沒有錯誤，或只回得到伺服器本機存過的那幾天：回空、或最後一根比上一份成功的還舊時先問流量，
+// 用完或查不到流量就丟 EmptyAnswerError（當成失敗：不快取、不蓋掉上一份），流量還有才照原樣回傳。
 // 美股歷史不支援時 fetchUsKbars 丟 UsHistoryUnavailable（呼叫端以 isUsHistoryUnavailable 顯示專屬狀態）。
 
 import { usCandlesToKbars } from '../../lib/chart-history';
+import { confirmEmpty } from '../../lib/quote-quota';
 import { getApiBase } from '../../lib/runtime';
 import { fetchKbars } from '../../lib/shioaji';
 import type { ContractBase } from '../../lib/types/contract';
@@ -34,6 +37,8 @@ interface Slot {
 interface Group {
     /** 最新一份成功的回應 */
     settled: Slot | null;
+    /** 那份回應最後一根的時間 */
+    last: string;
     /** 進行中的查詢（revision → slot） */
     pending: Map<number, Slot>;
 }
@@ -71,22 +76,29 @@ export function fetchMobileChartHistory(
     const us = contract.region === 'US';
     const usExtended = us && opts.usExtended === true;
     const key = groupKey(contract, start, end, usExtended);
-    const g = groups.get(key) ?? { settled: null, pending: new Map<number, Slot>() };
+    const g = groups.get(key) ?? { settled: null, last: '', pending: new Map<number, Slot>() };
     touch(key, g);
     const { revision } = opts;
     if (g.settled && g.settled.revision >= revision) return g.settled.promise;
     const inflight = g.pending.get(revision);
     if (inflight) return inflight.promise;
 
-    const promise: Promise<KBars> = us
+    const answer: Promise<KBars> = us
         ? fetchUsKbars(contract, start, end, { timeoutMs: opts.timeoutMs, sessions: usExtended ? usKbarSessions('all') : undefined }).then(usCandlesToKbars)
         : fetchKbars(contract, start, end, { timeoutMs: opts.timeoutMs });
+    const promise = confirmEmpty(answer, k => {
+        const last = k.datetime[k.datetime.length - 1];
+        return !last || last < g.last;
+    });
     const slot: Slot = { revision, promise };
     g.pending.set(revision, slot);
     promise.then(
-        () => {
+        k => {
             g.pending.delete(revision);
-            if (!g.settled || g.settled.revision < revision) g.settled = slot;
+            if (!g.settled || g.settled.revision < revision) {
+                g.settled = slot;
+                g.last = k.datetime[k.datetime.length - 1] ?? '';
+            }
             // 較舊的進行中查詢之後也用不到（成功也不會蓋掉較新的這份）
             for (const r of [...g.pending.keys()]) if (r < revision) g.pending.delete(r);
         },

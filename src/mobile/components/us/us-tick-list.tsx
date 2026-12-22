@@ -9,8 +9,10 @@
 // 效能同台股明細：100ms 合併重繪；第一次 active 才掛載，之後切走只隱藏（不卸載、不重抓歷史）；
 // 隱藏中（切到別的分頁或頁面在背景 document.hidden）新成交只累積在 ref，不 setState，回來時一次寫入。
 // 歷史丟 UsHistoryUnavailable（舊 sidecar）：說明「這個伺服器版本沒有美股歷史行情」，只列開啟後的逐筆。
+// 每日查詢流量用完：同台股明細，顯示流量說明，恢復後自動重查一次。
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { confirmEmpty, noRows, quotaMessage, useReloadAfterQuotaReset } from '../../../lib/quote-quota';
 import { retainQuote } from '../../../lib/quote-ownership';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtUsPrice } from '../../../lib/us/decimal';
@@ -72,14 +74,17 @@ interface PendingBuffer {
     /** 尚未寫入畫面的歷史列（新→舊） */
     history: TapeRow[] | null;
     status: LoadStatus | null;
+    /** 隨 status 'error' 寫入：流量造成的空結果的說明 */
+    quota: string | null;
     timer: ReturnType<typeof setTimeout> | null;
 }
 
 function UsTickListBody({ quoteKey, contract, active }: Required<UsTickListProps>) {
     const [rows, setRows] = useState<TapeRow[]>([]);
     const [status, setStatus] = useState<LoadStatus>('loading');
+    const [quota, setQuota] = useState<string | null>(null);
     const [retry, setRetry] = useState(0);
-    const buf = useRef<PendingBuffer>({ live: [], history: null, status: null, timer: null });
+    const buf = useRef<PendingBuffer>({ live: [], history: null, status: null, quota: null, timer: null });
     const activeRef = useRef(active);
     activeRef.current = active;
     const contractRef = useRef(contract);
@@ -108,7 +113,10 @@ function UsTickListBody({ quoteKey, contract, active }: Required<UsTickListProps
                 return history ? mergeUsTape(withLive, history, US_TICK_LIST_MAX) : withLive;
             });
         }
-        if (next) setStatus(next);
+        if (next) {
+            setStatus(next);
+            setQuota(next === 'error' ? b.quota : null);
+        }
     }, []);
 
     /** 顯示中才排程重繪（切走或頁面在背景時只累積） */
@@ -155,7 +163,8 @@ function UsTickListBody({ quoteKey, contract, active }: Required<UsTickListProps
             setRows(prev => (prev.length ? [] : prev));
         }
         setStatus('loading');
-        loadUsTapeHistory(contractRef.current, US_TICK_HISTORY_COUNT, detail)
+        setQuota(null);
+        confirmEmpty(loadUsTapeHistory(contractRef.current, US_TICK_HISTORY_COUNT, detail), noRows)
             .then(ticks => {
                 if (cancelled) return;
                 buf.current.history = usTapeRowsFromHistory(ticks, US_TICK_HISTORY_COUNT);
@@ -165,6 +174,7 @@ function UsTickListBody({ quoteKey, contract, active }: Required<UsTickListProps
             .catch(e => {
                 if (cancelled) return;
                 buf.current.status = isUsHistoryUnavailable(e) ? 'unavailable' : 'error';
+                buf.current.quota = quotaMessage(e);
                 if (activeRef.current && !pageHidden()) commit();
             });
         return () => { cancelled = true; };
@@ -202,6 +212,7 @@ function UsTickListBody({ quoteKey, contract, active }: Required<UsTickListProps
     }, [commit]);
 
     const onRetry = useCallback(() => setRetry(n => n + 1), []);
+    useReloadAfterQuotaReset(quota, onRetry);
     const breaks = usTapeDayBreaks(rows, nyDateStr());
     return (
         <div data-testid='us-tick-list' hidden={!active}>
@@ -210,12 +221,15 @@ function UsTickListBody({ quoteKey, contract, active }: Required<UsTickListProps
                     {US_FEED_TEXT.unsupported}，只列開啟後的逐筆
                 </InlineNote>
             )}
-            {status === 'error' && rows.length === 0 && (
+            {status === 'error' && quota && (
+                <InlineNote tone='warn' role='status' testId='us-tick-quota' action={{ label: '重試', onClick: onRetry, testId: 'us-tick-retry' }}>{quota}</InlineNote>
+            )}
+            {status === 'error' && !quota && rows.length === 0 && (
                 <p className={trade.emptyText} role='alert' data-testid='us-tick-error'>
                     明細載入失敗　<button type='button' className={trade.toggle} onClick={onRetry} data-testid='us-tick-retry'>重試</button>
                 </p>
             )}
-            {status === 'error' && rows.length > 0 && (
+            {status === 'error' && !quota && rows.length > 0 && (
                 <InlineNote tone='warn' role='status' testId='us-tick-history-error' action={{ label: '重試', onClick: onRetry, testId: 'us-tick-retry' }}>
                     較早的明細載入失敗
                 </InlineNote>
