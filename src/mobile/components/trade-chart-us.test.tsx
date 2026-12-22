@@ -70,6 +70,8 @@ const m = vi.hoisted(() => {
         openOrderAction: vi.fn(),
         rev: 100,
         tickListeners: new Set<(tk: unknown) => void>(),
+        usResets: new Set<() => void>(),
+        epoch: 1,
         send: { placeStockOrder: vi.fn(), placeFuturesOrder: vi.fn(), cancelOrder: vi.fn(), updateOrderPrice: vi.fn(), updateOrderQty: vi.fn(), fetchKbars: vi.fn() },
     };
 });
@@ -89,6 +91,8 @@ vi.mock('../../lib/chart-history', () => ({ nextChartHistoryRevision: () => ++m.
 vi.mock('../lib/chart-history-cache', () => ({ fetchMobileChartHistory: m.fetchChartHistory }));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.tickListeners.add(fn); return () => { m.tickListeners.delete(fn); }; },
+    onUsTickStreamReset: (fn: () => void) => { m.usResets.add(fn); return () => { m.usResets.delete(fn); }; },
+    streamConnectionEpoch: () => m.epoch,
 }));
 vi.mock('../hooks/use-resume-gate', () => ({ useResumeGate: () => ({ resumeSeq: 0 }) }));
 vi.mock('../../hooks/use-stream', () => ({ useQuote: () => undefined, useStreamStatus: () => 'live' }));
@@ -106,7 +110,7 @@ vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal
 import { UsHistoryUnavailable } from '../../lib/us/us-history';
 import { noteUsReference, recordUsTick, resetUsQuotesForTest, type UsTickMeta } from '../../lib/us/us-quotes';
 import { getHistoryEntry, resetHistoryEntriesForTest } from '../lib/chart-history-freshness';
-import { US_EXT_LIVE_ONLY_NOTE, US_HISTORY_UNAVAILABLE_TEXT, usChartQueryRange } from '../lib/chart-market';
+import { US_HISTORY_UNAVAILABLE_TEXT, usChartQueryRange } from '../lib/chart-market';
 import { resetIndicatorSettingsForTest } from '../lib/mobile-indicators';
 import { resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
 import { LONG_PRESS_MS, TradeChart } from './trade-chart';
@@ -173,6 +177,8 @@ beforeEach(() => {
     m.allSeries.length = 0;
     m.rev = 100;
     m.tickListeners.clear();
+    m.usResets.clear();
+    m.epoch = 1;
     m.openTicket.mockReset();
     m.openOrderAction.mockReset();
     Object.values(m.send).forEach(f => f.mockReset());
@@ -282,6 +288,22 @@ describe('TradeChart：美股', () => {
         expect(lastUpdates(m.allSeries[1]!).get(wall(2026, 11, 24, 10, 2))).toMatchObject({ value: 6 });
     });
 
+    it('即時量取累計量的差：沒送來的零股補回、重複不重覆加、載入後與串流重連後第一筆只算自己的量', async () => {
+        m.fetchChartHistory.mockResolvedValue(EMPTY);
+        await render('1m');
+        const vol = () => lastUpdates(m.allSeries[1]!).get(wall(2026, 11, 24, 10, 1))!.value;
+        await emit({ ts: Date.UTC(2026, 10, 24, 15, 0, 1), volume: 10, totalVolume: 800_000 });
+        expect(vol()).toBe(10);
+        await emit({ ts: Date.UTC(2026, 10, 24, 15, 0, 5), volume: 10, totalVolume: 800_130 });
+        expect(vol()).toBe(140);
+        await emit({ ts: Date.UTC(2026, 10, 24, 15, 0, 5), volume: 10, totalVolume: 800_130 });
+        expect(vol()).toBe(140);
+        await act(async () => { for (const fn of m.usResets) fn(); });
+        await emit({ ts: Date.UTC(2026, 10, 24, 15, 0, 20), volume: 5, totalVolume: 900_000 });
+        expect(vol()).toBe(145);
+        expect(m.fetchChartHistory).toHaveBeenCalledTimes(1);
+    });
+
     it('手機規格 S1：長按選價設定開著也沒有選價列；全螢幕沒有買進／賣出', async () => {
         setMobileDeviceSettings({ chartPricePick: true });
         await render('1m');
@@ -312,24 +334,6 @@ describe('TradeChart：美股', () => {
         await render('5m');
         expect(byTestId('chart-us-unavailable')).toHaveLength(0);
         expect(textOf(view!.root)).toContain('歷史資料載入失敗');
-    });
-
-    it('含盤前盤後但伺服器沒有盤前盤後歷史：併入 App 開著時收到的盤前 K 棒並註明', async () => {
-        // 盤前 08:00:10 EST（13:00:10Z）的成交 → 盤前 1 分 K 08:01
-        recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 13, 0, 10), session: 'PreMarket', price: '188', volume: 7 }));
-        m.fetchChartHistory.mockResolvedValue({ ...KB, usExtendedHistory: false });
-        await render('1m', true);
-        const data = mainSeries().setData.mock.calls.at(-1)![0] as { time: number; close: number }[];
-        expect(data.map(d => d.time)).toEqual([wall(2026, 11, 24, 8, 1), wall(2026, 11, 24, 9, 31), wall(2026, 11, 24, 9, 32), wall(2026, 11, 24, 9, 33)]);
-        expect(data[0]!.close).toBe(188);
-        expect(textOf(byTestId('chart-us-ext-note')[0]!)).toContain(US_EXT_LIVE_ONLY_NOTE);
-    });
-
-    it('伺服器有盤前盤後歷史、或一般盤：不註明', async () => {
-        m.fetchChartHistory.mockResolvedValue({ ...KB, usExtendedHistory: true });
-        await render('1m', true);
-        expect(byTestId('chart-us-ext-note')).toHaveLength(0);
-        expect(mainSeries().setData.mock.calls.at(-1)![0]).toHaveLength(3);
     });
 
     it('走勢基準線：取該時段交易日適用的參考價（合約檔 2026-11-23 收盤 → 11-24 適用）', async () => {

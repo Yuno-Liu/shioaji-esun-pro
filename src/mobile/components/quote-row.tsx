@@ -164,9 +164,9 @@ export type MarketTag = '市' | '櫃' | '興' | '期' | '權' | '指' | '美';
 
 const MARKET_FULL: Readonly<Record<MarketTag, string>> = { 市: '上市', 櫃: '上櫃', 興: '興櫃', 期: '期貨', 權: '選擇權', 指: '指數', 美: '美股' };
 
-/** 上市→市、上櫃→櫃、興櫃→興、期貨→期、選擇權→權、指數→指（依 security_type，股票與權證依 exchange）、美股→美；無法判斷時 null */
+/** 上市→市、上櫃→櫃、興櫃→興、期貨→期、選擇權→權、指數→指（依 security_type，股票與權證依 exchange）、美股→美（美股指數也是指）；無法判斷時 null */
 export function marketTag(c: Pick<ContractInfo, 'security_type' | 'exchange'> & { region?: string | null }): MarketTag | null {
-    if (c.region === 'US') return '美';
+    if (c.region === 'US' && c.security_type !== 'IND') return '美';
     switch (c.security_type) {
         case 'IND': return '指';
         case 'FUT': return '期';

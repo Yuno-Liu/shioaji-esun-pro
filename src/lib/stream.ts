@@ -7,6 +7,7 @@ import { serverUrlBlocked } from './server-read-gate';
 import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
+import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
 import {
     normalizeOrderEvent,
     type OrderEventReport,
@@ -155,6 +156,17 @@ function emitQuote(code: string, oddLot = false) {
     }
 }
 
+// 伺服器端落後丟掉的事件：SDK 1.8.1 起在同一條 SSE 送 `<事件>_gap`
+// （{"type":"lagged","dropped":N}；台股 tick_stk／tick_fop 目前不送，美股成交、kbar、
+// scanner 等會送）。先記下來，查成交漏收（#555）。K 線的量用累計量相減，漏掉的
+// 成交量照樣算得到
+const GAP_SUFFIX = '_gap';
+function listenGap(source: EventSource, name: string) {
+    source.addEventListener(`${name}${GAP_SUFFIX}`, (event) => {
+        console.warn(`[stream] ${name}${GAP_SUFFIX}: server dropped events`, (event as MessageEvent).data);
+    });
+}
+
 // 連線世代：串流每次「非 live → live」就＋1。sidecar 重啟必然中斷串流，所以同一
 // 世代內的伺服器程序不變；process-local 的 trade_id 只在同一世代可信（整零價差）。
 // 看門狗 stale→live 也會＋1（保守：多一次以標記重新接回，不會誤信）。
@@ -262,6 +274,7 @@ function openUsStreams() {
                 shared?.publish({ kind: 'event', name, raw });
                 if (kind === 'tick') handleUsTick(raw); else handleUsBidAsk(raw);
             });
+            listenGap(source, name);
         }
         source.onerror = () => {
             source.close();
@@ -445,10 +458,29 @@ export function normalizeIndexQuote(raw: string): SseIndexQuote {
     };
 }
 
+/**
+ * quote_idx 的 store key：台股指數是裸代碼；美股指數（SDK 1.8.1，exchange NASDAQ）
+ * 是 `US:IND:CODE`，不可寫進台股 key 空間（COMP 也是 NYSE 個股代碼）。
+ */
+export function indexQuoteKey(index: Pick<SseIndexQuote, 'code' | 'exchange'>): string {
+    return isUsIndexExchange(index.exchange) ? usIndexLinkKey(index.code) : index.code;
+}
+
+// 美股指數的 Time 帶時區（09:47:22.115000-05:00）：拆掉時區，date／time 保持美東牆鐘，
+// 和美股逐筆的 nyDateTime 一致
+const TIME_OFFSET = /([+-]\d{2}:?\d{2}|Z)$/;
+
 function handleIndexQuote(raw: string) {
     const index = normalizeIndexQuote(raw);
     if (!index.code || !Number.isFinite(Number(index.close))) return;
-    const prev = quotes.get(index.code);
+    const us = isUsIndexExchange(index.exchange);
+    const key = indexQuoteKey(index);
+    // 美股指數：code 換成連動 key（同美股逐筆 tick.code＝US:CODE），圖表以 code 對 store key
+    if (us) {
+        index.time = index.time.replace(TIME_OFFSET, '');
+        index.code = key;
+    }
+    const prev = quotes.get(key);
     const previousClose = prev?.index ? Number(prev.index.close) : undefined;
     const close = Number(index.close);
     const moved = previousClose !== undefined && close !== previousClose;
@@ -458,7 +490,7 @@ function handleIndexQuote(raw: string) {
             : close > previousClose
               ? 1
               : -1;
-    quotes.set(index.code, {
+    quotes.set(key, {
         tick: prev?.tick,
         bidask: prev?.bidask,
         index,
@@ -466,8 +498,9 @@ function handleIndexQuote(raw: string) {
         seq: (prev?.seq ?? 0) + 1,
         flashSeq: (prev?.flashSeq ?? 0) + (moved ? 1 : 0),
     });
-    emitQuote(index.code);
-    rememberIndexClose(index);
+    emitQuote(key);
+    // 收盤報價備援只給台股（存漲跌家數；美股指數沒有家數）
+    if (!us) rememberIndexClose(index);
 }
 
 // registry of every quote subscription made this session — replayed after
@@ -858,6 +891,7 @@ const attachedNamed = new Set<string>();
 function attachNamed(source: EventSource, name: string) {
     if (attachedNamed.has(name)) return;
     attachedNamed.add(name);
+    if (name !== 'heartbeat') listenGap(source, name);
     source.addEventListener(name, (event) => {
         markActivity();
         dispatchNamed(name, (event as MessageEvent).data);
@@ -1144,9 +1178,11 @@ function connect() {
 
     for (const ev of ['tick_stk', 'tick_fop']) {
         listen(es, ev, (e) => handleTick((e as MessageEvent).data));
+        listenGap(es, ev);
     }
     for (const ev of ['bidask_stk', 'bidask_fop']) {
         listen(es, ev, (e) => handleBidAsk((e as MessageEvent).data));
+        listenGap(es, ev);
     }
     listen(es, 'quote_idx', (e) =>
         handleIndexQuote((e as MessageEvent).data),

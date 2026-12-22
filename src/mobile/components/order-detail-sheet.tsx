@@ -1,6 +1,7 @@
 // src/mobile/components/order-detail-sheet.tsx — 委託明細面板（委託頁點委託列開啟；規格 §6.5 延伸）
 //
 // 介面：<OrderDetailSheet tradeId={string | null} onClose={() => void} />，由 routes/orders-page.tsx 掛載。
+// - tradeId 是委託列識別 orderRowId(trade)：其他通路的委託可能共用 order.id，不能只用 order.id 查。
 // - 資料：useTradingState().trades 依 tradeId 查詢（每次更新即時反映）；委託從清單消失時保留最後看到的內容。
 // - 內容：完整欄位（狀態、價格、類別徽章、原始／成交／已取消／剩餘量、成交均價與進度、帳戶與路由、
 //   委託時間與最後成交時間、書號與序號、券商訊息）、玉山中繼資料（預約、原始委託日期時間、可否刪）、
@@ -9,6 +10,7 @@
 //   不當成「最後成交」或時間軸的成交時間。
 // - 改價／減量／刪單：只關閉本面板並以 openOrderAction(id, kind) 開啟既有的委託操作面板，
 //   顯示規則（orderActionAvailability）、閘門與滑動確認全部沿用 order-action-sheet.tsx，這裡不呼叫任何 lib 交易函式。
+//   其他通路的委託（isSharedOrder）不提供動作，顯示 SHARED_ORDER_REASON。
 // - 版面（設計規格 §7.6）：large 面板；標頭（方向膠囊、商品＝名稱為主代碼為次、狀態；標題「委託明細 名稱 代碼」）＋GroupedSection 欄位＋成交時間軸（圓點＋細線，純 CSS）；
 //   改價／減量／刪單在固定 footer。欄位文字與 testid 不變。
 
@@ -16,6 +18,7 @@ import { useRef, type ReactNode } from 'react';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
 import { orderStatusLabel } from '../../lib/order-status-label';
 import { usePrivacyMode } from '../../lib/privacy';
+import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { useTradingState } from '../../lib/trading-state';
 import type { Trade } from '../../lib/types/order';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
@@ -32,6 +35,7 @@ import {
     avgFillText,
     esunReservationText,
     FillBar,
+    findTradeRow,
     isWorkingTrade,
     orderActionAvailability,
     OrderBadges,
@@ -52,7 +56,7 @@ export const ORDER_DETAIL_TEXT = {
 } as const;
 
 export interface OrderDetailSheetProps {
-    /** null＝關閉 */
+    /** 委託列識別 orderRowId(trade)；null＝關閉 */
     tradeId: string | null;
     onClose: () => void;
 }
@@ -64,10 +68,10 @@ export function lastDealTs(trade: Trade): number {
 
 export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
     const { trades } = useTradingState();
-    const found = tradeId ? trades.find(t => t.order.id === tradeId) ?? null : null;
+    const found = tradeId ? findTradeRow(trades, tradeId) : null;
     const lastSeen = useRef<Trade | null>(null);
     if (found) lastSeen.current = found;
-    const trade = found ?? (tradeId && lastSeen.current?.order.id === tradeId ? lastSeen.current : null);
+    const trade = found ?? (tradeId && lastSeen.current && orderRowId(lastSeen.current) === tradeId ? lastSeen.current : null);
     const name = useTradeName(trade);
     const title = trade ? `委託明細 ${instrumentText(trade.contract.code, name)}` : '委託明細';
     return (
@@ -90,7 +94,7 @@ function DetailBody({ trade, working, onClose }: { trade: Trade; working: boolea
     const avg = avgFillText(trade);
     const message = orderMessageText(trade);
     const avail = orderActionAvailability(trade, meta);
-    const id = trade.order.id;
+    const id = orderRowId(trade);
     const modified = trade.status.modified_price > 0 && Math.abs(trade.status.modified_price - trade.order.price) > 1e-9;
     const orderTime = orderTimeText(trade.status.order_ts);
     const lastTs = lastDealTs(trade);
@@ -117,7 +121,7 @@ function DetailBody({ trade, working, onClose }: { trade: Trade; working: boolea
             <div className={styles.detailHead}>
                 <span className={styles.side[trade.order.action === 'Buy' ? 'Buy' : 'Sell']}>{trade.order.action === 'Buy' ? '買進' : '賣出'}</span>
                 <TradeInstrument trade={trade} testId='detail-instrument' />
-                <span className={styles.status}>{orderStatusLabel(trade.status.status)}</span>
+                <span className={styles.status}>{orderStatusLabel(trade.status.status, trade.order.ordno)}</span>
             </div>
 
             <GroupedSection header='委託'>
@@ -184,7 +188,9 @@ function DetailBody({ trade, working, onClose }: { trade: Trade; working: boolea
 
             {/* 改價／減量／刪單：只關閉本面板並開委託操作面板（滑動確認在該面板內），這裡不呼叫任何 lib 交易函式 */}
             <SheetFooter>
-                {working ? (
+                {working && isSharedOrder(trade) ? (
+                    <InlineNote tone='warn' role='status' testId='detail-locked'>{SHARED_ORDER_REASON}</InlineNote>
+                ) : working ? (
                     <div className={styles.detailActions} role='group' aria-label='委託操作'>
                         {avail.price && (
                             <button type='button' className={styles.detailAction.neutral} data-testid='detail-price-button' onClick={() => act('price')}>改價</button>

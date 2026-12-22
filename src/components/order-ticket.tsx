@@ -9,7 +9,7 @@ import { canTrade } from '../lib/account-tradable';
 import { classifyOrderError, orderErrorNotice, OUTCOME_UNKNOWN_GUIDANCE, reconcileAfterUnknownOutcome, reportOrderError } from '../lib/order-outcome';
 import { isNoTradePermissionError, NO_TRADE_PERMISSION, NO_TRADE_PERMISSION_GUIDANCE } from '../lib/trade-permission';
 import { Check, ChevronDown, Lock } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ORDER_CONTEXT_CHANGED_MESSAGE, useOrderContext } from '../hooks/use-order-context';
 import { TICKET_ACTION_EVENT } from '../hooks/use-hotkeys';
 import { useQuote, useTradingLive } from '../hooks/use-stream';
@@ -66,6 +66,7 @@ import type {
     OrderType,
     StockOrderCond,
     StockOrderLot,
+    Trade,
 } from '../lib/types/order';
 import {
     contractMultiplier,
@@ -79,10 +80,15 @@ import { fmtPrice } from '../lib/utils/format';
 import { roundToTick, stepPrice } from '../lib/utils/ticksize';
 import * as panel from './panel.css';
 import * as styles from './order-ticket.css';
-import { orderStatusWithNumber } from '../lib/order-status-label';
+import { hasOrderNo, orderNumber, orderStatusWithNumber } from '../lib/order-status-label';
+import { orderRowStatusLabel } from '../lib/working-order-quantity';
+import { findOrderRow } from '../lib/cancel-verification';
+import { getTradingState, subscribeTradingState } from '../lib/trading-state';
+import { useOrderPanelBusy } from '../lib/order-panel-hold';
 
 const acctKey = (a: Account) => `${a.broker_id}-${a.account_id}`;
 
+const CONFIRM_CANCELLED = '已取消下單';
 const UNIT_CHANGED_MESSAGE = '確認期間單位已變更（整股／零股），未送出，請重新確認';
 
 // fork：信用提醒（現股買進不會回補融券等）用的持倉。動態載入（同 CashCreditWarning）：
@@ -118,6 +124,44 @@ function sendFailureText(label: string, e: unknown): string {
     return `✕ ${e instanceof Error ? e.message : String(e)}`;
 }
 
+/** 面板裡的錯誤訊息切到閃電就看不到了：送單失敗也用通知說；自己按取消的不用 */
+function notifyFailure(label: string, e: unknown): void {
+    if (e instanceof Error && e.message === CONFIRM_CANCELLED) return;
+    const { outcome: _outcome, ...notice } = orderErrorNotice(label, e);
+    notify(notice);
+}
+
+/** 同一面板切換一般下單／閃電時，一般下單的數量（只在記憶體） */
+export type TicketDraftRef = { current: { code: string; qty: number } | null };
+
+interface PlacedOrder { trade: Trade; account: Account }
+type TicketStatus = { kind: 'ok' | 'err'; text: string };
+
+/** 送出後的狀態列：跟著委託列更新（成交、取消、失敗），用字和委託列相同。
+ * 委託列還沒出現時用送單回應；之後委託列不見了（例如重新讀取）就停在最後看到的狀態。 */
+function usePlacedStatus(placed: PlacedOrder | undefined): TicketStatus | null {
+    const [seen, setSeen] = useState<{ placed: PlacedOrder; status: TicketStatus } | null>(null);
+    useEffect(() => {
+        if (!placed?.trade.order.id) return;
+        const sync = () => {
+            const row = findOrderRow(getTradingState().trades, placed.trade.order.id, placed.account);
+            // 序號空白或 000000 的委託可能和別筆共用 id，不拿來更新
+            if (!row || !hasOrderNo(row.order.seqno)) return;
+            const status = placedStatusOf(row, `${orderRowStatusLabel(row)} #${orderNumber(row)}`);
+            setSeen(prev => prev?.placed === placed && prev.status.text === status.text ? prev : { placed, status });
+        };
+        sync();
+        return subscribeTradingState(sync);
+    }, [placed]);
+    if (!placed) return null;
+    return seen?.placed === placed ? seen.status : placedStatusOf(placed.trade);
+}
+
+const placedStatusOf = (trade: Trade, text = orderStatusWithNumber(trade)): TicketStatus => ({
+    kind: trade.status.status === 'Failed' ? 'err' : 'ok',
+    text: `▸ ${text}`,
+});
+
 /**
  * 下單面板：台股現股、期貨、美股共用。美股（region=US）走 UsTicketBody，
  * 只用美股的下單路徑；台股 hooks 都在 TwOrderTicket 裡，分支在這層切，hook 順序固定。
@@ -125,22 +169,41 @@ function sendFailureText(label: string, e: unknown): string {
 export function OrderTicket({
     contract,
     onPlaced,
+    draft,
+    onLotChange,
 }: {
     contract: ContractInfo;
     onPlaced: () => void;
+    draft?: TicketDraftRef;
+    /** 目前的交易單位（期貨一律 Common）；要傳固定的函式 */
+    onLotChange?: (lot: StockOrderLot) => void;
 }) {
+    if (contract.security_type === 'IND' && isUsContract(contract)) {
+        // 美股指數（US:IND）不可下單：不可進美股下單面板（送單 body 寫死 STK，會變成同代碼個股的委託）
+        return (
+            <div className={styles.body}>
+                <span className={styles.costRow}>
+                    指數商品僅提供即時行情與分析，不支援下單
+                </span>
+            </div>
+        );
+    }
     if (isUsContract(contract)) {
         return <UsTicketBody key={contractLinkKey(contract)} contract={contract} onPlaced={onPlaced} />;
     }
-    return <TwOrderTicket contract={contract} onPlaced={onPlaced} />;
+    return <TwOrderTicket contract={contract} onPlaced={onPlaced} draft={draft} onLotChange={onLotChange} />;
 }
 
 function TwOrderTicket({
     contract,
     onPlaced,
+    draft,
+    onLotChange,
 }: {
     contract: ContractInfo;
     onPlaced: () => void;
+    draft?: TicketDraftRef;
+    onLotChange?: (lot: StockOrderLot) => void;
 }) {
     const isFutures =
         contract.security_type === 'FUT' || contract.security_type === 'OPT';
@@ -154,10 +217,17 @@ function TwOrderTicket({
 
     const [action, setAction] = useState<Action>('Buy');
     const [price, setPrice] = useState('');
-    const [qty, setQty] = useState(1);
+    const [qty, setQty] = useState(() => (draft?.current?.code === contract.code ? draft.current.qty : 1));
     const [priceType, setPriceType] = useState('LMT');
     const [orderType, setOrderType] = useState<OrderType>('ROD');
     const [orderLot, setOrderLot] = useState<StockOrderLot>(() => (isWarrantContract(contract) ? 'Common' : loadOrderLotPreference('ticket', contract, TICKET_LOTS, 'Common')));
+    // 切到閃電再回來：同一檔整股／期貨的數量留著；零股與換商品照舊歸 1
+    useEffect(() => {
+        if (draft) draft.current = orderLot === 'Common' ? { code: contract.code, qty } : null;
+    }, [draft, contract.code, orderLot, qty]);
+    // 表單下面的五檔要跟著單位（整股與盤中零股是兩個撮合市場）；畫出來之前就通知
+    const shownLot = isFutures ? 'Common' : orderLot;
+    useLayoutEffect(() => onLotChange?.(shownLot), [onLotChange, shownLot]);
     const lotPreferences = useRef(new Map<string, StockOrderLot>());
     const [orderCond, setOrderCond] = useState<StockOrderCond>('Cash');
     // 盤中零股：帶價與括號單參考價只看零股行情（另一個撮合市場，#204）—
@@ -177,7 +247,9 @@ function TwOrderTicket({
     const [feedback, setFeedback] = useState<{
         kind: 'ok' | 'err';
         text: string;
+        placed?: PlacedOrder;
     } | null>(null);
+    const placedStatus = usePlacedStatus(feedback?.placed);
     const priceTouched = useRef(false);
     const orderLotRef = useRef(orderLot);
     orderLotRef.current = orderLot;
@@ -198,6 +270,7 @@ function TwOrderTicket({
         loadAllocPresets(),
     );
     const [presetSel, setPresetSel] = useState('');
+    useOrderPanelBusy(busy || splitBusy);
     const [presetName, setPresetName] = useState('');
 
     const unitClassRef = useRef(isFutures);
@@ -301,7 +374,7 @@ function TwOrderTicket({
     }, [liveClose, intradayOdd]);
 
     // price picked from chart hover/click or depth ladder (same symbol only)
-    const picked = usePickedPrice(contract.code);
+    const picked = usePickedPrice(contract.code, { sinceMount: true });
     useEffect(() => {
         if (picked) {
             priceTouched.current = true;
@@ -450,7 +523,7 @@ function TwOrderTicket({
                         (() => { const hint = creditHintFor(orderAccount); return hint ? `・${hint.text}` : ''; })()}・${routeConfirmNote(orderAccount)}`,
                     accountLabel: accountConfirmLabel(orderAccount),
                 }, { serverMode: sameServerMode });
-                if (!approved) throw new Error('已取消下單');
+                if (!approved) throw new Error(CONFIRM_CANCELLED);
             }
             if (!sameServerMode()) throw new Error(SERVER_MODE_CHANGED_MESSAGE);
             // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
@@ -517,7 +590,8 @@ function TwOrderTicket({
                 (e: unknown) => { risk.settle(notStartedOf(e)); throw e; });
             setFeedback({
                 kind: 'ok',
-                text: `▸ ${orderStatusWithNumber(trade)}`,
+                text: '',
+                placed: { trade, account: orderAccount },
             });
             if (bracketOn && entryAccount && bracketEnv && bracketOwner === 'background') {
                 const seq = trade.order.seqno || trade.order.id.slice(0, 8);
@@ -599,6 +673,7 @@ function TwOrderTicket({
                 onPlaced();
             } else {
                 setFeedback({ kind: 'err', text: sendFailureText('下單', e) });
+                notifyFailure('下單', e);
             }
         } finally {
             setBusy(false);
@@ -747,7 +822,7 @@ function TwOrderTicket({
                         .map((e) => `${accountConfirmLabel(e.account)}×${e.qty}`)
                         .join('、')}`,
                 }, { serverMode: sameServerMode });
-                if (!approved) throw new Error('已取消下單');
+                if (!approved) throw new Error(CONFIRM_CANCELLED);
             }
             if (!sameServerMode()) throw new Error(SERVER_MODE_CHANGED_MESSAGE);
             // 確認期間切換了單位：股數與張數不能混用，整筆不送（#204）
@@ -881,6 +956,7 @@ function TwOrderTicket({
             if (ok.length > 0 || unknown.length > 0) onPlaced();
         } catch (e) {
             setFeedback({ kind: 'err', text: sendFailureText('分倉', e) });
+            notifyFailure('分倉', e);
         } finally {
             setSplitBusy(false);
         }
@@ -1018,7 +1094,7 @@ function TwOrderTicket({
                     </button>
                     <input
                         className={styles.numInput}
-                        value={priceType === 'LMT' ? price : 'MKT'}
+                        value={priceType === 'LMT' ? price : priceType}
                         disabled={priceType !== 'LMT'}
                         onChange={(e) => {
                             priceTouched.current = true;
@@ -1656,10 +1732,10 @@ function TwOrderTicket({
             {feedback && (
                 <span
                     className={`${styles.feedback} ${
-                        panel.statusText[feedback.kind]
+                        panel.statusText[(placedStatus ?? feedback).kind]
                     }`}
                 >
-                    {reveal(feedback.text)}
+                    {reveal((placedStatus ?? feedback).text)}
                 </span>
             )}
             {/* after the submit button: ended / handed-over cards never push

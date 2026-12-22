@@ -45,7 +45,7 @@ export interface TicketRequest {
 export type OrderActionKind = 'menu' | 'price' | 'qty' | 'cancel';
 
 export interface OrderActionRequest {
-    /** Trade.order.id */
+    /** 委託列識別 orderRowId(trade)（src/lib/shared-order.ts）；非共用委託就是 Trade.order.id */
     tradeId: string;
     kind: OrderActionKind;
     seq: number;

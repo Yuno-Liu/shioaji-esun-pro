@@ -309,3 +309,18 @@ describe('走勢均價線、當日最高最低、圖例數值（W2）', () => {
         expect(formatIndicatorValue(NaN, 2)).toBe('—');
     });
 });
+
+describe('其他通路委託共用 order.id 時的委託線', () => {
+    const shared = (ordno: string, price: number): AccountedTrade => {
+        const t = trade({ id: 'same', code: 'TXFL6', secType: 'FUT', price });
+        const account = { account_type: 'F', broker_id: 'F002000', account_id: '0123456' };
+        return { ...t, order: { ...t.order, seqno: '000000', ordno, account } } as unknown as AccountedTrade;
+    };
+
+    it('不同書號各有自己的線與列識別；都沒有書號時 key 仍不重複', () => {
+        const lines = workingOrderLines('TXFL6', [shared('A0001', 22800), shared('A0002', 22900)]);
+        expect(lines.map(l => l.tradeId)).toEqual(['F002000:0123456:same:A0001', 'F002000:0123456:same:A0002']);
+        expect(new Set(lines.map(l => l.key)).size).toBe(2);
+        expect(new Set(workingOrderLines('TXFL6', [shared('', 22800), shared('', 22900)]).map(l => l.key)).size).toBe(2);
+    });
+});

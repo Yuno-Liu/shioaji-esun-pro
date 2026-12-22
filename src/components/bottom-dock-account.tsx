@@ -53,7 +53,7 @@ import { knownServerInfo, useServerInfo } from '../lib/server-info-store';
 import { getApiBase } from '../lib/runtime';
 import { TRADING_LIMITS_WINDOW, twQueryWindowState, windowLabel, type TwQueryWindow } from '../lib/tw-query-window';
 import { useTwQueryWindow } from '../hooks/use-tw-query-window';
-import { fmtMoney, fmtSigned } from '../lib/utils/format';
+import { fmtMoney, fmtNum, fmtSigned } from '../lib/utils/format';
 import { vars } from '../theme.css';
 import {
     isStockPosition,
@@ -68,8 +68,12 @@ import { isNoTradePermissionError, permissionKindOnly } from '../lib/trade-permi
 import type { QueryFailure } from '../lib/trading-state';
 import * as panel from './panel.css';
 import { TwPnlDetail, twRealizedQty } from './tw-account-detail';
+import { addCost, EMPTY_COST, futuresCost, futuresCostTotal, STOCK_NET_NOTE, type RealizedCostTotal } from '../lib/realized-cost';
 
 // ---- helpers ----
+
+// 手續費／稅：SDK 為整數，保險起見保留到 2 位、整數不顯示小數；千分位跟設定
+const fmtCost = (v: number) => fmtNum(v, { max: 2 });
 
 function dirOfAmount(n: number): 'up' | 'down' | 'flat' {
     return n > 0 ? 'up' : n < 0 ? 'down' : 'flat';
@@ -333,7 +337,7 @@ function FundsSection({
                                 return (
                                     <Row
                                         key={`${i}-${p.code}-${p.cond}-${p.direction}`}
-                                        label={`${p.code} ${positionKindLabel(p)} ${maskMoney(`${Math.abs(p.quantity).toLocaleString()}股`, privMoney)} 清算價值`}
+                                        label={`${p.code} ${positionKindLabel(p)} ${maskMoney(`${fmtNum(Math.abs(p.quantity))}股`, privMoney)} 清算價值`}
                                         value={v === null || v === undefined ? '待確認' : money(v)}
                                     />
                                 );
@@ -412,6 +416,10 @@ const nameKey = (r: AccountedPnl) => `${r.market}:${r.code}`;
 interface PnlData {
     rows: AccountedPnl[];
     total: number;
+    /** 期貨／選擇權的手續費、期交稅（#405）：和 total 同一個來源（sum 或列表）逐帳戶加總 */
+    cost: RealizedCostTotal;
+    /** total 含證券損益（證券 pnl 券商已扣費稅，只有期權列另扣） */
+    hasStock: boolean;
 }
 
 function PnlSection({
@@ -509,6 +517,22 @@ function PnlSection({
                             {pnl.rows.length} 筆
                         </span>
                     </button>
+                    {pnl.cost.rows + pnl.cost.missing > 0 && (
+                        <div className={styles.pnlCostLine}>
+                            <span>手續費 {pnl.cost.missing > 0 ? '—' : maskMoney(fmtCost(pnl.cost.fee), privMoney)}</span>
+                            <span>期交稅 {pnl.cost.missing > 0 ? '—' : maskMoney(fmtCost(pnl.cost.tax), privMoney)}</span>
+                            <span>
+                                淨損益{' '}
+                                {/* 有期貨列缺費稅時合計不完整，費稅與淨額都顯示 —，不顯示看似精確的數字 */}
+                                {pnl.cost.missing > 0 ? '—' : (
+                                    <span className={`${styles.pnlCostNet} ${panel.dirText[dirOfAmount(pnl.total - pnl.cost.fee - pnl.cost.tax)]}`}>
+                                        {maskMoney(fmtSigned(pnl.total - pnl.cost.fee - pnl.cost.tax, 0), privMoney)}
+                                    </span>
+                                )}
+                            </span>
+                            {pnl.hasStock && <span>{STOCK_NET_NOTE}</span>}
+                        </div>
+                    )}
                     <EsunPnlCostTotal rows={pnl.rows} />
                     {open &&
                         pnl.rows.map((r) => {
@@ -516,6 +540,7 @@ function PnlSection({
                             // fork：玉山列沒有 sidecar 的沖銷明細（profit_loss_detail），不展開；改附玉山交易成本明細
                             const esunRow = isEsunBroker(r.account.broker_id);
                             const rowOpen = !esunRow && detailOpen.has(key);
+                            const rowCost = r.market === 'F' ? futuresCost(r) : null;
                             return (
                                 <Fragment key={key}>
                                     <div
@@ -549,6 +574,21 @@ function PnlSection({
                                         </span>
                                         <EsunPnlRowDetail row={r} />
                                     </div>
+                                    {/* 期貨列一律有這行；缺手續費或稅時三格都顯示 —，不當成 0 */}
+                                    {r.market === 'F' && (
+                                        <div className={`${styles.pnlCostLine} ${styles.pnlCostLineRow}`}>
+                                            <span>手續費 {rowCost ? maskMoney(fmtCost(rowCost.fee), privMoney) : '—'}</span>
+                                            <span>期交稅 {rowCost ? maskMoney(fmtCost(rowCost.tax), privMoney) : '—'}</span>
+                                            <span>
+                                                淨{' '}
+                                                {rowCost ? (
+                                                    <span className={`${styles.pnlCostNet} ${panel.dirText[dirOfAmount(rowCost.net)]}`}>
+                                                        {maskMoney(fmtSigned(rowCost.net, 0), privMoney)}
+                                                    </span>
+                                                ) : '—'}
+                                            </span>
+                                        </div>
+                                    )}
                                     {rowOpen && (
                                         <div className={styles.pnlCloseDetail}>
                                             <TwPnlDetail account={r.account} market={r.market} row={r} version={version} />
@@ -707,7 +747,7 @@ function ReserveSection({
                                     <span>{s.contract.code}</span>
                                     <span className={styles.rsvInfo} />
                                     <span className={styles.rsvVal}>
-                                        {maskMoney(`${s.available_share.toLocaleString()} / ${s.reserved_share.toLocaleString()} 股`, privMoney)}
+                                        {maskMoney(`${fmtNum(s.available_share)} / ${fmtNum(s.reserved_share)} 股`, privMoney)}
                                     </span>
                                 </div>
                             ))}
@@ -730,7 +770,7 @@ function ReserveSection({
                                         {s.info ? `・${s.info}` : ''}
                                     </span>
                                     <span className={styles.rsvVal}>
-                                        {maskMoney(`${s.share.toLocaleString()} 股`, privMoney)}
+                                        {maskMoney(`${fmtNum(s.share)} 股`, privMoney)}
                                     </span>
                                 </div>
                             ))}
@@ -755,7 +795,7 @@ function ReserveSection({
                                         {s.info ? `・${s.info}` : ''}
                                     </span>
                                     <span className={styles.rsvVal}>
-                                        {maskMoney(`${s.share.toLocaleString()} 股`, privMoney)}・
+                                        {maskMoney(`${fmtNum(s.share)} 股`, privMoney)}・
                                         {maskMoney(
                                             fmtMoney(s.amount),
                                             privMoney,
@@ -983,6 +1023,8 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
     const pnlFetcher = useCallback(async (): Promise<PnlData> => {
         const rows: AccountedPnl[] = [];
         let total = 0;
+        let cost = EMPTY_COST;
+        let hasStock = false;
         // 全部帳戶、列表與總額都等完：先到的暫時性錯誤不能蓋掉同批裡的真錯誤
         await settleAccountQueries(
             queryAccounts.map(async (account) => {
@@ -1000,10 +1042,17 @@ function AccountPaneContent({ positions, balance, margin, funds, market, scopeAc
                 total += haveSum
                     ? sum.total.pnl
                     : list.reduce((s, r) => s + r.pnl, 0);
+                // 費稅和總額同一來源：sum 有料就加 sum 的期貨列，否則加列表（#405）
+                if (m === 'F') {
+                    cost = addCost(cost, futuresCostTotal(haveSum ? sum.profitloss_sum : list));
+                    // sum 有非零總額卻沒有逐列明細：拿不到這個帳戶的費稅，合計不完整
+                    if (haveSum && sum.total.pnl !== 0 && sum.profitloss_sum.length === 0) cost = addCost(cost, { ...EMPTY_COST, missing: 1 });
+                }
+                else if (list.length > 0 || (haveSum && sum.total.pnl !== 0)) hasStock = true;
             }),
         );
         rows.sort((a, b) => Math.abs(b.pnl) - Math.abs(a.pnl));
-        return { rows, total };
+        return { rows, total, cost, hasStock };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [showStock, showFut, selKey]);
     const { data: pnl, refresh: refreshPnl, loading: loadingPnl, error: errorPnl, updatedAt: pnlUpdatedAt } = useQuery<PnlData>(

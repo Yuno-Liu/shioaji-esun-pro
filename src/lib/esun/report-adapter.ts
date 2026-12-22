@@ -285,8 +285,8 @@ export function toEsunReportWire(event: string, payload: unknown, ctx: EsunRepor
             id: orderId,
             ...(reservation ? { status: 'PreSubmitted' } : {}),
             ...(ts !== undefined ? { exchange_ts: ts } : {}),
-            // 減量回報：order_quantity 為減量後的委託量（委託量 − 累計取消量）
-            order_quantity: opType === 'UpdateQty' ? Math.max(0, quantity - cancelledTotal) : quantity,
+            // 減量回報：order_quantity 是減量後、不含成交的剩餘量（與上游 order-projection 的證券定義相同）
+            order_quantity: opType === 'UpdateQty' ? Math.max(0, quantity - cancelledTotal - dealt) : quantity,
             deal_quantity: dealt,
             cancel_quantity: thisCancel,
             modified_price: opType === 'UpdatePrice' ? price : 0,

@@ -12,6 +12,7 @@ import type { ProtectionSnapshot } from './flash-trigger';
 // 「仍持有 N」是持倉數量：遮金額時不露，通知中心渲染時可重遮（#268）
 import { secretMoney } from './privacy';
 import type { NewTrigger } from './trigger-engine';
+import { fmtNum } from './utils/format';
 
 /** One protection to put back. */
 export interface RestoreLeg {
@@ -164,14 +165,15 @@ export async function restoreAfterUnfilledClose(before: number, snapshots: reado
         }
     }
     const what = plan.legs.map(l => `${l.stop !== null ? `停損 ${l.stop}` : ''}${l.stop !== null && l.take !== null ? '・' : ''}${l.take !== null ? `停利 ${l.take}` : ''}`).join('；');
+    const timed = snapshots.some(s => s.exitAction === exit && s.timed);
     const notes = [...plan.skipped, ...(failed.length ? [`恢復未確認：${failed.join('、')}`] : [])];
     const unprotected = remaining - restored;
     if (restored > 0 && unprotected <= 0 && !notes.length) {
-        say('⚡ 平倉未成交，已恢復停損停利', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${what}（固定價格，不含移動停損）。不會自動再平倉`);
+        say('⚡ 平倉未成交，已恢復停損停利', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${what}（固定價格，不含移動停損${timed ? '與時間出場' : ''}）。不會自動再平倉`);
         return 'restored';
     }
     if (restored > 0) {
-        say('⚡ 平倉未成交，停損停利只恢復一部分', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${secretMoney(`${restored} ${unit}`)}（${what}）${
+        say('⚡ 平倉未成交，停損停利只恢復一部分', `${code} 仍持有 ${secretMoney(`${remaining} ${unit}`)}：已恢復 ${secretMoney(`${restored} ${unit}`)}（${what}${timed ? '，不含時間出場' : ''}）${
             unprotected > 0 ? `；未受保護 ${secretMoney(`${unprotected} ${unit}`)}` : ''}。${notes.join('；')}；請自行補上沒有恢復的部分`);
         return 'partly';
     }
@@ -192,7 +194,7 @@ export async function warnIfStillHeld(beforeShares: number, code: string, deps: 
     }
     deps.notify({ kind: 'err', title: '⚡ 平倉未完全成交，停損停利已取消（未受保護）', body: held === null
         ? `${code}：無法確認平倉後的持倉；平倉前取消的停損停利不會自動恢復。${UNPROTECTED_TAIL}`
-        : `${code} 仍持有 ${secretMoney(`${Math.abs(held).toLocaleString()} 股`)}；平倉前取消的停損停利不會自動恢復（股票）。${UNPROTECTED_TAIL}` });
+        : `${code} 仍持有 ${secretMoney(`${fmtNum(Math.abs(held))} 股`)}；平倉前取消的停損停利不會自動恢復（股票）。${UNPROTECTED_TAIL}` });
     return true;
 }
 

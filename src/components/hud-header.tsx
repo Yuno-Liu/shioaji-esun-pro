@@ -187,6 +187,7 @@ function FlashTilesMenu({ flashCodes }: { flashCodes: string[] }) {
 }
 
 export function HudHeader({
+    appearanceRequest = 0,
     accBalance,
     onOpenPanelLibrary,
     profiles,
@@ -197,6 +198,7 @@ export function HudHeader({
     onRenameProfile,
     onResetWorkspace,
     onLoadPreset,
+    onFillHeightChange,
     workspaceUndo = null,
     onUndoWorkspace,
     flashCodes = [],
@@ -205,6 +207,7 @@ export function HudHeader({
     onSelectCode,
     onAddWatchlist,
 }: {
+    appearanceRequest?: number;
     accBalance?: number;
     onOpenPanelLibrary: () => void;
     flashCodes?: string[];
@@ -216,6 +219,7 @@ export function HudHeader({
     onRenameProfile: (oldName: string, newName: string) => void;
     onResetWorkspace: () => void;
     onLoadPreset: (name: string) => void;
+    onFillHeightChange: (fill: boolean) => void;
     // Agent 套用版面規格後可復原的那一步（#331）；null = 沒有可復原的變更
     workspaceUndo?: { label: string; at: number } | null;
     onUndoWorkspace?: () => void;
@@ -242,6 +246,7 @@ export function HudHeader({
     const [now, setNow] = useState(() => new Date());
     const [serverMgrOpen, setServerMgrOpen] = useState(false);
     const [settingsOpen, setSettingsOpen] = useState(false);
+    useEffect(() => { if (appearanceRequest) setSettingsOpen(true); }, [appearanceRequest]);
     const [layoutLibOpen, setLayoutLibOpen] = useState(false);
 
     useEffect(() => {
@@ -375,7 +380,7 @@ export function HudHeader({
             >
                 <Settings size={11} style={{ verticalAlign: '-1px' }} /> 設定
             </button>
-            <SettingsDialog
+            <SettingsDialog key={appearanceRequest}
                 open={settingsOpen}
                 onClose={() => setSettingsOpen(false)}
                 onResetWorkspace={onResetWorkspace}
@@ -391,6 +396,7 @@ export function HudHeader({
                 onDeleteProfile={onDeleteProfile}
                 onRenameProfile={onRenameProfile}
                 onLoadPreset={onLoadPreset}
+                onFillHeightChange={onFillHeightChange}
             />
 
             {headerItems.clock && (

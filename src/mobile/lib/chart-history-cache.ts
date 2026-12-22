@@ -15,10 +15,11 @@
 // → usCandlesToKbars（紐約牆鐘、台股 kbars 欄位形狀）；分組另加 region 與 usExtended（含盤前盤後與一般盤分開快取）。
 // 美股歷史不支援時 fetchUsKbars 丟 UsHistoryUnavailable（呼叫端以 isUsHistoryUnavailable 顯示專屬狀態）。
 
-import { usCandlesToKbars, type ChartKBars } from '../../lib/chart-history';
+import { usCandlesToKbars } from '../../lib/chart-history';
 import { getApiBase } from '../../lib/runtime';
 import { fetchKbars } from '../../lib/shioaji';
 import type { ContractBase } from '../../lib/types/contract';
+import type { KBars } from '../../lib/types/market';
 import { usKbarSessions } from '../../lib/us/us-chart-session';
 import { fetchUsKbars } from '../../lib/us/us-history';
 
@@ -27,7 +28,7 @@ export const MAX_HISTORY_GROUPS = 8;
 
 interface Slot {
     revision: number;
-    promise: Promise<ChartKBars>;
+    promise: Promise<KBars>;
 }
 
 interface Group {
@@ -66,7 +67,7 @@ export function fetchMobileChartHistory(
     start: string,
     end: string,
     opts: { timeoutMs?: number; revision: number; usExtended?: boolean },
-): Promise<ChartKBars> {
+): Promise<KBars> {
     const us = contract.region === 'US';
     const usExtended = us && opts.usExtended === true;
     const key = groupKey(contract, start, end, usExtended);
@@ -77,7 +78,7 @@ export function fetchMobileChartHistory(
     const inflight = g.pending.get(revision);
     if (inflight) return inflight.promise;
 
-    const promise: Promise<ChartKBars> = us
+    const promise: Promise<KBars> = us
         ? fetchUsKbars(contract, start, end, { timeoutMs: opts.timeoutMs, sessions: usExtended ? usKbarSessions('all') : undefined }).then(usCandlesToKbars)
         : fetchKbars(contract, start, end, { timeoutMs: opts.timeoutMs });
     const slot: Slot = { revision, promise };

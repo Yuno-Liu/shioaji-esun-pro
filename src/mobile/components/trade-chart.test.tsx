@@ -82,6 +82,8 @@ const m = vi.hoisted(() => {
         fillProps: [] as Record<string, unknown>[],
         rev: 100,
         tickListeners: new Set<(tk: unknown) => void>(),
+        usResets: new Set<() => void>(),
+        epoch: 1,
         gate: { resumeSeq: 0 } as { resumeSeq: number; state?: string },
         /** useStreamStatus()（全螢幕狀態膠囊） */
         stream: 'live' as string,
@@ -107,6 +109,8 @@ vi.mock('../../lib/chart-history', () => ({ nextChartHistoryRevision: () => ++m.
 vi.mock('../lib/chart-history-cache', () => ({ fetchMobileChartHistory: m.fetchChartHistory }));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.tickListeners.add(fn); return () => { m.tickListeners.delete(fn); }; },
+    onUsTickStreamReset: (fn: () => void) => { m.usResets.add(fn); return () => { m.usResets.delete(fn); }; },
+    streamConnectionEpoch: () => m.epoch,
 }));
 vi.mock('../hooks/use-resume-gate', () => ({ useResumeGate: () => m.gate }));
 vi.mock('../../hooks/use-stream', () => ({ useQuote: () => undefined, useStreamStatus: () => m.stream }));
@@ -222,6 +226,8 @@ beforeEach(() => {
     m.allSeries.length = 0;
     m.rev = 100;
     m.tickListeners.clear();
+    m.usResets.clear();
+    m.epoch = 1;
     m.gate = { resumeSeq: 0 };
     m.stream = 'live';
     m.fillProps.length = 0;
@@ -446,6 +452,63 @@ describe('TradeChart 歷史新鮮度（B3）', () => {
         await tick(50);
         expect(revisions()).toEqual([101, 102]);
         expect(m.createChart).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('TradeChart 即時量取累計量的差（#555）', () => {
+    const wall = (h: number, mi: number) => Date.UTC(2026, 10, 5, h, mi) / 1000;
+    const volSeries = () => m.allSeries[seriesTypes().indexOf('Histogram')]!;
+    const lastVol = () => volSeries().update.mock.calls.at(-1)![0] as { time: number; value: number };
+    /** 最後一次整段套用的量（時間 → 量） */
+    const setVols = () => new Map((volSeries().setData.mock.calls.at(-1)![0] as { time: number; value: number }[]).map(p => [p.time, p.value]));
+    const history = (vols: number[]) => ({
+        datetime: vols.map((_, i) => `2026-11-05 09:0${i + 1}:00`), Open: vols.map(() => 1075), High: vols.map(() => 1080), Low: vols.map(() => 1069),
+        Close: vols.map(() => 1078), Volume: vols, Amount: vols.map(() => 0),
+    });
+    const resume = async (seq: number) => {
+        m.gate = { resumeSeq: seq };
+        await act(async () => { view!.update(createElement(TradeChart, { code: '2330', contract, period: 'line', lines: [] })); });
+        await tick(50);
+    };
+
+    it('走勢：載入後第一筆不會把整天累計灌進一根；漏收的量補回；重複送的不重覆加；估算均價用補回後的量', async () => {
+        await render([], 'line');
+        await emit({ time: '09:02:30', close: '1100', volume: 1, total_volume: 90_000 });
+        expect(lastVol()).toMatchObject({ time: wall(9, 3), value: 1 });
+        await emit({ time: '09:02:40', close: '1100', volume: 1, total_volume: 90_050 });
+        expect(lastVol()).toMatchObject({ time: wall(9, 3), value: 51 });
+        await emit({ time: '09:02:40', close: '1100', volume: 1, total_volume: 90_050 });
+        expect(lastVol()).toMatchObject({ time: wall(9, 3), value: 51 });
+        // 歷史估算 (1073.67×10 + 1077.33×20) ＋ 1100×51
+        const avg = (m.allSeries[1]!.update.mock.calls.at(-1)![0] as { value: number }).value;
+        expect(avg).toBeCloseTo((((1076 + 1069 + 1075) / 3) * 10 + ((1080 + 1074 + 1078) / 3) * 20 + 1100 * 51) / 81, 6);
+        expect(revisions()).toEqual([101]);
+    });
+
+    it('重抓歷史後：留下的一根扣掉開根時補回的量（已在歷史裡），累計接著算', async () => {
+        await render([], 'line');
+        await emit({ time: '09:02:50', volume: 1, total_volume: 90_000 });
+        await emit({ time: '09:03:05', volume: 1, total_volume: 90_050 });
+        expect(lastVol()).toMatchObject({ time: wall(9, 4), value: 50 });
+        m.fetchChartHistory.mockResolvedValue(history([10, 20, 50]));
+        await resume(1);
+        expect(revisions()).toEqual([101, 102]);
+        expect(setVols().get(wall(9, 3))).toBe(50);
+        expect(setVols().get(wall(9, 4))).toBe(1);
+        await emit({ time: '09:03:10', volume: 2, total_volume: 90_055 });
+        expect(lastVol()).toMatchObject({ time: wall(9, 4), value: 6 });
+        // 再重抓一次（歷史沒有更新）：不重覆扣
+        await resume(2);
+        expect(setVols().get(wall(9, 4))).toBe(6);
+    });
+
+    it('重抓的歷史已含目前這一根：重新記基準，下一筆只加自己的量（不把歷史已有的量再加一次）', async () => {
+        await render([], 'line');
+        await emit({ time: '09:02:50', volume: 1, total_volume: 90_000 });
+        m.fetchChartHistory.mockResolvedValue(history([10, 20, 80]));
+        await resume(1);
+        await emit({ time: '09:02:55', volume: 2, total_volume: 90_060 });
+        expect(lastVol()).toMatchObject({ time: wall(9, 3), value: 82 });
     });
 });
 

@@ -6,6 +6,8 @@
 // - 商品一律「名稱為主、代碼為次」（TradeInstrument／TradeName；名稱來源與查詢次數見 lib/contract-names.ts）。
 // - 委託列（OrderLines）：類別徽章、成交均價、成交進度條、已取消／原始委託量、券商訊息；點列開啟委託明細面板
 //   （order-detail-sheet.tsx：完整欄位、成交時間軸、玉山中繼資料；改價／減量／刪單一樣經由委託操作面板）。
+// - 列的識別一律用 orderRowId(trade)：同一期貨帳戶的其他通路委託共用 order.id（非共用委託就是 order.id）。
+//   這類委託無法刪改：刪單鍵與勾選停用並附原因、不列入全選與批次目標。呼叫 lib 仍傳 trade.order.id。
 // - 對帳 banner：queries.orders.needsReconcile／reasons 以 RECONCILE_REASON_LABELS 顯示，附「對帳」鍵（＝更新）。
 // - 「⟳ 更新」：reconcileOrdersOnce()（lib 的 refreshTradingState('orders') 可能回傳其他範圍進行中的讀取，
 //   或在 1.5 秒冷卻內直接 resolve 而沒有讀委託；reconcileOrdersOnce 會等兩者結束後真的讀一次，絕不送出任何委託），
@@ -28,6 +30,7 @@ import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } f
 import { mutationErrorNotice } from '../../components/esun-order-meta';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
 import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
+import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDER_REASON, SHARED_ORDERS_PARTIAL } from '../../lib/shared-order';
 import { cancelOrders } from '../../lib/shioaji';
 import { cancelAllOrders, notify } from '../../lib/trade';
 import { cancellationOutcome, cancellationSummary } from '../../lib/trade-mutations';
@@ -106,6 +109,11 @@ export function orderTabOf(trade: Trade): Exclude<OrdersTab, 'all' | 'deals'> | 
     return trade.status.status === 'Filled' ? 'filled' : 'dead';
 }
 
+/** 委託列的 React key；沒有可分辨的編號時加列表位置（同桌面 twOrderRowKey） */
+function orderRowKey(trade: Trade, index: number): string {
+    return isUnidentified(trade) ? `idless:${index}:${trade.contract.code}` : orderRowId(trade);
+}
+
 function useRefreshCooldown() {
     const [, tick] = useReducer((x: number) => x + 1, 0);
     const left = Math.max(0, lastRefreshAt + ORDERS_REFRESH_COOLDOWN_MS - Date.now());
@@ -174,10 +182,12 @@ export function OrdersPage() {
     const dealRows = useMemo(() => (tab === 'deals' ? collectDealRows(scoped) : []), [scoped, tab]);
     // 全部刪單＝所有帳戶的未成交（cancelAllOrders 不受篩選限制）
     const allWorking = useMemo(() => trades.filter(isWorkingTrade), [trades]);
+    // 可勾選的列：其他通路的委託無法在此刪單，不列入
+    const selectable = useMemo(() => (tab === 'working' ? rows.filter(t => !isSharedOrder(t)) : []), [rows, tab]);
     // 批次刪單的目標：目前仍在畫面上（未成交分頁）且已勾選的委託，依畫面順序
     const selectedTrades = useMemo(
-        () => (tab === 'working' ? rows.filter(t => selected.has(t.order.id)) : []),
-        [rows, selected, tab],
+        () => selectable.filter(t => selected.has(orderRowId(t))),
+        [selectable, selected],
     );
 
     const toggle = useCallback((id: string) => {
@@ -188,7 +198,7 @@ export function OrdersPage() {
             return next;
         });
     }, []);
-    const allSelected = tab === 'working' && rows.length > 0 && selectedTrades.length === rows.length;
+    const allSelected = selectable.length > 0 && selectedTrades.length === selectable.length;
     const exitSelecting = useCallback(() => {
         setSelected(new Set());
         setSelecting(false);
@@ -285,16 +295,23 @@ export function OrdersPage() {
                 </div>
             )}
 
+            {/* 有其他通路的委託時，查詢只會回其中一筆（與桌面相同的提醒） */}
+            {scoped.some(isSharedOrder) && (
+                <div className={styles.noteWrap}>
+                    <InlineNote tone='warn' role='status' testId='orders-partial'>{SHARED_ORDERS_PARTIAL}</InlineNote>
+                </div>
+            )}
+
             {tab === 'deals' ? (
                 dealRows.length === 0 ? empty : <DealsList rows={dealRows} onOpen={setDetailId} />
             ) : rows.length === 0 ? empty : (
                 <ul className={styles.list}>
-                    {rows.map(t => (
+                    {rows.map((t, i) => (
                         <OrderRow
-                            key={t.order.id}
+                            key={orderRowKey(t, i)}
                             trade={t}
                             selecting={selectingWorking}
-                            selected={selected.has(t.order.id)}
+                            selected={!isSharedOrder(t) && selected.has(orderRowId(t))}
                             disabled={batchBusy}
                             onToggle={toggle}
                             onOpen={setDetailId}
@@ -316,8 +333,8 @@ export function OrdersPage() {
                                     type='button'
                                     className={styles.textButton}
                                     data-testid='orders-select-all'
-                                    disabled={batchBusy}
-                                    onClick={() => setSelected(allSelected ? new Set() : new Set(rows.map(t => t.order.id)))}
+                                    disabled={batchBusy || selectable.length === 0}
+                                    onClick={() => setSelected(allSelected ? new Set() : new Set(selectable.map(orderRowId)))}
                                 >
                                     {allSelected ? '全不選' : '全選'}
                                 </button>
@@ -375,7 +392,8 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
     const meta = useEsunOrderMeta(trade);
     const working = isWorkingTrade(trade);
     const avail = orderActionAvailability(trade, meta);
-    const id = trade.order.id;
+    const id = orderRowId(trade);
+    const locked = !avail.cancel; // 其他通路的委託：不能刪改，也不能勾選
     const sideText = trade.order.action === 'Buy' ? '買' : '賣';
     const label = instrumentText(trade.contract.code, useTradeName(trade));
     const showActions = working && !selecting;
@@ -384,10 +402,10 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
             type='button'
             className={showActions ? `${styles.rowMain} ${styles.rowMainWithActions}` : styles.rowMain}
             data-testid='order-row-main'
-            disabled={selecting && disabled}
+            disabled={selecting && (disabled || locked)}
             // 不用 aria-label：讓螢幕閱讀器讀出完整委託內容；選取模式以 aria-pressed 表示勾選狀態
             aria-pressed={selecting ? selected : undefined}
-            title={selecting ? undefined : '查看委託明細'}
+            title={selecting ? (locked ? SHARED_ORDER_REASON : undefined) : '查看委託明細'}
             onClick={() => (selecting ? onToggle(id) : onOpen(id))}
         >
             <OrderLines trade={trade} meta={meta} />
@@ -402,9 +420,9 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
                             type='checkbox'
                             className={styles.checkbox}
                             data-testid='order-select'
-                            aria-label={`選取 ${label} ${sideText}`}
+                            aria-label={`選取 ${label} ${sideText}${locked ? `（${SHARED_ORDER_REASON}）` : ''}`}
                             checked={selected}
-                            disabled={disabled}
+                            disabled={disabled || locked}
                             onChange={() => onToggle(id)}
                         />
                     </label>
@@ -416,7 +434,7 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
                 <div className={styles.rowActions} role='group' aria-label={`${label} ${sideText} 委託操作`}>
                     {avail.price && <Chip label='改價' testId='order-price-button' onClick={() => openOrderAction(id, 'price')} />}
                     {avail.qty && <Chip label='減量' testId='order-qty-button' onClick={() => openOrderAction(id, 'qty')} />}
-                    <Chip label='刪單' testId='order-cancel-button' className={styles.chipDanger} onClick={() => openOrderAction(id, 'cancel')} />
+                    <Chip label='刪單' testId='order-cancel-button' className={styles.chipDanger} disabled={locked} disabledReason={SHARED_ORDER_REASON} onClick={() => openOrderAction(id, 'cancel')} />
                 </div>
             )}
         </li>
@@ -479,12 +497,12 @@ const DealItem = memo(function DealItem({ row, onOpen }: { row: DealRow; onOpen:
     // 玉山重新讀取後的逐筆成交：券商只給委託時間，不可當成交時間顯示
     const untimed = !!row.deal && !row.aggregate && row.ts <= 0;
     return (
-        <li className={styles.row} data-testid='deal-row' data-trade-id={t.order.id}>
+        <li className={styles.row} data-testid='deal-row' data-trade-id={orderRowId(t)}>
             <button
                 type='button'
                 className={styles.dealRow}
                 title='查看委託明細'
-                onClick={() => onOpen(t.order.id)}
+                onClick={() => onOpen(orderRowId(t))}
             >
                 {/* 精簡兩行：(買) 名稱 代碼 … 時間／價 × 量 單位 … 帳戶（方向膠囊以 CSS order 排在最前） */}
                 <span className={styles.line}>
@@ -549,6 +567,7 @@ function CancelAllSheet({ open, working, onClose }: { open: boolean; working: Tr
     }, [open]);
 
     const groups = useMemo(() => groupByAccount(working), [working]);
+    const lockedCount = useMemo(() => working.filter(isSharedOrder).length, [working]);
 
     const confirm = async () => {
         if (busyRef.current) return;
@@ -590,6 +609,9 @@ function CancelAllSheet({ open, working, onClose }: { open: boolean; working: Tr
                         {groups.map(([key, g]) => <AccountItem key={key || 'unknown'} account={g.account} count={g.count} />)}
                     </ul>
                 </GroupedSection>
+                {lockedCount > 0 && (
+                    <InlineNote tone='warn' role='status' testId='cancel-all-locked'>其中 {fmtInt(lockedCount)} 筆不會刪除：{SHARED_ORDER_REASON}</InlineNote>
+                )}
                 <p className={styles.sheetNote}>
                     全部刪單涵蓋所有可交易帳戶，不受帳戶篩選限制；送出前會先向券商重新讀取委託，實際筆數以券商資料為準。
                 </p>
@@ -669,7 +691,7 @@ function BatchCancelSheet({ open, targets, onBusyChange, onSent, onClose }: Batc
     const confirm = async () => {
         if (busyRef.current) return;
         // 送出當下仍在未成交的勾選委託（滑動期間成交或已刪的略過；lib 送出前也會再驗證）
-        const batch = targets.filter(isWorkingTrade);
+        const batch = targets.filter(t => isWorkingTrade(t) && !isSharedOrder(t));
         if (batch.length === 0) {
             setFeedback('未送出：已選的委託都已不在未成交');
             setResetKey(k => k + 1);
@@ -723,8 +745,8 @@ function BatchCancelSheet({ open, targets, onBusyChange, onSent, onClose }: Batc
                         <p className={styles.sheetText} data-testid='batch-cancel-summary'>{results.summary}</p>
                         <GroupedSection>
                             <ul className={styles.resultList} data-testid='batch-cancel-results'>
-                                {results.items.map(r => (
-                                    <li key={r.trade.order.id} className={styles.resultItem} data-testid='batch-cancel-result' data-trade-id={r.trade.order.id} data-tone={r.tone}>
+                                {results.items.map((r, i) => (
+                                    <li key={orderRowKey(r.trade, i)} className={styles.resultItem} data-testid='batch-cancel-result' data-trade-id={orderRowId(r.trade)} data-tone={r.tone}>
                                         <span>
                                             <TradeName trade={r.trade} /> {r.trade.order.action === 'Buy' ? '買' : '賣'} {orderPriceText(r.trade)} · 剩餘 {fmtInt(remainingWorkingOrderQuantity(r.trade))} {orderUnitOf(r.trade)}
                                         </span>
@@ -748,8 +770,8 @@ function BatchCancelSheet({ open, targets, onBusyChange, onSent, onClose }: Batc
                         </GroupedSection>
                         <GroupedSection>
                             <ul className={styles.resultList} data-testid='batch-cancel-targets'>
-                                {targets.map(t => (
-                                    <li key={t.order.id} className={styles.resultItem}>
+                                {targets.map((t, i) => (
+                                    <li key={orderRowKey(t, i)} className={styles.resultItem}>
                                         <span>
                                             <span className={styles.side[t.order.action === 'Buy' ? 'Buy' : 'Sell']}>{t.order.action === 'Buy' ? '買' : '賣'}</span>
                                             {' '}<TradeName trade={t} /> {orderPriceText(t)} · 剩餘 {fmtInt(remainingWorkingOrderQuantity(t))} {orderUnitOf(t)}

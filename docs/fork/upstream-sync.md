@@ -86,7 +86,7 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 | `src/components/order-ticket.tsx` | 移除「切回買進時把融券改成現股」的 effect；買進提供「融券（回補）」；借券類買進保留選取並明確擋下說明；確認視窗帶 `credit`，動作名稱為「融券買進」 | 原本會靜默把融券改成現股，送出的是現股買進而不是回補 |
 | `src/components/flash-order.tsx`、`src/lib/flash-trigger.ts` | 股票的持有量只算與面板信用條件相同 cond 的列（`sameCondRows`）；持倉依 cond 分開顯示（`stockPositionGroups`）；現股面板遇到融券空單時顯示「現股買進不會回補融券」；融券面板的買邊為「融券買（回補）」 | 原本融券空單與現股合併成一個淨額：有空單時，現股買進會被判成「減倉」而不附保護；淨額為 0 時，持倉列整個消失 |
 | `src/lib/trigger-credit.ts`、`src/components/flash-order.tsx`（2026-11-11，上游 #399） | 觸價單的 Buy＋ShortSelling 改回傳 fork 專用的 `TRIGGER_CREDIT_TEXT.shortCover`（觸價單不支援融券回補，請直接下融券買進）；閃電融券面板的觸買欄另外停用（Row 的 `trigBuyBlock`、`placeTriggerAt` 的 sideBlock），限價／市價的融券買（回補）照常可送 | 上游 #399 讓觸價單帶信用條件，但以「融券只能賣」拒絕融券買進，用的是 `CREDIT_TEXT.shortBuy`；fork 已把這段文字改成借券說明（「回補融券空單請用融券買進」），訊息會自相矛盾，觸買欄也沒停用。兩個引擎都只收融券賣出，所以不開放回補觸價 |
-| `src/lib/trigger-engine.ts` `reserve()`（2026-11-11，上游 #399） | 已觸發觸價單的保留 key 對融資、融券進場單加後綴（`creditReserveSuffix`：`\|<cond>`）；現股單、現股當沖先賣與括號出場的 key 不變 | 上游所有觸發單共用 `環境\|帳戶\|代碼\|方向` 一個保留 key。融資賣出只賣融資餘額、融券賣出用借來的券，都不動現股庫存，卻會佔掉現股括號停損的可賣量，讓停損少送（「其餘 N 張未保護」），甚至整筆不送。現股當沖先賣不分開：當日沒買回時要以現股庫存交割，必須照樣佔量，否則會和現股停損一起超賣 |
+| `src/lib/trigger-engine.ts` `reserveKeyFor()`（2026-11-11 起；2026-12-22 改用上游寫法） | 融資、融券的保留 key 已由上游自己分開（`\|<cond>`），fork 的 `creditReserveSuffix` 移除。剩下的 fork 差異只有現股當沖先賣：上游給它獨立的 key，fork 讓它留在現股 key；`ExitRecord.daytradeShort` 標記這種出場，它的成交不算進庫存減少（`dealtUnder`、`unshownUnder`、`waitedLimit`） | 當沖先賣當日沒買回時要以現股庫存交割，在途時必須佔量，否則會和現股停損一起超賣；但成交後另開空單列、現股庫存沒有減少，等待中的停損不能因此少送 |
 
 同一批修正也改了持倉面板平倉、全平、`placeStockExitByShares` 與成交投影（`src/components/bottom-dock-positions.tsx`、`src/lib/conditional/flatten.ts`、`src/lib/trade.ts`、`src/lib/portfolio-projection.ts`），讓信用部位能用正確的條件平倉並套用成交。合併時同樣要保留。
 測試時序修正（2026-11-08，使用者同意修改上游測試檔）：`src/components/candle-chart-order.test.tsx` 的兩個信用條件案例在 CI 負載高時常失敗——「融券／借券只能賣」點價後沒等下單函式被呼叫就讀參數，改為先 `vi.waitFor` 等到呼叫；「融券買進查無空單」的 `withTradingState` 改為整個檔案只在第一次換成帶 `getTradingState` 的 mock、之後不再換回（原本每個測試結束時 `vi.doMock` 換回、下一個再換過去，CI 負載高時動態 `import()` 會取到換回的那份：`No "getTradingState" export is defined on the mock`），並先載入一次。合併上游時保留這兩處（上游若自行修正則以上游為準）。
@@ -94,6 +94,34 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 相關測試：`src/lib/odd-lot.test.ts`、`src/lib/trade-credit.test.ts`、`src/lib/credit-eligibility.test.ts`、`src/lib/chart-order-settings.test.ts`、`src/lib/flash-trigger.test.ts`、`src/components/order-ticket-credit.test.tsx`、`src/components/flash-order-credit.test.tsx`、`src/components/flash-order-short-cover.test.tsx`、`src/components/flash-order-cost.test.tsx`；2026-11-11 起另有 `src/lib/trigger-credit.test.ts`、`src/lib/trigger-background.test.ts`、`src/components/flash-order-trigger-credit.test.tsx`（三處融券觸買改為 fork 文字）與 `src/lib/bracket.test.ts` 的「fork：」案例。上游若改寫這些規則，這些測試應該會失敗；不要直接改回上游的預期。
 
 ## 同步紀錄
+
+### 2026-12-22（上游 362 個提交，Sinotrade v0.1.65、v0.1.66 與其後未發行的修正：自選清單改版與庫存清單、即時成交量修正、保護單等待機制、期貨共用編號委託、NASDAQ 指數）
+
+- 上游 `3fcd0c2d`（前次為 `19c2c799`），15 個衝突檔，解法已由 rerere 記錄。`AGENTS.md` 維持不收。
+- **衝突解法**（原則照舊：上游修改完整保留，再補回 fork 掛鉤）：
+  - `src/lib/trigger-engine.ts`：採上游的 `reserveKeyFor` 與「口數被保留時等待」機制；現股當沖先賣留在現股 key（見上方缺陷表）。
+  - `src/lib/conditional/flatten.ts`：採上游的 `sendClose(…, beforeSend)`、讀取時限與成交後重查；保留 fork 的信用部位整張檢查與 `orderCond`。
+  - `src/lib/trading-state.ts`、`src/lib/chart-fills.ts`：列鍵改用上游 `orderRowId`；保留 `esunCacheUpsertRow`、`esunTimedDeals`。
+  - `src/hooks/use-query.ts`：上游的 `dropped` 與 fork 的 `version`／`accountScoped` 並存。
+  - `src/hooks/use-watchlist.ts`：採上游 `removeMembers`；`removeSymbol` 仍回傳成功與否（手機依賴）。
+  - `src/components/bottom-dock-*.tsx`、`flash-order.tsx`、`conditional-dialogs.tsx`、`src/lib/shioaji.ts`、`order-projection.ts`：上游改動與玉山、信用掛鉤並存。
+- **這次新增的 fork 接點**（下次合併要保留）：
+  - `src/lib/order-projection.ts`：玉山減量回報的「這次減量」為 0、剩餘量與本地列相符時視為已套用（委託讀取早於補送的 ACK）；玉山興櫃（`IntradayOdd`，以股計）不套用上游的興櫃整股排除。
+  - `src/lib/esun/report-adapter.ts`：`UpdateQty` 的 `order_quantity` 改為不含成交的剩餘量，與上游新定義相同，部分成交後的減量因此可以投影。
+  - `src/lib/shioaji.ts` `cancelVerifiedOrder` → `src/lib/esun/dispatch.ts`：玉山刪單也帶 `readTimeoutMs`，全平並取消不會被玉山查詢拖住。
+  - `vite.fork.config.ts` `addSharedShellGroup`：手機與桌面首屏都會載入的 `src` 模組合成一個 `shell-shared` chunk。
+- **手機版跟進**：
+  - 上游移除舊 sidecar 的美股延長時段退路，手機圖表同步移除。
+  - 其他通路共用編號（`seqno` 為 `000000`）的期貨委託：以 `orderRowId` 分列；不能在手機刪改，並寫明原因。
+  - K 線與走勢的即時量改用累計成交量計算（`chart-live-bars.ts` 的 `liveTradeVolume`），與桌面相同。
+  - 桌面加入自選的美股指數（`US:IND:COMP`）在手機自選正確顯示報價；仍不能開圖。
+- **首屏體積**：合併後 308,034 bytes，超過 307,200 的上限；`shell-shared` 讓小檔合併壓縮後降到 300,431 bytes，桌面首屏也少約 8 KB。
+- **部署**：`SHIOAJI_VERSION` 仍為 1.8.1，`server/`、`deploy/`、`Dockerfile` 沒有改，只需要重建 web；nginx 不用改（新的查詢都在 `/api/v1/` 下，公司標誌由瀏覽器直接向公開網站下載，CSP 沒有限制圖片來源）。
+  - 上游新增沒有雜湊的 `public/approval-boot-guard.js`，照既有規則走 no-cache；`deploy/test_nginx_template.py` 改為不要求 `public/` 的 JS 帶雜湊。
+- **已知、未修**：同一檔有兩張以上現股當沖先賣在途時，停損可能在第一張結束後就先送出當下可賣的張數，其餘由通知提示未受保護（上游的部分送出規則）。
+- **檢查**：`tsc -b` 通過；vitest 全套通過（手機以外 584 檔 9,952 項，手機 202 檔 2,696 項）；玉山 bridge 與 `deploy/` 的 Python 測試通過；`docker compose config -q` 通過；三個入口建置成功。
+  - 假資料瀏覽器實測：手機 390 寬深色字級 1、360 寬淺色字級 1.3 的八個畫面沒有水平溢出與例外；桌面新版標準看盤正常載入。
+  - 還沒測：真實行情下的即時成交量與美股指數報價、真實的其他通路委託、實機。
 
 ### 2026-12-13（上游 295 個提交，Sinotrade v0.1.62～v0.1.64：中性配色、K 線停損停利 OCO、美股夜盤、日虧上限下的平倉、語音播報、Shioaji 1.8.0 → 1.8.1）
 
@@ -284,7 +312,7 @@ pnpm install --frozen-lockfile
 pnpm exec tsc -b
 pnpm exec vitest run
 python -m unittest server.test_esun_trade_server -v
-python -m unittest discover -s deploy -p 'test_*.py' -v
+python -m unittest discover -s deploy -p 'test_*.py' -v   # 先建置並設 SHIOAJI_WEB_DIST，否則建置輸出的快取檢查會略過
 docker compose config -q
 docker build --target esun-bridge -t shioaji-pro-esun-bridge:sync .
 docker build --target shioaji     -t shioaji-pro-sinopac:sync .

@@ -411,6 +411,10 @@ def _dist_dir() -> str:
     return os.environ.get("SHIOAJI_WEB_DIST") or os.path.join(REPO_ROOT, "dist")
 
 
+def _public_files() -> set[str]:
+    return set(os.listdir(PUBLIC_DIR)) if os.path.isdir(PUBLIC_DIR) else set()
+
+
 _ASSET_REF_RE = re.compile(r'(?:src|href)="/?([^"?#:]+\.(?:js|mjs|css))"')
 
 
@@ -437,7 +441,9 @@ class BuildOutputLongCacheTest(unittest.TestCase):
         return out
 
     def test_every_js_and_css_is_long_cached(self) -> None:
-        assets = [f for f in self._files() if f.endswith((".js", ".mjs", ".css"))]
+        # public/ 原樣複製的檔案沒有雜湊（例如 approval-boot-guard.js），由 test_unhashed_outputs_are_not_long_cached 檢查
+        public = _public_files()
+        assets = [f for f in self._files() if f.endswith((".js", ".mjs", ".css")) and f not in public]
         self.assertTrue(assets)
         for rel in assets:
             self.assertRegex("/" + rel, self.regex, rel)
@@ -446,13 +452,15 @@ class BuildOutputLongCacheTest(unittest.TestCase):
         for page in self.pages:
             refs = _ASSET_REF_RE.findall(_read(page))
             with self.subTest(page=os.path.basename(page)):
-                self.assertTrue(refs)
+                hashed = [rel for rel in refs if rel not in _public_files()]
+                self.assertTrue(hashed)
                 for rel in refs:
                     self.assertTrue(os.path.isfile(os.path.join(self.dist, rel)), rel)
+                for rel in hashed:
                     self.assertRegex("/" + rel, self.regex, rel)
 
     def test_unhashed_outputs_are_not_long_cached(self) -> None:
-        public = set(os.listdir(PUBLIC_DIR)) if os.path.isdir(PUBLIC_DIR) else set()
+        public = _public_files()
         for rel in self._files():
             name = os.path.basename(rel)
             if name in public or name.endswith((".html", ".webmanifest")):

@@ -74,9 +74,13 @@ import {
     type LimitStyle,
 } from '../lib/limit-style-prefs';
 import {
+    setChartCrosshairFree,
     setChartHoverPricePick,
+    useChartCrosshairFree,
     useChartHoverPricePick,
 } from '../lib/chart-price-prefs';
+import { setChartBucketAnchor, useChartBucketAnchor } from '../lib/chart-interval';
+import { BUCKET_ANCHOR_HINT, BUCKET_ANCHOR_LABEL } from './chart-interval-picker';
 import { setDepthClickFlash, useDepthClickFlash } from '../lib/depth-flash-prefs';
 import {
     isAgentHarnessEnabled,
@@ -91,6 +95,10 @@ import { Orb } from './orb';
 import * as hud from './hud-header.css';
 import * as panel from './panel.css';
 import * as styles from './settings-dialog.css';
+import { fmtInt, fmtNum, fmtSigned } from '../lib/utils/format';
+import { setNumberGrouping, useNumberGrouping } from '../lib/number-format-prefs';
+import { Switch, Segmented } from '../ui';
+import { useWatchPrefs, writeWatchPrefs } from '../lib/watchlist-prefs';
 
 const MODE_OPTIONS: { key: ThemeMode; label: string }[] = [
     { key: 'dark', label: '深色' },
@@ -104,7 +112,7 @@ const CONVENTION_OPTIONS: { key: Convention; label: string }[] = [
 ];
 
 const LIMIT_STYLE_OPTIONS: { key: LimitStyle; label: string; title: string }[] = [
-    { key: 'block', label: '數字區色塊', title: '價格與漲跌兩行包成實心色塊、白字' },
+    { key: 'block', label: '數字區色塊', title: '成交到漲跌幅包成實心色塊、白字' },
     { key: 'tint', label: '淡底＋色條', title: '整列淡淡的漲跌色底，右緣一條實色色條' },
     { key: 'solid', label: '整列實心', title: '整列實心漲跌色、白字' },
     { key: 'none', label: '不標示', title: '到漲跌停不加任何標示' },
@@ -139,9 +147,33 @@ const TABS: { key: SettingsTab; label: string; icon: React.ReactNode }[] = [
     { key: 'layout', label: '版面', icon: <LayoutGrid size={13} /> },
 ];
 
+// 數字千分位：純顯示設定，放在字級後面（兩者都會改變數字欄的寬度）。
+// 預覽用 format.ts 的函式產生，關掉時立刻變成不分組
+function NumberFormatSetting() {
+    const grouping = useNumberGrouping();
+    return (
+        <>
+            <span className={hud.settingLabel}>數字格式 Number Format</span>
+            <div className={hud.switchRow}>
+                <span className={hud.switchLabel}>數字千分位</span>
+                <Switch checked={grouping} label='數字千分位' onChange={setNumberGrouping} />
+            </div>
+            <div className={hud.convPreview} data-testid='number-format-preview'>
+                <span>{fmtInt(23456)}</span>
+                <span>{fmtInt(1234567)} 股</span>
+                <span className={panel.dirText.up}>{fmtSigned(1250, 0)}</span>
+            </div>
+            <span className={hud.emptyHint}>
+                預設開啟。套用到所有面板的價格、指數、漲跌、量、金額與損益；輸入框、圖表價格軸與語音播報一律不加千分位。
+            </span>
+        </>
+    );
+}
+
 function AppearanceSection() {
     const settings = useThemeSettings();
     const limitStyle = useLimitStyle();
+    const { flash } = useWatchPrefs('');
     const toastScale = useToastScale();
     const headerItems = useHeaderItems();
     return (
@@ -203,6 +235,9 @@ function AppearanceSection() {
                     </button>
                 ))}
             </div>
+            <span className={hud.settingLabel}>自選清單閃動</span>
+            <Segmented label="自選清單閃動" value={flash} onChange={value => writeWatchPrefs({ flash: value })}
+                options={[{ value: 'row', label: '整列閃' }, { value: 'price', label: '只閃成交' }, { value: 'none', label: '不閃' }]} />
             <span className={hud.settingLabel}>字級 Font Size</span>
             <div className={hud.settingGroup}>
                 {(
@@ -223,6 +258,7 @@ function AppearanceSection() {
                     </button>
                 ))}
             </div>
+            <NumberFormatSetting />
             <span className={hud.settingLabel}>通知大小 Toast Size</span>
             <div className={hud.settingGroup}>
                 {(
@@ -495,6 +531,7 @@ export function AccountsSection() {
 function RiskSection() {
     const risk = useRiskSettings();
     const hoverPricePick = useChartHoverPricePick();
+    const crosshairFree = useChartCrosshairFree();
     const depthClickFlash = useDepthClickFlash();
     const usPnlSession = useUsPnlSession();
     const dailyPnl = getDailyPnl();
@@ -544,7 +581,7 @@ function RiskSection() {
             </div>
             <span className={hud.emptyHint}>
                 目前當日損益估算：
-                {maskMoney(Math.round(dailyPnl).toLocaleString(), privMoney)}
+                {maskMoney(fmtNum(Math.round(dailyPnl)), privMoney)}
                 （持倉未實現＋期貨平倉）
                 <br />
                 停損/停利觸價單不受風控封鎖。
@@ -607,6 +644,18 @@ function RiskSection() {
             </div>
             <span className={hud.emptyHint}>
                 {'預設關閉，避免游標掃過圖表時改寫已填好的委託價；關閉時仍可點擊 K 線圖或五檔帶價。'}
+            </span>
+            <div className={hud.switchRow}>
+                <span
+                    className={hud.switchLabel}
+                    title='K 線圖十字線的橫線與價格標籤停在游標所在價位，不吸到 K 棒收盤價'
+                >
+                    十字線自由移動
+                </span>
+                <Switch checked={crosshairFree} label='十字線自由移動' onChange={setChartCrosshairFree} />
+            </div>
+            <span className={hud.emptyHint}>
+                {'預設關閉：十字線橫線吸到 K 棒收盤價。開啟後停在游標所在價位，價格標籤依跳動點顯示，就是點下去帶入的價格。'}
             </span>
             <span className={hud.settingLabel}>五檔點價 Depth Price</span>
             <div className={hud.switchRow}>
@@ -685,8 +734,15 @@ function RiskSection() {
 
 export function QuotesSection() {
     const detail = useUsTickDetail();
+    const bucketAnchor = useChartBucketAnchor();
     return (
         <>
+            <span className={hud.settingLabel}>K 線 Candles</span>
+            <div className={hud.switchRow}>
+                <span className={hud.switchLabel}>{BUCKET_ANCHOR_LABEL}</span>
+                <Switch checked={bucketAnchor === 'session'} label={BUCKET_ANCHOR_LABEL} onChange={(on) => setChartBucketAnchor(on ? 'session' : 'clock')} />
+            </div>
+            <span className={hud.emptyHint}>{BUCKET_ANCHOR_HINT}（K 線週期選單的「管理常用週期…」是同一個設定。）</span>
             <span className={hud.settingLabel} id='us-tick-detail-label'>美股成交資料</span>
             <div className={styles.radioList} role='radiogroup' aria-labelledby='us-tick-detail-label'>
                 {US_TICK_DETAIL_OPTIONS.map((o) => (

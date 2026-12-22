@@ -6,11 +6,12 @@ describe('product-key', () => {
     it('rowKeyOf：台股裸代碼、美股 US:CODE', () => {
         expect(rowKeyOf({ code: '2330', region: undefined })).toBe('2330');
         expect(rowKeyOf({ code: 'aapl', region: 'US' })).toBe('US:AAPL');
+        expect(rowKeyOf({ code: 'COMP', region: 'US', security_type: 'IND' })).toBe('US:IND:COMP');
     });
 
     it('isValidProductKey：台股白名單與美股鍵', () => {
         for (const ok of ['2330', 'TXFR1', 'TXO22000L6', 'US:AAPL', 'US:BRK.B', 'US:BF-B', `US:A${'B'.repeat(15)}`]) expect(isValidProductKey(ok)).toBe(true);
-        for (const bad of ['', 'US:', 'US:aapl', 'US:1ABC', 'US:../x', 'US:AMPX+', `US:A${'B'.repeat(16)}`, '23 30', '1'.repeat(33)]) expect(isValidProductKey(bad)).toBe(false);
+        for (const bad of ['', 'US:', 'US:aapl', 'US:1ABC', 'US:../x', 'US:AMPX+', 'US:IND:COMP', `US:A${'B'.repeat(16)}`, '23 30', '1'.repeat(33)]) expect(isValidProductKey(bad)).toBe(false);
     });
 
     it('isValidProductCode 只認裸代碼', () => {
@@ -24,6 +25,7 @@ describe('product-key', () => {
         expect(normalizeProductKey('US:brk.b')).toBe('US:BRK.B');
         expect(normalizeProductKey('2330')).toBe('2330');
         expect(normalizeProductKey('txfr1')).toBe('txfr1');
+        expect(normalizeProductKey('US:IND:COMP')).toBeNull();
         expect(normalizeProductKey('US:')).toBeNull();
         expect(normalizeProductKey('US:../x')).toBeNull();
         expect(normalizeProductKey(`US:${'A'.repeat(17)}`)).toBeNull();
@@ -32,6 +34,7 @@ describe('product-key', () => {
 
     it('displayCode 與 isUsKey', () => {
         expect(displayCode('US:AAPL')).toBe('AAPL');
+        expect(displayCode('US:IND:COMP')).toBe('COMP');
         expect(displayCode('2330')).toBe('2330');
         expect(isUsKey('US:AAPL')).toBe(true);
         expect(isUsKey('2330')).toBe(false);

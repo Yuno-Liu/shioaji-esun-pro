@@ -120,7 +120,7 @@ describe('委託分頁的玉山列', () => {
         expect(cancel.props.disabled).toBe(false);
         mocks.cancel.mockResolvedValue(trade('R0001', 'RSV1', ESUN, 'Cancelled'));
         await act(async () => { await cancel.props.onClick({ stopPropagation: vi.fn() }); });
-        expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('R0001');
+        expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith('R0001', { waitForUpdate: { onWaiting: expect.any(Function) } });
     });
 
     it('預約來源但已取得委託書號：保留預約徽章，提供改價、改量與 CANCEL', async () => {
@@ -196,7 +196,7 @@ describe('改價／改量錯誤通知', () => {
         await act(async () => view!.root.findByType('input').props.onKeyDown({ key: 'Enter' }));
     }
 
-    it.each([['price', '51', '改價未送出'], ['qty', '1', '改量未送出']] as const)('%s：mutationNotStarted 時標題為未送出、內文為錯誤訊息', async (field, value, title) => {
+    it.each([['price', '51', '未送出改價'], ['qty', '1', '未送出減量']] as const)('%s：mutationNotStarted 時標題為未送出、內文為錯誤訊息', async (field, value, title) => {
         (field === 'price' ? mocks.price : mocks.qty).mockRejectedValue(Object.assign(new Error('合成：主視窗才能送出'), { mutationNotStarted: true }));
         await submitEditor(field, value);
         expect(mocks.notify).toHaveBeenCalledWith({ kind: 'err', title, body: '合成：主視窗才能送出' });

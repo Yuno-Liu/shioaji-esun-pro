@@ -15,7 +15,7 @@ import { notify } from '../lib/trade';
 import type { ContractInfo } from '../lib/types/contract';
 import type { Snapshot } from '../lib/types/market';
 import { todayStr } from '../lib/utils/date';
-import { fmtPrice } from '../lib/utils/format';
+import { fmtNum, fmtPrice } from '../lib/utils/format';
 import * as styles from './derivative-explorer.css';
 import { AsyncStatus } from './async-status';
 import { CatalogRetryAlert } from './catalog-retry-alert';
@@ -44,7 +44,7 @@ export function WarrantPanel({
     onAdd,
 }: {
     onPick: (code: string) => void;
-    onAdd: (contract: ContractInfo) => Promise<unknown>;
+    onAdd?: (contract: ContractInfo) => Promise<unknown>;
 }) {
     const [underlying, setUnderlying] = useState<StockMeta | null>(null);
     const [contracts, setContracts] = useState<ContractInfo[]>([]);
@@ -182,7 +182,7 @@ export function WarrantPanel({
                 <span>
                     現貨 {underlyingQuote ? fmtPrice(underlyingQuote.close) : '—'}
                 </span>
-                <span>{contracts.length.toLocaleString()} 檔發行中</span>
+                <span>{fmtNum(contracts.length)} 檔發行中</span>
                 <span>顯示最接近條件的 {filtered.length} 檔</span>
                 {!contractsReady && filtered.length > 0 && <span>更新完成後可選取</span>}
             </div>
@@ -279,10 +279,10 @@ export function WarrantPanel({
                                                 className={styles.iconButton}
                                                 title='加入目前自選清單'
                                                 aria-label={`將 ${contract.code} 加入自選`}
-                                                disabled={!contractsReady}
+                                                disabled={!contractsReady || !onAdd}
                                                 onClick={(event) => {
                                                     event.stopPropagation();
-                                                    if (!contractsReady || getProductCatalogVersion() !== version) return;
+                                                    if (!onAdd || !contractsReady || getProductCatalogVersion() !== version) return;
                                                     void onAdd(contract)
                                                         .then(() =>
                                                             notify({

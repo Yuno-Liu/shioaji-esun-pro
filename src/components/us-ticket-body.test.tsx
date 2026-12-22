@@ -152,7 +152,7 @@ it('market orders are Sell only: Buy disables 市價 and switching to Buy resets
     await act(async () => { await btn(/買進下單/)!.props.onClick(); });
     await act(async () => { await btn(/確認買進/)!.props.onClick(); });
     expect(m.place.mock.calls[0]![1]).toMatchObject({ action: 'Buy', price_type: 'LMT' });
-    expect(all()).toContain('美股 Beta：只能整股；買進只能限價，市價只能賣出；ATC 只能限價；改價會先刪單再重下。');
+    expect(all()).toContain('美股下單：只能整股；買進只能限價，市價只能賣出；ATC 只能限價；改價會先刪單再重下。');
 });
 
 it('sends a Sell market order with price "0"', async () => {
@@ -176,7 +176,7 @@ it('arms then places a US-only order with {code, exchange}', async () => {
     await act(async () => { await btn(/確認買進/)!.props.onClick(); });
     expect(m.place).toHaveBeenCalledTimes(1);
     const [contract, order, account] = m.place.mock.calls[0]!;
-    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ' });
+    expect(contract).toEqual({ code: 'AAPL', exchange: 'NASDAQ', security_type: 'STK' });
     expect(order).toEqual({ action: 'Buy', price: '229.5', quantity: 3, price_type: 'LMT', time_in_force: 'DAY' });
     for (const k of ['order_lot', 'order_cond', 'daytrade_short', 'custom_field']) expect(order).not.toHaveProperty(k);
     expect(account.account_type).toBe('H');

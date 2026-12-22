@@ -52,8 +52,6 @@ describe('fetchMobileChartHistory：美股', () => {
         expect(k.datetime).toEqual(['2026-11-24T09:31:00', '2026-11-24T09:32:00', '2026-11-24T09:33:00']);
         expect(k.Close).toEqual(REAL.Close);
         expect(k.Volume).toEqual(REAL.Volume);
-        // 一般盤沒有 usExtendedHistory 旗標
-        expect(k.usExtendedHistory).toBeUndefined();
     });
 
     it('快取分組區分 usExtended：同 revision 的一般盤與含盤前盤後各查一次；含盤前盤後帶 sessions', async () => {
@@ -64,19 +62,12 @@ describe('fetchMobileChartHistory：美股', () => {
         expect(m.apiPost).toHaveBeenCalledTimes(2);
         expect(bodies()[0]!.sessions).toBeUndefined();
         expect(bodies()[1]!.sessions).toEqual(['Overnight', 'PreMarket', 'Regular', 'AfterHours']);
-        expect(a.usExtendedHistory).toBeUndefined();
-        expect(b.usExtendedHistory).toBe(true);
+        expect(a).not.toBe(b);
         expect(cachedHistoryCountForTest()).toBe(2);
         // 同組、同 revision：沿用（不再查詢）
         await fetchMobileChartHistory(aapl, 's', 'e', { revision: 7, usExtended: true });
         await fetchMobileChartHistory(aapl, 's', 'e', { revision: 7, usExtended: false });
         expect(m.apiPost).toHaveBeenCalledTimes(2);
-    });
-
-    it('舊 sidecar 忽略 sessions（回應沒有 Session 欄）：usExtendedHistory=false', async () => {
-        m.apiPost.mockResolvedValue(REAL);
-        const k = await fetchMobileChartHistory(aapl, 's', 'e', { revision: 1, usExtended: true });
-        expect(k.usExtendedHistory).toBe(false);
     });
 
     it('日 K：90 天依序分 3 段（每段最多 30 天），不帶 sessions', async () => {

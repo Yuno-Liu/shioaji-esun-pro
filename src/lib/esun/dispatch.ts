@@ -218,7 +218,9 @@ async function readThroughThrottle<T>(read: () => Promise<T>): Promise<T> {
 export async function cancelEsunOrder(
     before: Trade,
     account: Account,
-    opts: { beforeSend?: () => void; batch?: CancelBatchMember; agentInitiated?: boolean } = {},
+    opts: { beforeSend?: () => void; batch?: CancelBatchMember; agentInitiated?: boolean;
+        /** 每次確認回讀最多等多久（全平並取消用；不給就不限） */
+        readTimeoutMs?: number } = {},
 ): Promise<Trade> {
     refuseAgent(opts.agentInitiated);
     assertDispatchable(account);
@@ -241,7 +243,7 @@ export async function cancelEsunOrder(
         readTrades: refresh => readThroughThrottle(() => esunTradeService.fetchTrades(account, refresh)),
         readHealth: async () => esunCacheHealth(),
         batch: opts.batch,
-    });
+    }, { readTimeoutMs: opts.readTimeoutMs });
     return markConfirmedCancellation({ ...trade, account });
 }
 

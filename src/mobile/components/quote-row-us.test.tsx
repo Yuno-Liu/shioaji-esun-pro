@@ -49,8 +49,9 @@ afterEach(async () => {
 });
 
 describe('marketTag／tradableContract：美股', () => {
-    it('region US →「美」、不可下單；台股不變', () => {
+    it('region US →「美」（指數「指」）、不可下單；台股不變', () => {
         expect(marketTag({ security_type: 'STK', exchange: 'NASDAQ', region: 'US' })).toBe('美');
+        expect(marketTag({ security_type: 'IND', exchange: 'NASDAQ', region: 'US' })).toBe('指');
         expect(marketTag({ security_type: 'STK', exchange: 'TSE' })).toBe('市');
         expect(tradableContract({ security_type: 'STK', region: 'US' })).toBe(false);
         expect(tradableContract({ security_type: 'STK' })).toBe(true);

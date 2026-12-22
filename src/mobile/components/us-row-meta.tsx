@@ -11,7 +11,7 @@ import { fmtUsPrice } from '../../lib/us/decimal';
 import type { UsSnapshot } from '../../lib/us/us-history';
 import type { UsClock, UsExtLine } from '../../lib/us/us-session-view';
 import { fmtPct } from '../../lib/utils/format';
-import { usRowView, type UsRowView } from '../lib/us-row-view';
+import { usIndexRowView, usRowView, type UsRowView } from '../lib/us-row-view';
 import * as styles from '../styles/watchlist.css';
 
 export const US_SUSPENDED_LABEL = '暫停交易';
@@ -35,14 +35,15 @@ function UsExtChip({ ext, testId }: { ext: UsExtLine; testId: string }) {
     );
 }
 
-/** 美股列的整列顯示：usRowView＋延長時段晶片與暫停交易徽章 */
+/** 美股列的整列顯示：usRowView＋延長時段晶片與暫停交易徽章；指數（US:IND:COMP）讀 quote.index，沒有晶片與徽章 */
 export function usWatchRowView(
-    contract: Pick<ContractInfo, 'us_reference' | 'reference_date' | 'trading_suspended'>,
+    contract: Pick<ContractInfo, 'us_reference' | 'reference_date' | 'trading_suspended'> & Partial<Pick<ContractInfo, 'security_type' | 'reference'>>,
     quote: PriceQuoteState | undefined,
     snap: UsSnapshot | undefined,
     clock: UsClock,
     testPrefix = 'watch',
 ): UsRowView {
+    if (contract.security_type === 'IND') return usIndexRowView(contract, quote?.index, snap);
     const view = usRowView(contract, quote?.tick, snap, clock);
     const suspended = contract.trading_suspended === true;
     const notes = [
