@@ -262,7 +262,7 @@ describe('Dual-Broker Integration & Dispatch', () => {
 
         it('records the day-trade short flag of an E.SUN order like the SinoPac path', async () => {
             const res = await placeStockOrder({ ...stockContract, day_trade: 'Yes' } as ContractBase, limitBuy(1, { action: 'Sell', daytrade_short: true }), esunStockAccount);
-            expect(stockOrderConditions(esunStockAccount, { seqno: res.order.seqno, ordno: res.order.ordno })).toEqual({ cond: 'Cash', daytradeShort: true });
+            expect(stockOrderConditions(esunStockAccount, { id: res.order.id, seqno: res.order.seqno, ordno: res.order.ordno })).toEqual({ cond: 'Cash', daytradeShort: true });
         });
 
         it('refuses an E.SUN account that left the account list (same gate as sendOrderMutation)', async () => {
@@ -392,6 +392,25 @@ describe('Dual-Broker Integration & Dispatch', () => {
             expect(takeMutationIntent(placed.order.id)).toEqual({ kind: 'qty', quantity: 4 });
             const [row] = await esunTradeService.fetchTrades(esunStockAccount, true);
             expect(row!.order.quantity - row!.status.cancel_quantity).toBe(1);
+        });
+
+        it('a reduction with an unknown result locks the order: the same reduction is not sent twice', async () => {
+            const placed = await place(5);
+            m.trades = [placed];
+            const send = vi.spyOn(esunTradeService, 'updateOrderQty').mockRejectedValue(Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true }));
+            await expect(updateOrderQty(placed.order.id, 2)).rejects.toThrow('timeout');
+            await expect(updateOrderQty(placed.order.id, 2)).rejects.toMatchObject({ mutationNotStarted: true });
+            expect(send).toHaveBeenCalledTimes(1);
+            send.mockRestore();
+        });
+
+        it('a refused E.SUN order stays Failed: the SinoPac "result unknown" texts are not applied', async () => {
+            const placed = await place(1);
+            const failed = { ...placed, status: { ...placed.status, status: 'Failed' as const, msg: '忙線中' } };
+            const reads = vi.spyOn(esunTradeService, 'fetchTrades').mockResolvedValue([failed]);
+            const rows = await fetchTrades('S', esunStockAccount, { refresh: true });
+            expect(rows[0]!.status).toBe(failed.status);
+            reads.mockRestore();
         });
 
         it('records the price intent and blocks odd-lot price changes', async () => {

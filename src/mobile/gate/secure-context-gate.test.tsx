@@ -16,6 +16,7 @@ const m = vi.hoisted(() => ({
     fillSoundMounts: 0,
     wakeLockMounts: 0,
 }));
+vi.mock('../../lib/contract-refresh', () => ({ startContractRefresh: () => undefined }));
 vi.mock('../../lib/boot', () => ({ bootstrap: m.bootstrap }));
 // useThemeSettings：殼層的 useHtmlAttributes 讀字級寫入 html[data-sj-font-scale]（設計規格 §6.6）
 vi.mock('../../lib/theme-store', () => ({ initTheme: m.initTheme, useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: 1 }) }));

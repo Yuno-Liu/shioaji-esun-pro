@@ -95,6 +95,30 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 ## 同步紀錄
 
+### 2026-12-23（上游 270 個提交，Sinotrade v0.1.67：沒收到回覆的委託改為「結果不確定」、流量用完的說明、環境未知時不送單、Windows 安裝程式）
+
+- 上游 `e68d8207`（前次為 `3fcd0c2d`），11 個衝突檔，解法已由 rerere 記錄。
+- **衝突解法**：
+  - `src/components/hud-header.tsx`：保留 fork 的 `HeaderEnvMenu`，不用上游的 `ServerModeBadge`。兩者都讀 `server-info-store`；未知時 fork 顯示「環境未知」。
+  - `src/components/order-ticket.tsx`：保留 `OrderRoutingBadge`；永豐路由在模式未知時不送單，玉山路由看自己的環境。
+  - `src/lib/order-projection.ts`：採上游 `isRefusalReport`，保留 `esunReserved`。
+  - `src/lib/trading-state.ts` `mergeOrders`：status 完整時沿用同一個物件（玉山列的旗標以它為鍵），再加上游的 `released`。
+  - 其餘檔案兩邊的修改並存。
+- **這次新增的 fork 接點**（下次合併要保留）：
+  - `src/lib/order-status-label.ts` `isIdNotBookNo`：上游把「書號與 id 相同」當成還沒有書號；玉山一般委託就是以 5 碼書號當 id，剛好 5 碼時算真的書號。`hasOrderNo`、`shared-order.ts` 的 `bookNo` 都用它。
+  - `src/lib/shioaji.ts` `updateOrderQty`：玉山也經過 `guardQtyChange`，減量結果不明時不能再減同一筆。
+  - `src/lib/shioaji.ts` `fetchTrades`：玉山列不套用 `withUnknownResult`（那些代碼與文字是永豐的）。
+  - `src/lib/trading-state.ts` `dropOtherModeAccounts`：永豐切換模擬／正式時，玉山的委託與持倉照留。
+  - `src/lib/esun/dispatch.ts`：`noteStockOrderConditions` 帶 `id`，預約單才對得上。
+  - `src/components/esun-order-meta.tsx` `mutationErrorNotice`：`orderRefused` 顯示「被拒」與原因。
+- **手機版跟進**：
+  - 上游把商品異動重讀從 `use-watchlist` 移到 `src/main.tsx`，手機改在 `src/mobile/start.ts` 呼叫 `startContractRefresh()`；少了它，期貨夜盤前的參考價與漲跌停不會更新。
+  - 結果不明但有編號的委託列入「未成交」、畫委託線、可以刪單；狀態文字改用 `orderRowStatusLabel`。
+  - 新單結果不明且有編號時，平倉佔量交給那一列，不重複計算。
+- **首屏體積**：301,717 → 322,605 bytes，主要是委託結果規則與括號單回報模組；上限由使用者放寬為 1,024,000 bytes（`scripts/check_mobile_budget.py`）。
+- **行為改變**：永豐伺服器的模式未知時，玉山的平倉與改價也會先等確認，確認不了就不送；刪單與減量不受影響。
+- **部署**：`SHIOAJI_VERSION` 仍為 1.8.1，`server/`、`deploy/`、`Dockerfile`、compose 沒有改，只需要重建 web。
+
 ### 2026-12-22（上游 362 個提交，Sinotrade v0.1.65、v0.1.66 與其後未發行的修正：自選清單改版與庫存清單、即時成交量修正、保護單等待機制、期貨共用編號委託、NASDAQ 指數）
 
 - 上游 `3fcd0c2d`（前次為 `19c2c799`），15 個衝突檔，解法已由 rerere 記錄。`AGENTS.md` 維持不收。

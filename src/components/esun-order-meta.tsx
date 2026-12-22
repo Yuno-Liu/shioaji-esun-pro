@@ -93,5 +93,9 @@ export function mutationErrorNotice(err: unknown, verb: string): { title: string
     if ((err as { mutationNotStarted?: unknown } | null)?.mutationNotStarted === true) {
         return { title: `${verb}未送出`, body: message };
     }
+    // 收過券商拒絕的回報（帶原因）：確定沒有成功，不說「結果未知」
+    if ((err as { orderRefused?: unknown } | null)?.orderRefused === true) {
+        return { title: `${verb}被拒`, body: `${message.replace(/^400\s+/, '')}；請看委託列` };
+    }
     return { title: `${verb}失敗或結果未知`, body: `${message}；請手動更新委託確認，勿自動重送` };
 }

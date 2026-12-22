@@ -1,3 +1,4 @@
+import '../test/server-mode-confirmed';
 // fork（D2-02／D2-03）：閃電下單的帳號選單只在主視窗「跟隨頂欄」時鎖定；已固定帳號的面板
 // 可改回跟隨、popout 保留選單；面板標出實際路由；玉山環境在送出前改變就不送。
 import '../test/mock-order-reconciliation';

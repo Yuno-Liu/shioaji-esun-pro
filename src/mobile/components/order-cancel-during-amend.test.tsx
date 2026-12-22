@@ -1,5 +1,6 @@
 // 改價／減量還沒回覆時在手機面板滑動刪單：走真正的 src/lib（cancelOrder → observeTradeMutation → Web Locks 等待），
 // 只替換 HTTP、玉山 service 掛鉤與交易狀態。驗證每一條分支送出的請求：最多一筆刪單、期間已結束或等太久就不送。
+import '../../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

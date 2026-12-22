@@ -1,3 +1,4 @@
+import '../test/server-mode-confirmed';
 import '../test/mock-order-reconciliation';
 import { operationNotice } from '../test/operation-notice';
 // fork：融券空單與現股多單是兩筆獨立部位。閃電股票面板的持有量只算和面板

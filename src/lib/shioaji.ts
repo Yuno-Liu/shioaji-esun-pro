@@ -1,6 +1,7 @@
 import { cancelEsunOrder, esunAccountQuery, esunCaExpire, esunDetailUnsupported, fetchAccountsWithEsun, placeEsunStockOrder, subscribeEsunTradeEvents, updateEsunOrderPrice, updateEsunOrderQty } from './esun/dispatch';
 import { isEsunAccount } from './esun/order-mapping';
-import { isSharedOrder, SharedOrderError } from './shared-order';
+import { bookNo, hasBookNo, isSharedOrder, otherBookNo, SharedOrderError } from './shared-order';
+import { sameTradingDay } from './conditional/session';
 import { canTrade } from './account-tradable';
 import { createAccountQuery } from './account-query';
 import { getApiBase, isTauri } from './runtime';
@@ -9,15 +10,19 @@ import { isAgentHarnessEnabled } from './agent-harness-state';
 import { isMainWindow } from './main-window-commands';
 import { remainingWorkingOrderQuantity } from './working-order-quantity';
 import { noteMutationIntent } from './mutation-intent';
+import { guardQtyChange } from './qty-change-guard';
 import { isOddLot, ODD_LOT_NO_PRICE_UPDATE, stockOrderProblem } from './odd-lot';
 import { warrantOrderProblem } from './warrant-rules';
 import { futuresOrderProblem } from './order-conditions';
 import { markConfirmedCancellation, observeTradeMutation, onTradeMutation, type CancelWait } from './trade-mutations';
-import { createCancelBatch, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
+import { createCancelBatch, isCancelUnconfirmed, readMark, sharedAuthoritativeTrades, verifyCancellation, type CancelBatchMember } from './cancel-verification';
 import { observeMarketSnapshots } from './market-snapshot-store';
 import { observeTradeResponse } from './trade-observations';
+import { unbookedKind } from './order-status-label';
+import { isResultUnknown, rememberSent, resultUnknownError, withUnknownResult, type SentOrder } from './order-refusal';
+import { reconcileAfterUnknownOutcome } from './order-outcome';
 import { beginStockOrderRequest, noteStockOrderConditions } from './stock-order-conditions';
-import { beginServerInfoRequest, captureServerMode, observeServerInfo } from './server-info-store';
+import { beginServerInfoRequest, captureServerMode, knownServerInfo, observeServerInfo } from './server-info-store';
 // src/lib/shioaji.ts
 // 改送單、刪單、改單之前，先讀 docs/design/ux-guidelines.md〈交易安全〉。
 
@@ -1040,7 +1045,12 @@ export function sendOrderMutation<T>(
         assertAccountCurrent();
         opts?.beforeDispatch?.();
     };
-    return apiPost<T>(path, body, { ...opts, beforeDispatch });
+    return apiPost<T>(path, body, { ...opts, beforeDispatch }).catch((e: unknown) => { throw withSentFrom(e, account); });
+}
+/** An error says which account it was sent from: after an unknown result only
+ * that one is read again. */
+function withSentFrom(e: unknown, account: Account | undefined): unknown {
+    return account && e && typeof e === 'object' ? Object.assign(e, { sentFrom: account }) : e;
 }
 
 // R1/R2 continuous-month aliases are data-only — orders must target the
@@ -1058,9 +1068,12 @@ function orderableKey(c: ContractBase) {
 // status "Failed" and the real reason only in status.msg（CA 問題、未簽署、
 // 價格不合法…）。Turn that into a thrown error so every order path's
 // existing error handling surfaces it（issue #1: 只顯示 Failed 沒有原因）
+// A "Failed" that only says the server got no answer in time is not a refusal:
+// the order may stand (order-refusal.ts).
 function ensureAccepted<
-    T extends { status: { status: string; msg?: string } },
+    T extends { status: { status: string; msg?: string }; order?: { id?: string; ordno?: string } },
 >(t: T): T {
+    if (isResultUnknown(t, true)) throw resultUnknownError(t);
     if (t.status?.status === 'Failed') {
         throw Object.assign(
             new Error(t.status.msg || '委託被拒絕（券商未說明原因）'),
@@ -1069,6 +1082,26 @@ function ensureAccepted<
     }
     return t;
 }
+
+// 被風控擋下的證券委託可能和預約單回一樣的欄位，只差在 msg（unbookedKind）。
+// 不是預約單的文字就不當成已送出：照「結果不確定」處理，顯示原因、更新委託一次。
+// 委託列已先記下，回報或更新委託會決定它的狀態。
+function ensureStockOutcome(trade: Trade): Trade {
+    if (unbookedKind(trade) === 'unconfirmed') {
+        throw resultUnknownError(trade);
+    }
+    return trade;
+}
+
+const sentOrder = (code: string, { action, price, quantity, price_type, custom_field, order_lot, order_cond }: FuturesOrderReq & Partial<Pick<StockOrderReq, 'order_lot' | 'order_cond'>>
+    | StockOrderReq): SentOrder => ({ at: Date.now(), code, action, price, quantity, price_type, custom_field, order_lot, order_cond });
+
+/** An order whose result is unknown is listed as 未確認 when it has an id: a
+ * later report or 更新委託 corrects the same row. */
+const answeredTrade = (account: Account | undefined) => (trade: Trade): Trade => {
+    if (isResultUnknown(trade, true) && trade.order?.id) observeTradeResponse(withUnknownResult(trade, true), account);
+    try { return ensureAccepted(trade); } catch (e) { throw withSentFrom(e, account); }
+};
 
 // `account` routes the order to an explicit account (split orders / 分倉);
 // omitted keeps the existing behavior — the store's selected account.
@@ -1091,14 +1124,14 @@ export function placeStockOrder(
     if (selected && isEsunAccount(selected)) return placeEsunStockOrder(contract, order, selected, opts);
     // 回應前先到的現股賣出成交可能是當沖先賣：送單期間持倉等這個回應補旗標
     const requestDone = beginStockOrderRequest(selected);
-    return sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    return rememberSent(sentOrder(contractKey(contract).code, order), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: contractKey(contract),
         stock_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => {
+    }, selected, opts).then(answeredTrade(selected)).then(trade => {
         // 回報與 update_status 都不帶 daytrade_short：送出時記下條件（委託合計用）
-        noteStockOrderConditions(selected, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
-        return observeTradeResponse(trade, selected);
-    }).finally(requestDone);
+        noteStockOrderConditions(selected, { id: trade.order?.id, seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+        return ensureStockOutcome(observeTradeResponse(trade, selected));
+    })).finally(requestDone);
 }
 
 export function placeFuturesOrder(
@@ -1113,10 +1146,12 @@ export function placeFuturesOrder(
     if (problem) return Promise.reject(Object.assign(new Error(problem), { mutationNotStarted: true as const }));
     const selected = account ?? accountFor('F');
     if (selected && isEsunAccount(selected)) return Promise.reject(Object.assign(new Error('玉山證券不支援期貨交易'), { mutationNotStarted: true as const }));
-    return sendOrderMutation<Trade>('/api/v1/order/place_order', {
+    // Production lists futures and options without custom_field: a tag cannot
+    // tell a 鋪單 order from a 觸價單 order with the same content.
+    return rememberSent(sentOrder(orderableKey(contract).code, { ...order, custom_field: undefined }), sendOrderMutation<Trade>('/api/v1/order/place_order', {
         contract: orderableKey(contract),
         futures_order: { ...order, account: selected },
-    }, selected, opts).then(ensureAccepted).then(trade => observeTradeResponse(trade, selected));
+    }, selected, opts).then(answeredTrade(selected)).then(trade => observeTradeResponse(trade, selected)));
 }
 
 /** Preflight for cancel/update. Shioaji 1.7.6 fixed Sinotrade/Shioaji#235
@@ -1159,6 +1194,23 @@ async function tracedMutation(kind: OrderTraceKind, tradeId: string, run: (trace
         { cancel: kind === 'cancel' || kind === 'cancel_verified', wait }));
 }
 
+const DAY_S = 86400;
+/** When an order was placed. A futures list row keeps only the time of day and
+ * takes the date of the query (UTC), so a night order read after 08:00 is
+ * dated a day late, i.e. in the future: take that day off again. (A row kept
+ * on screen until that time the next evening is no longer in the future: then
+ * only the seqno, the terms and the minute tell it from a new order.) */
+function placedAt(ts: number | undefined, futures: boolean): number {
+    if (!ts || !Number.isFinite(ts)) return 0;
+    return futures && ts > Date.now() / 1000 + 60 ? ts - DAY_S : ts;
+}
+/** Same trading day and same time of day (within a minute). Stocks change day at 14:30, futures at 15:00. */
+function samePlacement(a: number, b: number, futures: boolean): boolean {
+    const apart = Math.abs(a - b) % DAY_S;
+    const shift = futures ? 0 : 1800;
+    return Math.min(apart, DAY_S - apart) <= 60 && sameTradingDay((a + shift) * 1000, (b + shift) * 1000);
+}
+
 async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | null = null): Promise<{ base: string; tradeId: string; trade: Trade; account: Account; tradingState: typeof import('./trading-state') }> {
     const base = getApiBase();
     const query = createAccountQuery();
@@ -1182,8 +1234,8 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
     traceTrade(trace, trade, trade.account ?? trade.order.account ?? account);
     traceSet(trace, { reconcile: { ran: false } });
     if (hasOrdersBaseline() || isEsunAccount(account)) return { base, tradeId, trade, account: account!, tradingState };
-    const seqno = trade.order.seqno?.trim();
-    const ordno = trade.order.ordno?.trim();
+    const seqno = hasBookNo(trade.order.seqno) ? trade.order.seqno!.trim() : '';
+    const ordno = bookNo(trade.order);
     if (!seqno && !ordno) refuse('伺服器委託基準未建立且委託缺少序號，請先手動更新委託；未送出改刪單');
     // The read only has to find trade_ids on the current sidecar instance, so
     // any authoritative read of this account started after the baseline was
@@ -1196,14 +1248,29 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
         catch (error) { throw Object.assign(error instanceof Error ? error : new Error(String(error)), { mutationNotStarted: true }); }
     };
     const code = (t: Trade) => t.contract.target_code || t.contract.code;
+    // Our order has no number of its own yet: a seqno alone may be another
+    // order's, so the terms, the trading day and the time must agree too. The
+    // same id proves no more than the seqno it is made of; a row with another
+    // id must also have our price type and, for stocks, credit condition.
+    const sameUnnumbered = (r: Trade) => {
+        const sameId = r.order.id === trade.order.id;
+        const [ours, theirs] = [trade, r].map(t => placedAt(t.status.order_ts, futures));
+        return r.order.quantity === trade.order.quantity
+            && (futures || r.order.order_lot === trade.order.order_lot)
+            && (sameId || (r.order.price_type === trade.order.price_type && (futures || r.order.order_cond === trade.order.order_cond)))
+            && !!ours && !!theirs && samePlacement(ours, theirs, futures);
+    };
     const resolveId = (rows: Trade[]) => {
         query.assertCurrent();
-        const candidates = rows.filter(r => (!r.order.account || (r.order.account.broker_id === account!.broker_id && r.order.account.account_id === account!.account_id))
+        let candidates = rows.filter(r => (!r.order.account || (r.order.account.broker_id === account!.broker_id && r.order.account.account_id === account!.account_id))
             && ((seqno && r.order.seqno === seqno) || (ordno && r.order.ordno === ordno)));
         if (candidates.some(t => isSharedOrder({ order: t.order, account: account! }))) throw new SharedOrderError();
+        if (!ordno && candidates.some(r => r.order.id === trade.order.id)) candidates = candidates.filter(r => r.order.id === trade.order.id);
         const found = candidates[0];
         if (candidates.length !== 1 || !found
-            || (seqno && found.order.seqno && found.order.seqno !== seqno) || (ordno && found.order.ordno && found.order.ordno !== ordno)
+            // ours has its number: a row without one is not proven to be ours
+            || (ordno ? !bookNo(found.order) : !sameUnnumbered(found))
+            || (seqno && found.order.seqno && found.order.seqno !== seqno) || otherBookNo(found.order, ordno)
             || found.order.action !== trade.order.action || code(found) !== code(trade)
             || remainingWorkingOrderQuantity(found) <= 0 || !found.order.id) return null;
         return found;
@@ -1218,7 +1285,7 @@ async function prepareOrderMutation(tradeId: string, trace: OrderTraceRecord | n
             resolved_trade_id_changed: !!found && found.order.id !== tradeId,
             person_id_present_after: !!after?.person_id } });
     }
-    if (!found) refuse('伺服器重新對帳後找不到可操作的同筆委託，未送出改刪單');
+    if (!found) refuse('伺服器重新對帳後無法確定是同一筆委託，未送出改刪單；請更新委託，核對後再操作');
     return { base, tradeId: found!.order.id, trade, account: account!, tradingState };
 }
 
@@ -1273,6 +1340,7 @@ export function cancelVerifiedOrder(
         if (isEsunAccount(account)) return cancelEsunOrder(row, account, { beforeSend: opts?.beforeSend, readTimeoutMs: opts?.readTimeoutMs });
         const type = account.account_type as 'S' | 'F';
         const query = createAccountQuery();
+        const sentAt = Date.now();
         await sendOrderMutation<Trade>('/api/v1/order/cancel_order', { trade_id: tradeId }, account, {
             onResponse: traceResponse(trace, opts?.onResponse),
             beforeDispatch: () => {
@@ -1295,7 +1363,7 @@ export function cancelVerifiedOrder(
             },
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh, ...(opts?.readTimeoutMs ? { waitWarrants: false } : {}) })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
-        }, { readTimeoutMs: opts?.readTimeoutMs });
+        }, { readTimeoutMs: opts?.readTimeoutMs }).catch(cancelRefused({ ...row, account }, sentAt));
         query.assertCurrent();
         return markConfirmedCancellation({ ...trade, account });
     });
@@ -1305,11 +1373,22 @@ export function cancelVerifiedOrder(
  *  cancels share one authoritative confirmation read (refresh:true) instead of
  *  one per order. Used by every batch path (flash 全刪, 鋪單全撤, 全部刪單,
  *  batch cancel). Single cancels use cancelOrder. All of these are pressed by
- *  the user, so each waits for a price/quantity change still in flight. */
-export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void): Promise<PromiseSettledResult<Trade>[]> {
+ *  the user, so each waits for a price/quantity change still in flight;
+ *  onWaiting runs once for the whole batch, when the first of them waits. */
+export function cancelOrders(tradeIds: string[], onSettled?: () => void, beforeSend?: () => void, onResponse?: (res: Response) => void, onWaiting?: () => void): Promise<PromiseSettledResult<Trade>[]> {
     const batch = createCancelBatch(tradeIds.length);
-    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate: {} }).finally(() => onSettled?.())));
+    let told = false;
+    const waitForUpdate = { onWaiting: () => { if (!told) { told = true; onWaiting?.(); } } };
+    return Promise.allSettled(tradeIds.map(id => cancelOrder(id, { batch: batch.member(), beforeSend, onResponse, waitForUpdate }).finally(() => onSettled?.())));
 }
+
+/** 回讀沒有確認取消：收過這次刪單被拒絕的回報，就說被拒絕與原因，不說未確認。 */
+const cancelRefused = (row: Trade & { account: Account }, sentAt: number) => async (error: unknown): Promise<never> => {
+    const reason = isCancelUnconfirmed(error)
+        ? await import('./order-op-report').then(({ refusalSince }) => refusalSince(row, 'Cancel', sentAt)).catch(() => undefined) : undefined;
+    if (reason !== undefined) reconcileAfterUnknownOutcome(); // 清掉「刪單結果待確認」
+    throw reason === undefined ? error : Object.assign(new Error(reason), { orderRefused: true as const, cause: error });
+};
 
 function observeCancel(
     tradeId: string,
@@ -1326,6 +1405,7 @@ function observeCancel(
         if (isEsunAccount(account)) return cancelEsunOrder(target.trade, account, { beforeSend, batch, agentInitiated: opts.agentInitiated });
         const { cancelCacheTrusted, locallyCancelled } = target.tradingState;
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
+        const sentAt = Date.now();
         await sendOrderMutation<Trade>(
             '/api/v1/order/cancel_order',
             { trade_id: target.tradeId },
@@ -1356,7 +1436,7 @@ function observeCancel(
             readTrades: refresh => query.read(type, account, current => fetchTrades(type, current, { refresh })),
             readHealth: () => query.read(type, account, current => fetchTradeCacheHealth(type, current)),
             batch,
-        });
+        }).catch(cancelRefused({ ...target.trade, account }, sentAt));
         query.assertCurrent();
         // A trade_id re-resolved after a sidecar restart is the same order the
         // caller named; report it under the caller's id so the App's row and
@@ -1410,6 +1490,10 @@ async function checkReprice(tradeId: string, price: number): Promise<() => void>
 }
 
 export async function updateOrderPrice(tradeId: string, price: number) {
+    const sameServerMode = captureServerMode();
+    if (typeof knownServerInfo()?.simulation !== 'boolean') {
+        await (await import('./server-mode-ready')).ensureServerMode(sameServerMode, { notDone: '改價沒有送出' });
+    }
     const stillValid = await checkReprice(tradeId, price);
     return tracedMutation('update_price', tradeId, async trace => {
         stillValid();
@@ -1423,20 +1507,26 @@ export async function updateOrderPrice(tradeId: string, price: number) {
         return sendOrderMutation<Trade>('/api/v1/order/update_price', {
         trade_id: target.tradeId,
         price,
-    }, target.account, { onResponse: traceResponse(trace) }); });
+    }, target.account, { onResponse: traceResponse(trace), beforeDispatch: () => {
+        if (!sameServerMode()) throw Object.assign(new Error('伺服器或模式已變更，未送出改價'), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+    } }); });
 }
 
 export function updateOrderQty(tradeId: string, quantity: number) {
     return tracedMutation('update_qty', tradeId, async trace => {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_qty');
-        if (isEsunAccount(target.account)) return updateEsunOrderQty(tradeId, target.trade, target.account, quantity);
+        // 玉山同樣先看上一次改量有沒有結果：不明時再送一次會減兩次
+        if (isEsunAccount(target.account)) return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity,
+            () => updateEsunOrderQty(tradeId, target.trade, target.account, quantity));
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
-        noteMutationIntent(tradeId, { kind: 'qty', quantity });
-        return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
-        trade_id: target.tradeId,
-        quantity,
-    }, target.account, { onResponse: traceResponse(trace) }); });
+        return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity, () => {
+            noteMutationIntent(tradeId, { kind: 'qty', quantity });
+            return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
+                trade_id: target.tradeId,
+                quantity,
+            }, target.account, { onResponse: traceResponse(trace) });
+        }); });
 }
 
 // Explicit account selector — omitted resolves the store's selected account.
@@ -1481,7 +1571,8 @@ export function fetchTrades(
     const query = () => {
         if (getApiBase() !== base) return Promise.reject(new Error('查詢期間伺服器已變更，已丟棄回應；請重新更新'));
         return accountQueryPost<Trade[]>('/api/v1/order/trades', accountType, account,
-            options?.refresh === undefined ? {} : { refresh: options.refresh }, undefined, generation);
+            options?.refresh === undefined ? {} : { refresh: options.refresh }, undefined, generation)
+            .then(rows => Array.isArray(rows) ? rows.map(row => isEsunAccount(row.order.account) ? row : withUnknownResult(row)) : rows); // 代碼是永豐的；玉山列有自己的「結果不明」標記
     };
     // 證券帳戶：這個 sidecar 第一次查委託成交前先載入權證合約表，權證委託才會
     // 標 WRT（#409）；載過之後照原本同步送出
@@ -1919,6 +2010,7 @@ export function placeComboOrder(
     order: ComboOrderReq,
     // explicit account captured by the caller; omitted = current selection
     account?: Account,
+    opts?: { beforeDispatch?: () => void },
 ) {
     const acc = account ?? accountFor('F');
     if (acc && isEsunAccount(acc)) return Promise.reject(Object.assign(new Error('玉山證券不支援期權組合單'), { mutationNotStarted: true as const }));
@@ -1928,7 +2020,7 @@ export function placeComboOrder(
             ...(combo.combo_type ? { combo_type: combo.combo_type } : {}),
         },
         order: { ...order, account: acc },
-    }, acc).then(ensureAccepted);
+    }, acc, opts).then(ensureAccepted);
 }
 
 export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno'>) {

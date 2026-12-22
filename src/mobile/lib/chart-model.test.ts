@@ -312,3 +312,10 @@ describe('其他通路委託共用 order.id 時的委託線', () => {
         expect(new Set(workingOrderLines('TXFL6', [shared('', 22800), shared('', 22900)]).map(l => l.key)).size).toBe(2);
     });
 });
+
+it('送單結果不明但有編號的限價委託也畫線；已失敗的不畫', () => {
+    const unknown = trade({ id: 'u1', status: 'Inactive' });
+    unknown.status.status_code = '74010';
+    expect(workingOrderLines('2330', [unknown]).map(l => l.tradeId)).toEqual(['u1']);
+    expect(workingOrderLines('2330', [trade({ id: 'f1', status: 'Failed' })])).toEqual([]);
+});

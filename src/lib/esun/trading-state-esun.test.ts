@@ -765,3 +765,18 @@ describe('emerging-stock reports without share fields (PB8)', () => {
         expect(reasons('positions')).toEqual([]);
     });
 });
+
+describe('SinoPac simulation ↔ production switch', () => {
+    it('keeps the E.SUN orders and positions: their environment is in the account key', async () => {
+        const info = await import('../server-info-store');
+        type Info = import('../shioaji').ServerInfo;
+        mocks.positions.mockResolvedValue([{ id: 1, code: '2884', direction: 'Buy', quantity: 1000, price: 25, last_price: 25, pnl: 0, yd_quantity: 1000, cond: 'Cash' }]);
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as Info); });
+        await act(async () => { vi.advanceTimersByTime(1600); await store.refreshTradingState(); });
+        expect(store.getTradingState().positions).toHaveLength(1);
+        await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as Info); });
+        expect(local().order.id).toBe('C0001');
+        expect(store.getTradingState().positions).toHaveLength(1);
+        expect(store.positionRowsCurrent(account)).toBe(true);
+    });
+});

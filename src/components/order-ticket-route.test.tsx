@@ -1,5 +1,6 @@
 // fork（D2-02／D2-03／D2-08／D2-12）：下單票的帳號選單只在主視窗鎖定；畫面顯示的
 // 路由與送單當下的實際路由不同就不送；分倉的玉山那一腿送出前先用玉山規則驗證。
+import '../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

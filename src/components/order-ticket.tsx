@@ -40,7 +40,8 @@ import {
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
 import {
     ACCOUNT_CHANGED_MESSAGE,
-    captureSelectedAccount,
+    ORDER_INPUT_CHANGED_MESSAGE,
+    pressedAccount,
     isAccountAvailable,
     isSelectedAccountUnchanged,
 } from '../lib/order-account';
@@ -50,7 +51,8 @@ import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT, creditLabel } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
+import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
 import { fetchInfo, isUsContract, placeFuturesOrder, placeStockOrder } from '../lib/shioaji';
@@ -259,7 +261,8 @@ function TwOrderTicket({
     // ---- multi-account: chip + split-order (分倉) state ----
     const [acctMenuOpen, setAcctMenuOpen] = useState(false);
     const chipRef = useRef<HTMLDivElement>(null);
-    const [simulation, setSimulation] = useState<boolean | null>(null);
+    // 跟著共用的伺服器資訊：同一位址換成正式時，帳號旁馬上標「正式」
+    const simulation = useServerInfo()?.simulation;
     const [splitOpen, setSplitOpen] = useState(false);
     const [splitMode, setSplitMode] = useState<'ratio' | 'fixed'>('ratio');
     const [ratios, setRatios] = useState<Record<string, string>>({});
@@ -302,19 +305,9 @@ function TwOrderTicket({
         setAcctMenuOpen(false);
     }, [contract.code, isFutures]);
 
-    // 正式環境判斷：chip 上的 danger 視覺（下錯戶的最後防線）
+    // 正式環境判斷：chip 上的 danger 視覺（下錯戶的最後防線）。這裡只問一次，結果進共用 store
     useEffect(() => {
-        let alive = true;
-        fetchInfo()
-            .then((i) => {
-                if (alive) setSimulation(i.simulation);
-            })
-            .catch(() => {
-                if (alive) setSimulation(null);
-            });
-        return () => {
-            alive = false;
-        };
+        void fetchInfo().catch(() => undefined);
     }, []);
 
     // click outside closes the account menu
@@ -421,6 +414,14 @@ function TwOrderTicket({
     const notStartedOf = (e: unknown) => (e as { mutationNotStarted?: boolean; tradingGateRejected?: boolean } | null)?.mutationNotStarted
         || (e as { tradingGateRejected?: boolean } | null)?.tradingGateRejected ? null : undefined;
 
+    // 使用者填的內容（自動帶入的現價不算）：等 /info 期間改了就不送，不管會不會跳確認
+    const inputKey = [action, qty, priceType, orderType, octype, orderCond, daytradeShort, bracketOn, stopPrice, takePrice, priceTouched.current ? price : ''].join('|');
+    const inputKeyRef = useRef(inputKey);
+    inputKeyRef.current = inputKey;
+    const assertInputUnchanged = (isContextCurrent: () => boolean) => {
+        if (inputKeyRef.current !== inputKey || !isContextCurrent()) throw new Error(ORDER_INPUT_CHANGED_MESSAGE);
+    };
+
     const execute = async () => {
         if (!armed) {
             setArmed(true);
@@ -433,8 +434,12 @@ function TwOrderTicket({
         // 伺服器模式代次：確認期間模擬 sidecar 重啟成正式（同一位址）也不送
         const sameServerMode = captureServerMode();
         try {
+            const accountOf = pressedAccount(isFutures ? 'F' : 'S');
+            await ensureServerMode(sameServerMode, { dialog: true });
+            const pressed = accountOf();
+            assertInputUnchanged(isContextCurrent);
             const blocked = checkOrderAllowed(qty, isFutures ? undefined : orderLot,
-                () => ticketExit(captureSelectedAccount(isFutures ? 'F' : 'S'), qty, bracketOn));
+                () => ticketExit(pressed, qty, bracketOn));
             if (blocked) throw new Error(blocked);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
@@ -481,7 +486,7 @@ function TwOrderTicket({
                     octype,
                 });
                 if (invalid) throw new Error(invalid);
-                entryAccount = captureSelectedAccount(isFutures ? 'F' : 'S');
+                entryAccount = pressed;
                 if (!entryAccount) {
                     throw new Error('括號單需要有效的下單帳戶');
                 }
@@ -499,7 +504,7 @@ function TwOrderTicket({
             // 送單帳戶在確認前固定（#139）：確認視窗開著時，本視窗其他面板
             // 仍可改選帳戶 — 送出時不再重新解析，改為比對後中止
             const orderAccount =
-                entryAccount ?? captureSelectedAccount(isFutures ? 'F' : 'S');
+                entryAccount ?? pressed;
             if (!orderAccount) {
                 throw new Error('缺少有效的下單帳戶，請重新選擇帳戶');
             }
@@ -693,7 +698,8 @@ function TwOrderTicket({
     useEffect(() => {
         setArmed(false);
         setSplitArmed(false);
-    }, [activeAccountKey]);
+        // so does a mode change: the first click was for the other environment
+    }, [activeAccountKey, simulation]);
     const acctTag = isFutures ? '[期]' : '[證]';
     // 同市場的可交易帳戶可分倉；模擬模式允許未簽署帳戶。
     const routable = accounts.filter(
@@ -703,7 +709,10 @@ function TwOrderTicket({
     // fork：主視窗由頂欄控管帳號，下單票不開選單；popout 沒有頂欄，保留選單
     const pickable = multi && !headerAccountLocked();
     const esunEnv = useEsunEnvironment();
-    const production = activeAccount && isEsunBroker(activeAccount.broker_id) ? !esunEnv.isSimulation : simulation === false;
+    const esunRoute = !!activeAccount && isEsunBroker(activeAccount.broker_id);
+    const production = esunRoute ? !esunEnv.isSimulation : simulation === false;
+    // 玉山的環境由 bridge 決定，不看永豐伺服器的模式
+    const modeUnknown = !esunRoute && typeof simulation !== 'boolean';
     // fork：整股手動下單的信用提醒 — 現股買進不會回補融券、現股賣出不會了結融資、
     // 融券買進查無空單；只提示並寫進確認，不擋單，條件只在使用者按一鍵改用時才改
     const holdings = useHoldingRows(!isFutures);
@@ -789,6 +798,8 @@ function TwOrderTicket({
             if (!splitValid || allocation.length === 0) {
                 throw new Error('分倉設定無效');
             }
+            await ensureServerMode(sameServerMode, { dialog: true });
+            assertInputUnchanged(isContextCurrent);
             if (isFutures) {
                 const problem = futuresOrderProblem({ price_type: priceType, order_type: orderType, octype });
                 if (problem) throw new Error(problem);
@@ -910,7 +921,7 @@ function TwOrderTicket({
                     if (classifyOrderError(e) === 'unknown') {
                         // 這一戶結果不確定：其餘帳戶不再送，先對帳（不重送）
                         unknown.push(`${label}: 結果不確定（${e instanceof Error ? e.message : String(e)}）`);
-                        reconcileAfterUnknownOutcome();
+                        reconcileAfterUnknownOutcome(account);
                         break;
                     }
                     if (isNoTradePermissionError(e)) {
@@ -994,7 +1005,7 @@ function TwOrderTicket({
                                     : undefined
                             }
                             title={`下單帳號 ${maskName(activeAccount.username, priv)}${
-                                production ? '（正式環境）' : ''
+                                production ? '（正式環境）' : modeUnknown ? '（環境未確認）' : ''
                             }${pickable ? ' — 點擊切換（與帳務查詢同步）' : multi ? `\n${HEADER_LOCK_TITLE}` : ''}`}
                         >
                             {acctTag} {activeAccount.broker_id}-

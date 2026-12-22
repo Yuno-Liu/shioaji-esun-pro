@@ -16,13 +16,12 @@
 
 import { useRef, type ReactNode } from 'react';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
-import { orderStatusLabel } from '../../lib/order-status-label';
 import { usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { useTradingState } from '../../lib/trading-state';
 import type { Trade } from '../../lib/types/order';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
-import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
+import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { instrumentText } from '../lib/contract-names';
 import { openOrderAction, type OrderActionKind } from '../lib/mobile-store';
 import { dealFillTs, dealTimeline, esunCancellableText, fillProgress, isAggregateDeal, lastDealFillTs, missingDealQuantity } from '../lib/order-fills';
@@ -121,7 +120,7 @@ function DetailBody({ trade, working, onClose }: { trade: Trade; working: boolea
             <div className={styles.detailHead}>
                 <span className={styles.side[trade.order.action === 'Buy' ? 'Buy' : 'Sell']}>{trade.order.action === 'Buy' ? '買進' : '賣出'}</span>
                 <TradeInstrument trade={trade} testId='detail-instrument' />
-                <span className={styles.status}>{orderStatusLabel(trade.status.status, trade.order.ordno)}</span>
+                <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
             </div>
 
             <GroupedSection header='委託'>
