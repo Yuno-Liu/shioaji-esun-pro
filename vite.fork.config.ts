@@ -61,7 +61,7 @@ function excludeFromVendorGroup(config: UserConfig, excluded: RegExp): UserConfi
 }
 
 /**
- * 手機與桌面首屏都靜態載入的 src 模組合成一個 chunk（首屏預算 300 KiB，docs/fork/mobile-trading-spec.md §9.4）。
+ * 手機與桌面首屏都靜態載入的 src 模組合成一個 chunk（首屏預算見 scripts/check_mobile_budget.py，docs/fork/mobile-trading-spec.md §9.4）。
  * 自動切分會依「哪些延遲載入模組也用到」把它們切成近二十個小檔，gzip 各自獨立壓縮、體積較大。
  * 只收兩個入口靜態圖的交集：相依模組必定也在交集內，任何一個入口都不會多載入原本不需要的程式。
  * 不要另外把「只有手機用」的模組設成群組：群組會連同相依一起收走，桌面反而得下載手機的程式。

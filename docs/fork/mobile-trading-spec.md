@@ -486,7 +486,7 @@ createRoot(document.getElementById('root')!).render(
 | K 線／走勢線＋成交量 | `fetchChartHistory()` → `kbarsToCandles()` → `aggregate()`；最後一根由即時 tick 更新 | 走勢模式畫參考價基準線 |
 | 漲停／跌停線（僅股票） | `ContractInfo.limit_up`／`limit_down` | 細虛線，價格軸標籤「漲停」「跌停」 |
 | 參考價（平盤） | `ContractInfo.reference` | 灰色細線 |
-| **我的未成交委託** | `useTradingState().trades` 中目前商品、狀態屬 `ACTIVE_ORDER_STATUSES`（`src/lib/types/order.ts:125-130`）且 `remainingWorkingOrderQuantity() > 0` 者 | 每筆一條水平線：買用 `up` 色、賣用 `down` 色；標籤「買 2 @1,080」；市價單不畫 |
+| **我的未成交委託** | `useTradingState().trades` 中目前商品、`remainingWorkingOrderQuantity() > 0` 者（含送單結果不明但有編號的） | 每筆一條水平線：買用 `up` 色、賣用 `down` 色；標籤「買 2 @1,080」；市價單不畫 |
 | **持倉成本線** | `useTradingState().positions` 中目前商品的均價 | 點狀線，標籤「成本 1,052.5」 |
 | 最新價 | 即時 tick | 價格軸高亮 |
 
@@ -505,7 +505,7 @@ createRoot(document.getElementById('root')!).render(
 
 ```ts
 // src/mobile/lib/chart-model.ts — 由交易狀態產生圖上的水平線（純函式，不碰圖表 API）
-import { ACTIVE_ORDER_STATUSES, type AccountedTrade } from '../../lib/types/order';
+import type { AccountedTrade } from '../../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 
 export interface PriceLineSpec {
@@ -524,7 +524,7 @@ export interface PriceLineSpec {
 export function workingOrderLines(orderableCode: string, trades: readonly AccountedTrade[]): PriceLineSpec[] {
     return trades
         .filter(t => (t.contract.target_code || t.contract.code) === orderableCode)
-        .filter(t => ACTIVE_ORDER_STATUSES.has(t.status.status) && remainingWorkingOrderQuantity(t) > 0)
+        .filter(t => remainingWorkingOrderQuantity(t) > 0)
         .filter(t => t.order.price_type === 'LMT')
         .map(t => {
             // 改價後以 modified_price 為準（與桌面 OrderEditor 相同）
@@ -658,7 +658,7 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 └──────────────────────────────────────────┘
 ```
 
-- 資料：`useTradingState().trades`（`AccountedTrade`，每列帶帳戶）；「未成交」= `ACTIVE_ORDER_STATUSES` 且剩餘量 > 0。
+- 資料：`useTradingState().trades`（`AccountedTrade`，每列帶帳戶）；「未成交」= `remainingWorkingOrderQuantity() > 0`（有效的委託，以及送單結果不明但有編號的，後者也可刪單）。
 - 對帳：`queries.orders.needsReconcile`／`reasons` 以 `RECONCILE_REASON_LABELS`（`src/lib/trading-state.ts:70-84`）顯示；「更新」呼叫 `refreshTradingState('orders')`（`src/lib/trading-state.ts:362`），按下後 6 秒冷卻（玉山 refresh 有 5 秒間隔、10 次／分限制）。
 - 玉山列：以 `useEsunOrderMeta()`（`src/lib/esun/account-details.ts:863`）顯示預約日；預約單以 `isEsunReservationTrade()`（`src/components/esun-order-meta.tsx`）判斷。
 - 按鈕顯示規則：

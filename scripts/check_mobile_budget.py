@@ -1,7 +1,7 @@
 """手機首屏 JS 體積預算檢查（fork 專屬；docs/fork/mobile-trading-spec.md §9.4）。
 
 加總建置輸出 mobile.html 引用的 <script src> 與 <link rel="modulepreload"> 的 gzip（level 9）大小，
-超過門檻時以非 0 結束。門檻預設 307200 bytes（≤300 KiB，2026-11-29 決議），可用 --limit 覆寫。
+超過門檻時以非 0 結束。門檻預設 1024000 bytes（1,000 KiB，2026-12-23 使用者決定；先前為 307,200），可用 --limit 覆寫。
 
 用法：
     python scripts/check_mobile_budget.py <dist 目錄> [--limit BYTES]
@@ -16,7 +16,7 @@ import re
 import sys
 from html.parser import HTMLParser
 
-DEFAULT_LIMIT = 307200  # 300 KiB
+DEFAULT_LIMIT = 1024000  # 1,000 KiB
 
 
 class _EntryRefs(HTMLParser):
