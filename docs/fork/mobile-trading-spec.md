@@ -908,6 +908,12 @@ export type MobileOrderInput =
 - 觀察活動使用既有匯出：`onAnyTick()`、`onAnyBidAsk()`、`onStreamEvent('heartbeat', …)`、`streamConnectionEpoch()`、`getLastHeartbeat()`（`src/lib/stream.ts:157,489,909,924,932`）。盤中通常 1 秒內就有 tick；非交易時段最長等一次心跳（≤ 30 秒）。
 - ③④ 在 ①② 成立後才發出（先確認串流活著再讀快照，符合既有「先訂閱再快照」原則）。
 - `refreshTradingState()` 有自己的節流（被節流時立即 resolve），不會因頻繁切換造成查詢風暴。
+- **主動重連**（2026-12-22，使用者回報切走再回來常要重新連線）：背景中的頁面會被手機系統凍結並切斷連線，網頁無法阻止，所以改成一回來就重連。
+  - 回前景時串流不是 live：立即呼叫 `reconnectStreamNow()`（`src/lib/stream.ts` 的 fork 掛鉤），不等被凍結的退避計時器。
+  - 顯示 live，但 2.5 秒（`RESUME_PROBE_MS`）內沒有任何活動：視為死連線，直接重連；仍連不上時每 8 秒再試，到 45 秒為止。
+  - `online` 事件（Wi-Fi 與行動網路切換）：頁面在前景時立即重連。
+  - 停在 `failed` 之後串流重新連上：自動回到 `resyncing` 重新同步；完成前仍擋下送單。
+  - 假資料實測：死連線由「45 秒後停在未恢復」變為約 4 秒恢復；一般斷線由 7.8 秒變為 1.6 秒。
 - 只用 `visibilitychange`、`pagehide`、`pageshow`（iOS 與 Android 皆支援）；不依賴僅 Chromium 才有的 `freeze`／`resume` 事件。
 
 ```ts
