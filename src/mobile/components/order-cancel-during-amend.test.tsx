@@ -15,6 +15,8 @@ const m = vi.hoisted(() => ({
     sent: [] as string[],
     /** 送出刪單當下 lib 用的委託（玉山） */
     cancelledTrade: null as unknown,
+    /** 改價送出前的價格檢查（還沒拿委託互斥鎖） */
+    reprice: async (): Promise<string | null> => null,
     answer: null as null | { resolve(t: unknown): void; reject(e: Error): void },
 }));
 const UPDATE_PRICE = '/api/v1/order/update_price';
@@ -55,7 +57,7 @@ vi.mock('../../lib/trading-state', () => ({
     cancelCacheTrusted: () => true,
     locallyCancelled: () => false,
 }));
-vi.mock('../../lib/reprice-check', () => ({ repriceProblem: async () => null }));
+vi.mock('../../lib/reprice-check', () => ({ repriceProblem: () => m.reprice() }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../../lib/contracts-cache', () => ({
@@ -163,6 +165,7 @@ beforeEach(async () => {
     m.base = `fixture-${Math.random()}`;
     m.sent = [];
     m.cancelledTrade = null;
+    m.reprice = async () => null;
     resetMobileUiForTest();
     resetTradingActivityForTest();
     setResumeGateForTest(null);
@@ -271,6 +274,23 @@ describe.each([
         await tick(3_000);
         expect(m.sent).toEqual(acc === esun ? [path.price] : [path.price, path.cancel]);
         expect(byTestId('order-action-cancel-waiting')).toHaveLength(0);
+    });
+
+    it('改價還在檢查價格（尚未送出）：刪單直接送出一次，改價之後不送', async () => {
+        let checked!: (v: null) => void;
+        m.reprice = () => new Promise(resolve => { checked = resolve; });
+        await act(async () => { openOrderAction('o1', 'price'); });
+        await act(async () => { byTestId('order-action-price')[0]!.props.onChange({ target: { value: '1085' } }); });
+        await confirm();
+        expect(m.sent).toEqual([]);
+        await act(async () => { byTestId('order-action-to-cancel')[0]!.props.onClick(); });
+        await confirm();
+        await tick(3_000);
+        expect(m.sent).toEqual([path.cancel]);
+        await act(async () => { checked(null); });
+        await tick();
+        expect(m.sent).toEqual([path.cancel]);
+        expect(notices().map(n => n.title)).toEqual(['刪單結果', '改價未送出']);
     });
 
     it('沒有進行中的改單：直接送出，不顯示等待', async () => {
