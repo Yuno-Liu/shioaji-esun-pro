@@ -31,7 +31,7 @@ import { fmtCompactInt } from '../lib/num-format';
 import { useMediaQuery } from '../hooks/use-media-query';
 import { loadWatchLogo, loadWatchSparkline } from '../lib/deferred-modules';
 import { quoteLimit, type LimitState } from '../lib/limit-hit';
-import { useWatchSparklineEnabled } from '../lib/watch-prefs';
+import { useWatchLogo, useWatchSparklineEnabled, type WatchDensity } from '../lib/watch-prefs';
 import { haptic } from '../motion/haptics';
 import { pressableRow } from '../styles/primitives.css';
 import * as styles from '../styles/watchlist.css';
@@ -213,6 +213,15 @@ export function useSparkColumn(): boolean {
     const { fontScale } = useThemeSettings();
     const narrow = useMediaQuery(NARROW_WATCH_QUERY);
     return enabled && sparkFitsRow(fontScale, narrow);
+}
+
+/** 公司標誌：設定開啟且放得下才掛載（放不下時不載入、不向外部網站請求）；寬度讓給名稱 */
+export function useLogoColumn(density: WatchDensity): boolean {
+    const enabled = useWatchLogo();
+    const { fontScale } = useThemeSettings();
+    const enlarged = fontScale > 1;
+    const narrow = useMediaQuery(`(max-width: ${density === 'large' && enlarged ? 440 : 380}px)`);
+    return enabled && !(narrow && (enlarged || density === 'large'));
 }
 
 // ---------------------------------------------------------------------------

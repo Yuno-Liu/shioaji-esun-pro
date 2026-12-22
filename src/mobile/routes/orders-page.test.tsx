@@ -718,7 +718,9 @@ describe('OrdersPage — 成交分頁匯出 CSV', () => {
     });
 
     it.each([
-        ['待對帳', { needsReconcile: true }, '待對帳'],
+        // store 的 error 在待對帳時也有值（原因文字）
+        ['待對帳', { needsReconcile: true, reasons: ['mutation-outcome'], error: '委託結果待確認' }, '待對帳'],
+        ['查詢失敗', { needsReconcile: true, reasons: ['query-failed'], error: 'x' }, '尚未讀取成功'],
         ['讀取失敗', { error: 'x' }, '尚未讀取成功'],
         ['還沒讀完', { updatedAt: null }, '尚未讀取成功'],
     ])('%s：說明原因、不匯出', async (_n, orders, reason) => {

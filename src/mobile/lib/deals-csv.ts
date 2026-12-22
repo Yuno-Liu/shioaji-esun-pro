@@ -19,6 +19,7 @@ export interface OrdersReadState {
     updatedAt: number | null;
     needsReconcile: boolean;
     error: string | null;
+    reasons?: readonly string[];
 }
 
 export const DEAL_NOTE = { aggregate: '彙總成交（均價）', untimed: '券商未提供成交時間' } as const;
@@ -27,7 +28,8 @@ export const dealSource = (t: Trade) => ({ t, market: isFuturesTrade(t) ? 'F' as
 
 /** 不能匯出的原因；null＝資料齊全 */
 export function dealsCsvProblem(trades: readonly Trade[], orders: OrdersReadState): string | null {
-    if (orders.updatedAt === null || orders.error) return '委託尚未讀取成功，請按「⟳ 更新」後再匯出';
+    // 待對帳時 store 的 error 也有值（原因文字），所以讀取失敗要看 reasons
+    if (orders.updatedAt === null || orders.reasons?.includes('query-failed') || (orders.error && !orders.needsReconcile)) return '委託尚未讀取成功，請按「⟳ 更新」後再匯出';
     if (orders.needsReconcile) return '委託待對帳、可能不完整，請按「對帳」後再匯出';
     const incomplete = trades.filter(t => twDealsIncomplete(t) || missingDealQuantity(t) > 0).length;
     return incomplete > 0 ? `${incomplete} 筆委託的成交量和逐筆明細對不上，請按「⟳ 更新」後再匯出` : null;

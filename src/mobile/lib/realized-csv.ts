@@ -22,6 +22,17 @@ export function realizedCsvProblem(result: RealizedPnlResult, state: { loading: 
     return noRows ? '券商只提供合計、沒有逐筆明細，無法匯出' : null;
 }
 
+/** 有逐筆明細，但加總和券商合計（畫面上的合計）對不上：可匯出，檔名與通知標明 */
+export function realizedCsvMismatch(result: RealizedPnlResult): boolean {
+    return result.markets.some(m => {
+        if (m.source !== 'sum' || m.total === null) return false;
+        const rows = result.rows.filter(r => r.market === m.market && r.accountKey === m.accountKey);
+        const total = rows.reduce((s, r) => s + (Number.isFinite(r.pnl) ? r.pnl : 0), 0);
+        // 每列各自四捨五入到元的誤差不算
+        return Math.abs(total - m.total) >= 0.5 * (rows.length + 1);
+    });
+}
+
 /** 列對回查詢帳戶；找不到帳戶就整份不匯出（不能少列） */
 export function realizedCsvSources(result: RealizedPnlResult, accounts: readonly Account[]): RealizedExportSource[] {
     return result.rows.map(row => {
@@ -34,12 +45,19 @@ export function realizedCsvSources(result: RealizedPnlResult, accounts: readonly
 
 export function buildRealizedFile(
     result: RealizedPnlResult, accounts: readonly Account[], knownNames: readonly (string | null | undefined)[], at: Date,
-): { csv: string; fileName: string; count: number } {
+): { csv: string; fileName: string; count: number; warning?: string } {
     const names = new Map<string, string>();
     result.rows.forEach((row, i) => {
         const own = (row as { name?: unknown }).name;
         const name = (typeof own === 'string' && own.trim()) || knownNames[i] || getCachedContract(realizedLookupCode(row.code, row.market))?.name;
         if (name && name !== row.code) names.set(realizedNameKey(row.market, row.code), name);
     });
-    return { csv: buildRealizedCsv(realizedCsvSources(result, accounts), names), fileName: realizedFileName(at), count: result.rows.length };
+    const mismatch = realizedCsvMismatch(result);
+    const fileName = realizedFileName(at);
+    return {
+        csv: buildRealizedCsv(realizedCsvSources(result, accounts), names),
+        fileName: mismatch ? fileName.replace(/\.csv$/, '（與券商合計不符）.csv') : fileName,
+        count: result.rows.length,
+        ...(mismatch ? { warning: '逐筆明細加總和券商合計不同，檔案可能不完整' } : {}),
+    };
 }

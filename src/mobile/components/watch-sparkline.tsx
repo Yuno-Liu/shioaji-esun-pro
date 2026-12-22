@@ -116,16 +116,15 @@ export function drawSparkline(cv: HTMLCanvasElement, data: readonly number[], re
 export function WatchSparkline({ points, last, reference, className, xs }: { points: readonly number[] | null; last?: number; reference?: number; className?: string; xs?: readonly number[] | null }) {
     const ref = useRef<HTMLCanvasElement | null>(null);
     const theme = themeKey(useThemeSettings());
-    // 自訂尺寸（className，例如指數列面板填滿欄寬）：版面寬高改變（旋轉、字級）時重畫；自選列的固定 px 畫布不觀察
+    // 畫布寬高改變（旋轉、字級、窄螢幕自選列改為 40px）時重畫
     const [resized, setResized] = useState(0);
-    const fluid = className !== undefined;
     useEffect(() => {
         const cv = ref.current;
-        if (!fluid || !cv || typeof ResizeObserver !== 'function') return;
+        if (!cv || typeof ResizeObserver !== 'function') return;
         const ro = new ResizeObserver(() => setResized(n => n + 1));
         ro.observe(cv);
         return () => ro.disconnect();
-    }, [fluid]);
+    }, []);
     useEffect(() => {
         const cv = ref.current;
         if (!cv || typeof requestAnimationFrame !== 'function') return;

@@ -97,6 +97,7 @@ import {
     marketTag,
     QuoteRow,
     tradableContract,
+    useLogoColumn,
     useSparkColumn,
     useVisibilityTracker,
     type VisibilityTracker,
@@ -111,7 +112,7 @@ import { navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket } from '../lib/mobile-store';
 import { displayCode, isValidProductKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
-import { useWatchDensity, useWatchLimitRow, useWatchLogo } from '../lib/watch-prefs';
+import { useWatchDensity, useWatchLimitRow } from '../lib/watch-prefs';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
 import { useMobileWatchlist } from '../lib/watchlist-context';
@@ -616,9 +617,9 @@ export function WatchlistPage() {
     const metricLabel = WATCH_METRIC_LABEL[metric];
     // 走勢欄：設定開啟且放得下才掛載（窄螢幕＋字級「大」時與設定關閉相同：不掛載、不請求、不留佔位）
     const spark = useSparkColumn();
-    const logo = useWatchLogo();
     const limitRow = useWatchLimitRow();
     const density = useWatchDensity(wl.activeListId);
+    const logo = useLogoColumn(density);
     // 處置清單：只在顯示自選列且清單含股票時讀取（受 30 分鐘間隔限制）
     // 處置清單只有台股：美股不算
     const hasStocks = useMemo(() => wl.items.some(i => i.contract.security_type === 'STK' && i.contract.region !== 'US'), [wl.items]);

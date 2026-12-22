@@ -3,11 +3,14 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+const env = vi.hoisted(() => ({ width: 390, fontScale: 1 }));
 vi.mock('../motion/haptics', () => ({ haptic: vi.fn(() => false) }));
+vi.mock('../hooks/use-media-query', () => ({ useMediaQuery: (q: string) => env.width <= Number(/max-width: (\d+)px/.exec(q)?.[1] ?? 0) }));
+vi.mock('../../lib/theme-store', async original => ({ ...(await original<object>()), useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: env.fontScale }) }));
 
 import { setSymbolLogosSourceForTest } from '../../lib/symbol-logos';
 import * as styles from '../styles/watchlist.css';
-import { QuoteRow, type LogoContract, type QuoteRowProps } from './quote-row';
+import { QuoteRow, useLogoColumn, type LogoContract, type QuoteRowProps } from './quote-row';
 
 const TW = 'a'.repeat(64);
 const US = 'b'.repeat(64);
@@ -87,4 +90,16 @@ it('索引讀不到：不顯示錯誤，仍是第一個字', async () => {
     expect(all('watch-logo-image')).toHaveLength(0);
     expect(charOf(all('watch-logo')[0]!)).toBe('台');
     vi.useRealTimers();
+});
+
+it.each([
+    [390, 1, 'standard', true], [360, 1, 'standard', true], [360, 1.3, 'standard', false], [390, 1.3, 'compact', true],
+    [390, 1, 'large', true], [360, 1, 'large', false], [430, 1.15, 'large', false], [500, 1.3, 'large', true],
+] as const)('寬 %i、字級 %f、%s：放得下標誌＝%s（放不下就不掛載、不請求）', async (width, fontScale, density, fits) => {
+    Object.assign(env, { width, fontScale });
+    let got: boolean | undefined;
+    const Probe = () => { got = useLogoColumn(density); return null; };
+    await act(async () => { view = create(createElement(Probe)); });
+    Object.assign(env, { width: 390, fontScale: 1 });
+    expect(got).toBe(fits);
 });

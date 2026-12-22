@@ -732,19 +732,6 @@ globalStyle(`${NARROW_LARGE} ${rowMeta}`, narrowOnly({ fontSize: '0.875rem' }));
 // 窄螢幕有標誌時走勢用較窄的一種，名稱才不會只剩兩三個字
 globalStyle(`${rowHasLogo} ${spark}`, narrowOnly({ width: '40px' }));
 
-// 放不下標誌的版面不顯示標誌（同迷你走勢的規則：寬度讓給名稱，列也不因漲跌換行而變高）。
-// display none 的延遲載入圖片不會被抓取。
-const noLogo = (scope: string, media: string) => {
-    globalStyle(`${scope} ${logo}`, { '@media': { [media]: { display: 'none' } } });
-    globalStyle(`${scope} ${rowHasLogo}`, { '@media': { [media]: { paddingLeft: `calc(${PAD_X} + ${SAFE_LEFT})` } } });
-};
-for (const scale of ['1.15', '1.3']) {
-    const html = `html[data-sj-font-scale="${scale}"]`;
-    noLogo(`${html} ${list}`, '(max-width: 380px)');
-    noLogo(`${html} ${LARGE}`, '(max-width: 440px)');
-}
-noLogo(LARGE, '(max-width: 380px)');
-
 export const tone = styleVariants({
     up: { color: vars.color.up },
     down: { color: vars.color.down },

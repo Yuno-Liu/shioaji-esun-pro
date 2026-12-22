@@ -367,6 +367,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const logScaleRef = useRef(logScale);
     logScaleRef.current = logScale;
     const applyScaleRef = useRef<() => void>(() => undefined);
+    const syncUsBaseRef = useRef<() => boolean>(() => true);
     /** 圖表長按選價下單（本裝置設定，預設關）：關閉時長按只看價格，不浮出選價列。美股不可選價（手機規格 S1） */
     const device = useMobileDeviceSettings();
     const pricePick = device.chartPricePick && !us;
@@ -642,6 +643,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             } catch { /* 舊版選項 */ }
             if (vol) vol.setData(bars.map(volPoint));
         };
+
+        syncUsBaseRef.current = () => { syncUsBase(); return usRef > 0; };
 
         const flatVol = fadeColor(c.text, 0.45);
         /** 量柱顏色：K 線＝收對開；走勢＝本分鐘收盤對前一分鐘收盤（第一根對參考價），平盤中性 */
@@ -1557,6 +1560,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             tapRef.current = () => undefined;
             rescaleRef.current = () => undefined;
             applyScaleRef.current = () => undefined;
+            syncUsBaseRef.current = () => true;
             hideTapRef.current = () => undefined;
             readout.set(null);
             layoutRef.current = () => undefined;
@@ -1605,10 +1609,19 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     useEffect(() => {
         if (!index) return;
         const at = wallClockToUtc(`${index.date}T${index.time}`);
+        syncUsBaseRef.current();
         // 美股指數：開盤前、收盤後送來的報價（多半是前一筆收盤）不入圖，歷史也只有一般盤
         if (us && !isUsRegularLabel(market.barTime(at, 1))) return;
         ingestRef.current?.(Number(index.close), at, 0, null, false);
     }, [index]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // 美股指數走勢：休市時沒有報價觸發重畫，快照的參考價又可能比歷史晚到 → 短時間內補查本機已知的參考價（不發請求）
+    useEffect(() => {
+        if (!us || !isLine || secType !== 'IND') return;
+        let left = 30;
+        const timer = setInterval(() => { if (syncUsBaseRef.current() || --left <= 0) clearInterval(timer); }, 1000);
+        return () => clearInterval(timer);
+    }, [us, isLine, secType, chartGen]);
 
     // ---- 漲跌停範圍（走勢） ----
     const limitOn = useLimitRange();
