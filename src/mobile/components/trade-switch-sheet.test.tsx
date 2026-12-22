@@ -11,6 +11,8 @@ const m = vi.hoisted(() => ({
     ensureUsContracts: vi.fn(async () => undefined),
 }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 股票目錄預熱：不發請求
+vi.mock('../../lib/stock-index', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/stock-index')>()), loadStockCatalog: async () => [] }));
 // 美股指數清單：不發請求
 vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 // 輸入英文字母開頭（'zz'、'x'）時搜尋 hook 會載入美股代碼清單：以替身取代，不對 VITE_API_BASE 發出真的 GET
