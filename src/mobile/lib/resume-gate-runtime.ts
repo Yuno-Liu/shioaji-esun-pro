@@ -9,6 +9,8 @@
 //   新單／改價／減量由 assertResumeReady() 擋下（刪單與全部刪單不呼叫它）。
 // - ① getStreamStatus() === 'live'；② 回前景之後的串流活動：回前景後發生的重新連線（streamConnectionEpoch()
 //   與回前景當下不同），或回前景 ACTIVITY_SETTLE_MS 之後才收到的 tick／bidask／heartbeat（理由見 resume-gate.ts）；
+//   已斷線 → 回前景當下立即重連；顯示 live 但 RESUME_PROBE_MS 內沒有活動 → 也重連（不等心跳或看門狗）。
+// - 網路恢復（window online）：頁面在前景時立即重連。
 //   ①② 成立後才發出 ③ 委託 reconcileOrdersOnce() → 持倉 refreshTradingState('positions')
 //   與 ④ 目前商品（mobile-store 的 currentCode，經 contracts 快取取得合約）的 fetchSnapshots；
 //   以 nextResumeState() 推進，RESYNC_TIMEOUT_MS 逾時 → failed；③④ 失敗 → stale-data。
@@ -28,6 +30,7 @@ import {
     onAnyBidAsk as libOnAnyBidAsk,
     onAnyTick as libOnAnyTick,
     onStreamEvent as libOnStreamEvent,
+    reconnectStreamNow as libReconnectStreamNow,
     streamConnectionEpoch as libStreamConnectionEpoch,
     subscribeStatusStore as libSubscribeStatusStore,
 } from '../../lib/stream';
@@ -46,6 +49,8 @@ import {
     INITIAL_RESUME_CHECKS,
     nextResumeState,
     readsMayStart,
+    RECONNECT_RETRY_MS,
+    RESUME_PROBE_MS,
     resumeAllowsNewOrders,
     shouldResync,
     type ReadSettled,
@@ -105,6 +110,8 @@ export interface ResumeGateDeps {
     /** 串流連線世代；非 live 時為 -1 */
     streamConnectionEpoch(): number;
     subscribeStreamStatus(listener: () => void): () => void;
+    /** 立即重新連線行情串流（不等退避計時器與看門狗） */
+    reconnectStream(): void;
     onAnyTick(listener: () => void): () => void;
     onAnyBidAsk(listener: () => void): () => void;
     onHeartbeat(listener: () => void): () => void;
@@ -139,6 +146,7 @@ function defaultDeps(): ResumeGateDeps {
         getStreamStatus: () => libGetStreamStatus(),
         streamConnectionEpoch: () => libStreamConnectionEpoch(),
         subscribeStreamStatus: listener => libSubscribeStatusStore(listener),
+        reconnectStream: () => { libReconnectStreamNow(); },
         onAnyTick: listener => libOnAnyTick(() => listener()),
         onAnyBidAsk: listener => libOnAnyBidAsk(() => listener()),
         onHeartbeat: listener => libOnStreamEvent('heartbeat', () => listener()),
@@ -400,7 +408,24 @@ function beginResync(rt: Runtime, baselineEpoch: number, opts: { carryActivity?:
         if (rt.cycle === cycle) cycle.pollHandle = deps.setTimeout(poll, RESUME_POLL_MS);
     };
     cycle.pollHandle = deps.setTimeout(poll, RESUME_POLL_MS);
-    evaluate(rt);
+
+    // 主動恢復連線：背景期間連線多半已被系統切斷，退避計時器也被凍結
+    let probeHandle: unknown = null;
+    const probe = () => {
+        probeHandle = null;
+        if (rt.cycle !== cycle || cycle.checks.activitySinceResume) return;
+        reconnect(deps);
+        if (rt.cycle === cycle) probeHandle = deps.setTimeout(probe, RECONNECT_RETRY_MS);
+    };
+    cycle.cleanup.push(() => { if (probeHandle !== null) deps.clearTimeout(probeHandle); });
+    const down = deps.getStreamStatus() !== 'live';
+    if (!carry) probeHandle = deps.setTimeout(probe, down ? RECONNECT_RETRY_MS : RESUME_PROBE_MS);
+    if (down) reconnect(deps);
+    if (rt.cycle === cycle) evaluate(rt);
+}
+
+function reconnect(deps: ResumeGateDeps) {
+    try { deps.reconnectStream(); } catch { /* 重連失敗：lib 的退避與 45 秒逾時仍在 */ }
 }
 
 function markHidden(rt: Runtime) {
@@ -479,11 +504,17 @@ export function startResumeGate(deps?: Partial<ResumeGateDeps>): () => void {
             try { merged.reload(); } catch { /* 重新載入失敗：閘門停在 resyncing，45 秒後 failed（請使用者重新整理） */ }
         }
     };
+    // Wi-Fi 與行動網路切換：舊連線已不通，但要等看門狗 75 秒才會發現
+    const onOnline = () => {
+        if (runtime === rt && merged.document?.visibilityState !== 'hidden') reconnect(merged);
+    };
     merged.document?.addEventListener('visibilitychange', onVisibility);
+    merged.window?.addEventListener('online', onOnline);
     merged.window?.addEventListener('pagehide', onPageHide);
     merged.window?.addEventListener('pageshow', onPageShow);
     rt.detach = () => {
         merged.document?.removeEventListener('visibilitychange', onVisibility);
+        merged.window?.removeEventListener('online', onOnline);
         merged.window?.removeEventListener('pagehide', onPageHide);
         merged.window?.removeEventListener('pageshow', onPageShow);
     };

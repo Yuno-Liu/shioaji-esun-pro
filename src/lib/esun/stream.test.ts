@@ -298,6 +298,7 @@ describe('E.SUN order stream', () => {
             become('visible');
             expect(FakeEventSource.instances[0]!.closed).toBe(true);
             expect(getEsunStreamStatus()).toBe('down');
+            expect(FakeEventSource.instances).toHaveLength(2); // 立即重連，不等退避
             become('visible'); // 已不是 live：不重複重連
             vi.advanceTimersByTime(1_000);
             expect(FakeEventSource.instances).toHaveLength(2);

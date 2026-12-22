@@ -32,6 +32,14 @@ export const RESYNC_TIMEOUT_MS = 45_000;
  */
 export const ACTIVITY_SETTLE_MS = 1_000;
 
+/**
+ * 回前景後，串流顯示 live 但這段時間內沒有任何算數的活動 → 直接重新連線，不等下一次心跳（最長 30 秒）。
+ * 手機在背景時系統會凍結頁面並切斷連線，EventSource 不一定會通知；重連成功即滿足 ②。
+ */
+export const RESUME_PROBE_MS = 2_500;
+/** 重新連線後仍未 live（例如卡在連線中）→ 每隔這麼久再試一次，直到 RESYNC_TIMEOUT_MS */
+export const RECONNECT_RETRY_MS = 8_000;
+
 /** ② 的串流事件是否算數（回前景後經過的毫秒數） */
 export function countsAsResumeActivity(msSinceResume: number): boolean {
     return Number.isFinite(msSinceResume) && msSinceResume >= ACTIVITY_SETTLE_MS;

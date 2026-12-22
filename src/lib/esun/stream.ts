@@ -244,6 +244,12 @@ function checkWatchdog() {
 function onVisibilityChange() {
     if (document.visibilityState !== 'visible') return;
     reconnectIfStale(ESUN_STREAM_RESUME_STALE_MS);
+    // 已斷線、正在等退避計時器（最長 30 秒，背景中還會更慢）：立即重連
+    if (!es && retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        connect();
+    }
 }
 
 /** 啟動玉山回報串流（冪等）。只有行情串流的擁有者視窗會真的連線。 */

@@ -11,6 +11,7 @@ const lib = vi.hoisted(() => ({
     onAnyTick: vi.fn(),
     onAnyBidAsk: vi.fn(() => () => undefined),
     onStreamEvent: vi.fn(() => () => undefined),
+    reconnectStreamNow: vi.fn(() => true),
     refreshTradingState: vi.fn(async () => undefined),
     reconcileOrdersOnce: vi.fn(async () => undefined),
     getTradingState: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock('../../lib/stream', () => ({
     onAnyTick: lib.onAnyTick,
     onAnyBidAsk: lib.onAnyBidAsk,
     onStreamEvent: lib.onStreamEvent,
+    reconnectStreamNow: lib.reconnectStreamNow,
 }));
 vi.mock('../../lib/trading-state', () => ({
     refreshTradingState: lib.refreshTradingState,
@@ -34,7 +36,7 @@ vi.mock('../../lib/trading-state', () => ({
 
 import type { ContractBase } from '../../lib/types/contract';
 import { resetMobileUiForTest, setCurrentCode } from './mobile-store';
-import { ACTIVITY_SETTLE_MS, HIDDEN_THRESHOLD_MS, RESYNC_TIMEOUT_MS } from './resume-gate';
+import { ACTIVITY_SETTLE_MS, HIDDEN_THRESHOLD_MS, RECONNECT_RETRY_MS, RESUME_PROBE_MS, RESYNC_TIMEOUT_MS } from './resume-gate';
 import {
     acknowledgeStaleData,
     assertResumeReady,
@@ -82,6 +84,7 @@ function harness(over: Partial<ResumeGateDeps> = {}) {
         getStreamStatus: () => stream.status,
         streamConnectionEpoch: () => (stream.status === 'live' ? stream.epoch : -1),
         subscribeStreamStatus: sub(status),
+        reconnectStream: vi.fn(),
         onAnyTick: vi.fn(sub(tick)),
         onAnyBidAsk: vi.fn(sub(bidask)),
         onHeartbeat: vi.fn(sub(heartbeat)),
@@ -478,6 +481,85 @@ describe('A-3：② 只認回前景之後的活動（比 §7.4 字面更嚴格�
         h.emit(h.heartbeat);
         await flush();
         expect(getResumeGate().state).toBe('ready');
+    });
+});
+
+describe('回前景主動重連（不等心跳與看門狗）', () => {
+    it('已斷線：回前景當下立即重連，連上後馬上同步完成', async () => {
+        const h = harness();
+        stop = h.start();
+        h.hide();
+        h.setStatus('down');
+        h.advance(60_000);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.show();
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.advance(300);
+        h.setStatus('live', 8);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        h.advance(60_000);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        expect(h.pendingTimers()).toBe(0);
+    });
+
+    it('顯示 live 但沒有任何資料：RESUME_PROBE_MS 後重連（休市不必等 30 秒心跳）', async () => {
+        const h = harness();
+        stop = h.start();
+        h.away(6_000);
+        h.advance(RESUME_PROBE_MS - 1);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.advance(1);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.setStatus('connecting');
+        h.setStatus('live', 8);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('連線仍活著（有新 tick）：不重連', async () => {
+        const h = harness();
+        stop = h.start();
+        h.away(6_000);
+        h.settle();
+        h.emit(h.tick);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        h.advance(RECONNECT_RETRY_MS * 2);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+    });
+
+    it('重連後卡在連線中：每 RECONNECT_RETRY_MS 再試，逾時 failed 後停止；隱藏不足 5 秒不重連', () => {
+        const h = harness();
+        stop = h.start();
+        h.away(1_000);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.hide();
+        h.setStatus('connecting');
+        h.advance(6_000);
+        h.show();
+        h.advance(RECONNECT_RETRY_MS * 2);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(3);
+        h.advance(RESYNC_TIMEOUT_MS);
+        expect(getResumeGate().state).toBe('failed');
+        const calls = h.deps.reconnectStream.mock.calls.length;
+        h.advance(60_000);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(calls);
+    });
+
+    it('網路恢復（online）：前景立即重連、背景不動；停止後不再監聽', () => {
+        const h = harness();
+        stop = h.start();
+        h.win.dispatchEvent(new Event('online'));
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.hide();
+        h.win.dispatchEvent(new Event('online'));
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.show();
+        stop();
+        stop = null;
+        h.win.dispatchEvent(new Event('online'));
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
     });
 });
 

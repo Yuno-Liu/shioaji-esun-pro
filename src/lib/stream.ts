@@ -1230,6 +1230,23 @@ function connect() {
     };
 }
 
+/** Fork hook (src/mobile/lib/resume-gate-runtime.ts): the page came back to the
+ *  foreground or the network returned — reconnect now instead of waiting for the
+ *  backoff timer or the 75 s watchdog. Only the owner window; false = nothing done. */
+export function reconnectStreamNow(): boolean {
+    if (!started || held || !shared?.isOwner()) return false;
+    everDown = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    // silent connections (a buffering proxy) keep their escalated delay
+    if (silentConnections === 0) retryDelay = 1000;
+    es?.close();
+    es = null;
+    markStream('stream-restart', 'reason=resume');
+    connect();
+    return true;
+}
+
 // The shioaji server's daily maintenance (~08:22 TW) rebuilds its upstream
 // client and silently drops every market-data subscription while our SSE
 // connection stays up — watch last_maintenance and resubscribe when it moves.
