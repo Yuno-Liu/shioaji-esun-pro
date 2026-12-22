@@ -117,6 +117,7 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
   - 桌面加入自選的美股指數（`US:IND:COMP`）在手機自選正確顯示報價；仍不能開圖。
 - **首屏體積**：合併後 308,034 bytes，超過 307,200 的上限；`shell-shared` 讓小檔合併壓縮後降到 300,431 bytes，桌面首屏也少約 8 KB。
 - **部署**：`SHIOAJI_VERSION` 仍為 1.8.1，`server/`、`deploy/`、`Dockerfile` 沒有改，只需要重建 web；nginx 不用改（新的查詢都在 `/api/v1/` 下，公司標誌由瀏覽器直接向公開網站下載，CSP 沒有限制圖片來源）。
+  - 上游新增沒有雜湊的 `public/approval-boot-guard.js`，照既有規則走 no-cache；`deploy/test_nginx_template.py` 改為不要求 `public/` 的 JS 帶雜湊。
 - **已知、未修**：同一檔有兩張以上現股當沖先賣在途時，停損可能在第一張結束後就先送出當下可賣的張數，其餘由通知提示未受保護（上游的部分送出規則）。
 - **檢查**：`tsc -b` 通過；vitest 全套通過（手機以外 584 檔 9,952 項，手機 202 檔 2,696 項）；玉山 bridge 與 `deploy/` 的 Python 測試通過；`docker compose config -q` 通過；三個入口建置成功。
   - 假資料瀏覽器實測：手機 390 寬深色字級 1、360 寬淺色字級 1.3 的八個畫面沒有水平溢出與例外；桌面新版標準看盤正常載入。
@@ -311,7 +312,7 @@ pnpm install --frozen-lockfile
 pnpm exec tsc -b
 pnpm exec vitest run
 python -m unittest server.test_esun_trade_server -v
-python -m unittest discover -s deploy -p 'test_*.py' -v
+python -m unittest discover -s deploy -p 'test_*.py' -v   # 先建置並設 SHIOAJI_WEB_DIST，否則建置輸出的快取檢查會略過
 docker compose config -q
 docker build --target esun-bridge -t shioaji-pro-esun-bridge:sync .
 docker build --target shioaji     -t shioaji-pro-sinopac:sync .
