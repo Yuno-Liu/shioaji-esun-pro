@@ -547,6 +547,22 @@ describe('回前景主動重連（不等心跳與看門狗）', () => {
         expect(h.deps.reconnectStream).toHaveBeenCalledTimes(calls);
     });
 
+    it('failed 之後串流重新連上：自動重新同步到 ready；同步完成前仍擋下送單', async () => {
+        const h = harness();
+        stop = h.start();
+        h.hide();
+        h.setStatus('down');
+        h.advance(6_000);
+        h.show();
+        h.advance(RESYNC_TIMEOUT_MS);
+        expect(getResumeGate().state).toBe('failed');
+        h.setStatus('live', 9);
+        expect(getResumeGate().state).toBe('resyncing');
+        expect(notStartedOrPass(() => assertResumeReady())).toBe('not-started');
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+    });
+
     it('網路恢復（online）：前景立即重連、背景不動；停止後不再監聽', () => {
         const h = harness();
         stop = h.start();
@@ -682,7 +698,7 @@ describe('讀取失敗 → stale-data（§14.1）', () => {
 });
 
 describe('45 秒逾時 → failed（§14.1）', () => {
-    it('串流未恢復：45 秒整進入 failed，之後的結果不再改變狀態', async () => {
+    it('串流未恢復：45 秒整進入 failed；沒有重新連上時，遲到的事件不改變狀態', async () => {
         const h = harness();
         stop = h.start();
         h.hide();
@@ -696,7 +712,7 @@ describe('45 秒逾時 → failed（§14.1）', () => {
         expect(getResumeGate().message).toContain('重新整理');
         expect(notStartedOrPass(() => assertResumeReady({ allowStale: true }))).toBe('not-started');
         expect(h.pendingTimers()).toBe(0);
-        h.setStatus('live', 8);
+        h.setStatus('connecting');
         h.emit(h.tick);
         await flush();
         expect(getResumeGate().state).toBe('failed');

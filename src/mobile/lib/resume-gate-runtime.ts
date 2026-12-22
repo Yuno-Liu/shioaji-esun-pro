@@ -508,11 +508,21 @@ export function startResumeGate(deps?: Partial<ResumeGateDeps>): () => void {
     const onOnline = () => {
         if (runtime === rt && merged.document?.visibilityState !== 'hidden') reconnect(merged);
     };
+    // 逾時停在 failed 之後，串流在前景重新連上（非 live → live）→ 自動重新同步，不必手動重試；
+    // 剛連上的連線就是新的活動（baseline -1），同步完成前仍擋下送單
+    let wasLive = merged.getStreamStatus() === 'live';
+    const offStatus = merged.subscribeStreamStatus(() => {
+        const live = merged.getStreamStatus() === 'live';
+        const reopened = live && !wasLive;
+        wasLive = live;
+        if (reopened && runtime === rt && rt.hiddenAt === null && snapshot.state === 'failed') beginResync(rt, -1);
+    });
     merged.document?.addEventListener('visibilitychange', onVisibility);
     merged.window?.addEventListener('online', onOnline);
     merged.window?.addEventListener('pagehide', onPageHide);
     merged.window?.addEventListener('pageshow', onPageShow);
     rt.detach = () => {
+        offStatus();
         merged.document?.removeEventListener('visibilitychange', onVisibility);
         merged.window?.removeEventListener('online', onOnline);
         merged.window?.removeEventListener('pagehide', onPageHide);
