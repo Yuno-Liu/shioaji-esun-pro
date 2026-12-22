@@ -52,6 +52,7 @@ vi.mock('../../lib/trade-mutations', () => ({
 }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => h.live }));
 vi.mock('../../lib/contracts-cache', () => ({
+    getCachedContract: (code: string) => h.contracts[code],
     useContract: (code: string | null) => (code ? h.contracts[code] : undefined),
     ensureContract: () => Promise.resolve(undefined),
 }));
@@ -662,6 +663,96 @@ describe('OrdersPage — 成交分頁', () => {
         await render();
         await press(byTestId('orders-tab-deals')[0]!);
         expect(text(byTestId('orders-empty')[0]!)).toBe('目前沒有成交');
+    });
+});
+
+describe('OrdersPage — 成交分頁匯出 CSV', () => {
+    const share = vi.fn();
+    const filled = (id: string, over: Over, deals: ReturnType<typeof deal>[]) => trade(id, {
+        ...over, status: { status: 'Filled', deal_quantity: deals.reduce((s, d) => s + d.quantity, 0), deals, ...over.status },
+    });
+    beforeEach(() => {
+        share.mockReset().mockResolvedValue(undefined);
+        vi.stubGlobal('navigator', { share, canShare: () => true });
+    });
+    async function openDeals() {
+        await render();
+        expect(byTestId('deals-export')).toHaveLength(0); // 其他分頁沒有
+        await press(byTestId('orders-tab-deals')[0]!);
+        await act(async () => { await vi.dynamicImportSettled(); });
+    }
+    const exportNow = () => act(async () => { byTestId('deals-export')[0]!.props.onClick(); });
+    async function shared(): Promise<{ name: string; rows: string[][] }> {
+        const file = (share.mock.calls.at(-1)![0] as { files: File[] }).files[0]!;
+        const lines = (await file.text()).replace(/^\uFEFF/, '').trim().split('\r\n');
+        return { name: file.name, rows: lines.slice(1).map(l => l.split(',')) };
+    }
+
+    it('一筆成交一列；期貨名稱取合約快取；玉山只有委託時間的成交時間留空並註記', async () => {
+        const futures = { ...sinopac, account_type: 'F', broker_id: 'F002' };
+        h.contracts = { TXFL6: { name: '臺股期貨12' } };
+        setState([
+            filled('e1', { account: esun, order: { quantity: 1 }, status: { order_ts: 1_700_000_200 } }, [deal('000417', 1081, 1, 1_700_000_200)]),
+            filled('f1', { account: futures, contract: { code: 'TXFL6', name: '', security_type: 'FUT' }, order: { action: 'Sell' } }, [deal('d2', 27000, 2, 1_700_000_300)]),
+            filled('s1', {}, [deal('d1', 1080, 1, 1_700_000_100)]),
+        ]);
+        await openDeals();
+        await exportNow();
+        const { name, rows: csv } = await shared();
+        expect(name).toMatch(/^成交明細-\d{8}-\d{4}\.csv$/);
+        // 時間、市場、帳號、代碼、名稱、買賣、價、量、單位 … 備註
+        expect(csv.map(r => [r[0], r[1], r[2], r[4], r[5], r[6], r[7], r[8], r[14]])).toEqual([
+            ['2023-11-15 06:15:00', '證券', '9A95-0123456', '台積電', '買', '1080', '1', '張', ''],
+            ['2023-11-15 06:18:20', '期貨', 'F002-0123456', '臺股期貨12', '賣', '27000', '2', '口', ''],
+            ['', '證券', '8840-0099887', '台積電', '買', '1081', '1', '張', '券商未提供成交時間'],
+        ]);
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ok', title: '成交明細 3 筆已匯出' }));
+    });
+
+    it('只匯出目前篩選的帳戶', async () => {
+        setState([filled('e1', { account: esun }, [deal('x1', 1081, 1, 1_700_000_250)]), filled('s1', {}, [deal('d1', 1080, 1, 1_700_000_100)])]);
+        await openDeals();
+        await act(async () => { byTestId('orders-account')[0]!.props.onChange({ target: { value: '8840-0099887' } }); });
+        await exportNow();
+        expect((await shared()).rows.map(r => r[2])).toEqual(['8840-0099887']);
+    });
+
+    it.each([
+        ['待對帳', { needsReconcile: true }, '待對帳'],
+        ['讀取失敗', { error: 'x' }, '尚未讀取成功'],
+        ['還沒讀完', { updatedAt: null }, '尚未讀取成功'],
+    ])('%s：說明原因、不匯出', async (_n, orders, reason) => {
+        setState([filled('s1', {}, [deal('d1', 1080, 1, 1_700_000_100)])], orders);
+        await openDeals();
+        await exportNow();
+        expect(share).not.toHaveBeenCalled();
+        expect(m.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'warn', title: '成交明細不完整，未匯出', body: expect.stringContaining(reason) });
+    });
+
+    it('有委託的逐筆明細沒讀齊：不匯出', async () => {
+        setState([filled('s1', { status: { deal_quantity: 3 } }, [deal('d1', 1080, 1, 1_700_000_100)])]);
+        await openDeals();
+        await exportNow();
+        expect(share).not.toHaveBeenCalled();
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warn', body: expect.stringContaining('1 筆委託的成交量和逐筆明細對不上') }));
+    });
+
+    it('有其他通路的委託：檔名與通知標明可能不完整', async () => {
+        const futures = { ...sinopac, account_type: 'F', broker_id: 'F002' };
+        setState([filled('x', { account: futures, contract: { code: 'TXFL6', security_type: 'FUT' }, order: { seqno: '000000' } }, [deal('d2', 27000, 1, 1_700_000_300)])]);
+        await openDeals();
+        await exportNow();
+        expect((await shared()).name).toContain('成交明細（可能不完整）-');
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'warn', body: expect.stringContaining('其他通路') }));
+    });
+
+    it('取消分享：不通知', async () => {
+        share.mockRejectedValue(Object.assign(new Error('x'), { name: 'AbortError' }));
+        setState([filled('s1', {}, [deal('d1', 1080, 1, 1_700_000_100)])]);
+        await openDeals();
+        await exportNow();
+        expect(share).toHaveBeenCalledTimes(1);
+        expect(m.notify).not.toHaveBeenCalled();
     });
 });
 

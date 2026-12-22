@@ -11,6 +11,10 @@
 //   clampEsunDateRange180Days 限制在 180 天內，並以同一組日期字串讀取玉山成交明細 store（useEsunTransactionDetails）。
 // - 合計規則見 src/mobile/lib/account-pnl.ts（sum 優先、列表加總後備、逐帳戶判斷）。
 // - 明細列顯示商品名稱為主、代碼為次（見 PnlRow；名稱查詢沿用合約快取，每個不重複代碼最多一次）。
+// - 期貨／選擇權列另列手續費、期交稅與淨損益（lib/realized-cost，只扣一次；缺值顯示「—」、不當成 0）；合計下方同樣列出，
+//   與各列一致（規則見 account-pnl.ts）。證券損益券商已扣費稅。
+// - 「匯出 CSV」：延遲載入（realized-csv-export.tsx），畫面一列就是檔案一列；查詢失敗或不完整時說明、不匯出。
+// - 證券明細以股數（Share）查詢再換算成張：預設的 Common 會把零股截成 0 張。
 // - 預估手續費退佣（lib/realized-rebate，純函式）：每列依該列券商的設定（broker-cost-settings：永豐、玉山分開）估算；
 //   玉山成交明細在卡片層讀 store（hook 無條件呼叫，不適用時傳 null），每列只算一次，列、合計、玉山展開明細三處用同一個結果。
 //   合計與各市場分項之後、逐筆明細之前顯示「預估退佣合計（估）」「其中買進／賣出」「退佣後損益（估）」、無法估算的筆數與各券商設定；
@@ -35,8 +39,10 @@ import {
     type EsunTransactionDetail,
 } from '../../../lib/esun';
 import { maskAccountId, maskMoney, usePrivacyMode, usePrivacyMoney } from '../../../lib/privacy';
+import { SHARES_PER_LOT } from '../../../lib/odd-lot';
+import { finiteOrNull, futuresCost, STOCK_NET_NOTE } from '../../../lib/realized-cost';
 import { canonicalBrokerCode } from '../../../lib/realized-name';
-import { fetchProfitLoss, fetchProfitLossSummary } from '../../../lib/shioaji';
+import { fetchProfitLoss, fetchProfitLossSummary, type ProfitLoss } from '../../../lib/shioaji';
 import { discountText, type TradingCostSettings } from '../../../lib/trading-cost-settings';
 import type { Account } from '../../../lib/types/portfolio';
 import { accountKeyOf, formatClock, formatPct, formatPrice, formatShares, formatTwd, signDir } from '../../lib/account-format';
@@ -96,6 +102,13 @@ function errorText(e: unknown): string {
     return e instanceof Error && e.message ? e.message : String(e || '查詢失敗');
 }
 
+/** 損益明細；證券以股數查詢（零股不被截成 0），數量換算成張（可有小數）供畫面與退佣沿用 */
+async function fetchPnlList(p: PnlPlan): Promise<ProfitLoss[]> {
+    if (p.market === 'F') return fetchProfitLoss('F', p.account, p.begin, p.end);
+    const rows = await fetchProfitLoss('S', p.account, p.begin, p.end, 'Share');
+    return Array.isArray(rows) ? rows.map(r => ({ ...r, quantity: r.quantity / SHARES_PER_LOT })) : rows;
+}
+
 /**
  * 逐帳戶讀取列表與彙總（任一失敗不拖垮其他帳戶），再以 aggregateRealizedPnl 合計。
  * simulation：永豐是否模擬環境（true 時錯誤不分類）；永豐帳戶的暫時性／未開放失敗改列為 hints。
@@ -103,7 +116,7 @@ function errorText(e: unknown): string {
 export async function fetchRealizedPnl(plans: readonly PnlPlan[], simulation?: boolean): Promise<RealizedPnlResult> {
     const parts = await Promise.all(plans.map(async (p): Promise<PnlPart> => {
         const [list, sum] = await Promise.allSettled([
-            fetchProfitLoss(p.market, p.account, p.begin, p.end),
+            fetchPnlList(p),
             fetchProfitLossSummary(p.market, p.account, p.begin, p.end),
         ]);
         const label = `${brokerName(p.account)}${MARKET_TEXT[p.market]}`;
@@ -173,6 +186,9 @@ interface RowInfo {
 
 // 沖銷明細：使用者展開時才載入的獨立 chunk（含 lib/tw-account-detail）；載入失敗可重試
 const TwPnlDetailLazy = retryableLazy(() => import('./tw-pnl-detail').then(m => m.TwPnlDetail), 'TwPnlDetail');
+// 匯出 CSV：有明細列時才載入；模組先載入，按下時才能在手勢內開分享面板
+const RealizedCsvExportLazy = retryableLazy(() => import('./realized-csv-export').then(m => m.RealizedCsvExport), 'RealizedCsvExport');
+const resetRealizedCsvExport = () => { RealizedCsvExportLazy.reset(); };
 const resetTwPnlDetail = () => { TwPnlDetailLazy.reset(); };
 
 /**
@@ -310,6 +326,7 @@ function PnlRow({ row, info, showDate, version }: { row: RealizedPnlRow; info: R
                 </span>
                 <span className={`${styles.pnlValue} ${styles.dir[signDir(row.pnl)]}`}>{maskMoney(formatTwd(row.pnl, true), privMoney)}</span>
             </div>
+            {row.market === 'F' && <FuturesCostLine row={row} />}
             {rebate !== null && (
                 <p className={styles.pnlRebateLine} data-testid='pnl-row-rebate'>
                     {/* 三段各自不拆行（「≈」不與金額拆開），只在段與段之間換行 */}
@@ -319,6 +336,48 @@ function PnlRow({ row, info, showDate, version }: { row: RealizedPnlRow; info: R
             )}
             {esun.applies && <EsunRowDetail row={row} info={info} />}
             {info.tw && <TwRowDetail row={row} target={info.tw} version={version} />}
+        </div>
+    );
+}
+
+/** 期貨／選擇權列的手續費、期交稅與淨損益；缺值顯示「—」 */
+function FuturesCostLine({ row }: { row: RealizedPnlRow }) {
+    const privMoney = usePrivacyMoney();
+    const { fee, tax } = row as { fee?: unknown; tax?: unknown };
+    const net = futuresCost(row)?.net ?? null;
+    const cost = (v: unknown) => {
+        const n = finiteOrNull(v);
+        return n === null ? '—' : maskMoney(formatTwd(Math.abs(n)), privMoney);
+    };
+    return (
+        <p className={styles.pnlRebateLine} data-testid='pnl-row-cost'>
+            <span className={styles.nowrap}>手續費 {cost(fee)}</span>・<span className={styles.nowrap}>期交稅 {cost(tax)}</span>・<span className={styles.nowrap}>
+                淨損益 <span className={styles.dir[signDir(net)]}>{net === null ? '—' : maskMoney(formatTwd(net, true), privMoney)}</span>
+            </span>
+        </p>
+    );
+}
+
+/** 合計下方的期貨費稅與淨損益（沒有期貨列時不顯示） */
+function CostSummary({ result }: { result: RealizedPnlResult }) {
+    const privMoney = usePrivacyMoney();
+    const { cost, net } = result;
+    if (cost.rows + cost.missing === 0) return null;
+    const known = cost.missing === 0;
+    const money = (v: number) => (known ? maskMoney(formatTwd(v), privMoney) : '—');
+    return (
+        <div data-testid='pnl-cost'>
+            <dl className={styles.kv}>
+                <Item term='期貨手續費' testId='pnl-cost-fee'>{money(cost.fee)}</Item>
+                <Item term='期交稅' testId='pnl-cost-tax'>{money(cost.tax)}</Item>
+                <Item term='淨損益' className={styles.dir[signDir(net)]} testId='pnl-cost-net'>
+                    {net === null ? '—' : maskMoney(formatTwd(net, true), privMoney)}
+                </Item>
+            </dl>
+            <p className={styles.note} role={known ? undefined : 'status'} data-testid='pnl-cost-note'>
+                {known ? '合計的期貨損益未扣手續費與期交稅，淨損益已扣。' : '部分期貨損益缺手續費或期交稅，無法計算淨損益。'}
+                {result.rows.some(r => r.market === 'S') ? `${STOCK_NET_NOTE}。` : ''}
+            </p>
         </div>
     );
 }
@@ -339,7 +398,8 @@ function RebateSummary({ result, infos, costs }: { result: RealizedPnlResult; in
     if (!totals.applies) {
         return stockRows.length > 0 ? <p className={styles.note} data-testid='pnl-rebate-off'>{REBATE_TEXT.off}</p> : null;
     }
-    const after = result.total === null ? null : result.total + totals.rebate;
+    // 以淨損益為基準（證券已含費稅、期貨已扣費稅）；期貨缺費稅時未知
+    const after = result.net === null ? null : result.net + totals.rebate;
     const brokers = COST_BROKERS.filter(b => stockRows.some(r => brokerOfAccountKey(r.accountKey) === b));
     return (
         <div data-testid='pnl-rebate'>
@@ -438,6 +498,7 @@ export function RealizedPnlCard() {
                                     ))}
                                 </dl>
                             )}
+                            <CostSummary result={result} />
                             {result.incomplete && (result.errors.length === 0 && result.hints.length > 0
                                 ? <p className={styles.note} role='status' data-testid='pnl-incomplete'>部分帳戶暫時查不到資料，合計只含成功的帳戶。</p>
                                 : <p className={styles.warning} role='status' data-testid='pnl-incomplete'>部分帳戶查詢失敗，合計只含成功的帳戶。</p>)}
@@ -468,6 +529,24 @@ export function RealizedPnlCard() {
                             onClick={load}
                             testId='pnl-query'
                         />
+                        {result && result.rows.length > 0 && (
+                            <ModuleErrorBoundary
+                                onRetry={resetRealizedCsvExport}
+                                fallback={({ retry }) => (
+                                    <button type='button' className={styles.smallButton} data-testid='pnl-export-retry' onClick={retry}>匯出載入失敗，重試</button>
+                                )}
+                            >
+                                <Suspense fallback={null}>
+                                    <RealizedCsvExportLazy
+                                        result={result}
+                                        accounts={plans.map(p => p.account)}
+                                        knownNames={infos.map(i => i.esun.detail?.name)}
+                                        loading={state.loading}
+                                        error={state.error}
+                                    />
+                                </Suspense>
+                            </ModuleErrorBoundary>
+                        )}
                     </div>
                 </>
             )}

@@ -21,6 +21,7 @@ const m = vi.hoisted(() => {
         fetchHealth: vi.fn(),
         shareHealth: vi.fn(<T,>(p: T) => p),
         fetchInfo: vi.fn(),
+        notify: vi.fn(),
         fetchProfitLoss: vi.fn(),
         fetchProfitLossSummary: vi.fn(),
         fetchTradingLimits: vi.fn(),
@@ -107,11 +108,16 @@ vi.mock('../../hooks/use-monitor-resource', () => ({ useMonitorResource: () => (
 vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info, knownServerInfo: () => m.info }));
 // 伺服器卡把 health 讀取登記給前景憑證提醒（lib/ca-expiry-check.ts）；這裡只需原樣傳回，不載入提醒模組的相依
 vi.mock('../lib/ca-expiry-check', () => ({ shareHealth: m.shareHealth }));
+vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../../lib/shioaji', () => ({
     fetchSettlements: m.fetchSettlements,
     fetchHealth: m.fetchHealth,
     fetchInfo: m.fetchInfo,
-    fetchProfitLoss: m.fetchProfitLoss,
+    // 測試資料的證券數量以張寫；帶 unit=Share 時回股數（同真正的 lib）
+    fetchProfitLoss: async (...args: unknown[]) => {
+        const rows = await m.fetchProfitLoss(...args);
+        return args[4] === 'Share' ? rows.map((r: { quantity: number }) => ({ ...r, quantity: r.quantity * 1000 })) : rows;
+    },
     fetchProfitLossSummary: m.fetchProfitLossSummary,
     fetchTradingLimits: m.fetchTradingLimits,
     fetchStockReserveSummary: m.fetchStockReserveSummary,
@@ -129,6 +135,7 @@ vi.mock('../../lib/realized-name', () => ({ canonicalBrokerCode: (c: string) => 
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: (code: string | null) => (code ? m.contracts[code] : undefined),
     ensureContract: m.ensureContract,
+    getCachedContract: (code: string) => m.contracts[code],
 }));
 vi.mock('../../lib/theme-store', () => ({ useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: 1.15 }), setThemeSettings: m.setThemeSettings }));
 vi.mock('../components/account-switch-sheet', () => ({
@@ -566,7 +573,7 @@ describe('AccountPage realized P&L', () => {
         await click('account-pnl-toggle');
         expect(m.fetchProfitLoss).toHaveBeenCalledTimes(2);
         const today = twDate(0);
-        expect(m.fetchProfitLoss).toHaveBeenCalledWith('S', stock, today, today);
+        expect(m.fetchProfitLoss).toHaveBeenCalledWith('S', stock, today, today, 'Share');
         expect(m.fetchProfitLoss).toHaveBeenCalledWith('F', fut, today, today);
         // 證券 sum −555（有彙總列）；期貨 sum 空 → 列表加總 2,000
         expect(textOf(byTestId('pnl-total'))).toContain('+$1,445');
@@ -639,6 +646,84 @@ describe('AccountPage realized P&L', () => {
         await click('pnl-esun-detail-toggle');
         expect(textOf(byTestId('pnl-esun-cost-total'))).toBe('$2,655');
         expect(textOf(byTestId('pnl-esun-detail'))).toContain('09:01:02');
+    });
+});
+
+describe('AccountPage realized P&L 期貨費稅與匯出 CSV', () => {
+    const share = vi.fn();
+    const futRow = (id: number, code: string, pnl: number, over: object) =>
+        ({ id, code, quantity: 1, pnl, date: twDate(0).replace(/-/g, ''), direction: 'Buy', entry_price: 27000, cover_price: 27010, ...over });
+    const setFutures = (...rows: object[]) => {
+        m.fetchProfitLoss.mockImplementation(async (market: string) => (market === 'S' ? [{ ...stockPnl(1, '0050', 300), quantity: 0.2 }] : rows));
+        m.fetchProfitLossSummary.mockImplementation(async (market: string) => (market === 'S' ? pnlSum(300, 1) : pnlSum(0, 0)));
+    };
+    beforeEach(() => {
+        share.mockReset().mockResolvedValue(undefined);
+        m.notify.mockClear();
+        vi.stubGlobal('navigator', { share, canShare: () => true });
+        m.contracts = { TXFL6: { code: 'TXFL6', name: '臺股期貨12' } };
+    });
+    async function openCard() {
+        await render();
+        await click('account-pnl-toggle');
+        await act(async () => { await vi.dynamicImportSettled(); });
+    }
+
+    it('期貨列顯示手續費、期交稅、淨損益；合計與各列一致', async () => {
+        setFutures(futRow(1, 'TXFL6', 2000, { fee: 40, tax: 108 }), futRow(2, 'TXFL6', -1000, { fee: 40, tax: 107 }));
+        await openCard();
+        expect(allByTestId('pnl-row-cost').map(textOf)).toEqual(['手續費 $40・期交稅 $108・淨損益 +$1,852', '手續費 $40・期交稅 $107・淨損益 −$1,147']);
+        expect(textOf(byTestId('pnl-total'))).toContain('+$1,300');
+        expect(['pnl-cost-fee', 'pnl-cost-tax', 'pnl-cost-net'].map(id => textOf(byTestId(id)))).toEqual(['$80', '$215', '+$1,005']); // 1852−1147＋300
+        expect(textOf(byTestId('pnl-cost-note'))).toContain('證券損益已含費稅');
+    });
+
+    it('缺手續費：該列與合計的淨損益顯示 —，不當成 0', async () => {
+        setFutures(futRow(1, 'TXFL6', 2000, { tax: 108 }));
+        await openCard();
+        expect(textOf(byTestId('pnl-row-cost'))).toBe('手續費 —・期交稅 $108・淨損益 —');
+        expect(['pnl-cost-fee', 'pnl-cost-tax', 'pnl-cost-net'].map(id => textOf(byTestId(id)))).toEqual(['—', '—', '—']);
+        expect(textOf(byTestId('pnl-cost-note'))).toContain('無法計算淨損益');
+    });
+
+    it('遮蔽金額時費稅與淨損益不露數字；沒有期貨列時不顯示', async () => {
+        m.privMoney = true;
+        setFutures(futRow(1, 'TXFL6', 2000, { fee: 40, tax: 108 }));
+        await openCard();
+        for (const id of ['pnl-row-cost', 'pnl-cost-fee', 'pnl-cost-tax', 'pnl-cost-net']) expect(textOf(byTestId(id))).not.toMatch(/\d/);
+        await act(async () => view!.unmount());
+        resetAccountPageCacheForTest();
+        resetOnDemandForTest();
+        setFutures();
+        await openCard();
+        expect(allByTestId('pnl-cost')).toHaveLength(0);
+        expect(allByTestId('pnl-row-cost')).toHaveLength(0);
+    });
+
+    it('匯出：畫面一列一筆，零股以股數寫出，帶名稱與淨損益；按下當下就開分享面板', async () => {
+        setFutures(futRow(1, 'TXFL6', 2000, { fee: 40, tax: 108 }));
+        await openCard();
+        await click('pnl-export');
+        const file = (share.mock.calls[0]![0] as { files: File[] }).files[0]!;
+        expect(file.name).toMatch(/^已實現損益-\d{8}-\d{4}\.csv$/);
+        const rows = (await file.text()).trim().split('\r\n').slice(1).map(l => l.split(','));
+        // 市場、帳號、代碼、名稱、數量、單位、損益、手續費、期交稅、淨損益
+        expect(rows.map(r => [1, 2, 3, 4, 7, 8, 11, 12, 13, 14].map(i => r[i]))).toEqual(expect.arrayContaining([
+            ['期貨', 'F002000-7654321', 'TXFL6', '臺股期貨12', '1', '口', '2000', '40', '108', '1852'],
+            ['證券', '9A95-1234567', '="0050"', '', '200', '股', '300', '', '', '300'],
+        ]));
+        expect(rows).toHaveLength(2);
+    });
+
+    it('部分帳戶查詢失敗：說明、不匯出', async () => {
+        m.fetchProfitLoss.mockImplementation(async (market: string) => {
+            if (market === 'F') throw new Error('期貨逾時');
+            return [stockPnl(1, '2330', 300)];
+        });
+        await openCard();
+        await click('pnl-export');
+        expect(share).not.toHaveBeenCalled();
+        expect(m.notify).toHaveBeenCalledWith({ kind: 'warn', title: '已實現損益不完整，未匯出', body: expect.stringContaining('部分帳戶') });
     });
 });
 
@@ -836,7 +921,7 @@ describe('AccountPage realized P&L custom range', () => {
         expect(pnlCalls()).toBe(4);
         expect(queryButton().props.disabled).toBe(false);
         await click('pnl-query');
-        expect(m.fetchProfitLoss).toHaveBeenCalledWith('S', stock, '2026-10-11', '2026-11-09');
+        expect(m.fetchProfitLoss).toHaveBeenCalledWith('S', stock, '2026-10-11', '2026-11-09', 'Share');
         expect(m.fetchProfitLoss).toHaveBeenCalledWith('F', fut, '2026-10-11', '2026-11-09');
         expect(m.fetchProfitLossSummary).toHaveBeenCalledWith('S', stock, '2026-10-11', '2026-11-09');
         expect(m.fetchProfitLossSummary).toHaveBeenCalledWith('F', fut, '2026-10-11', '2026-11-09');
@@ -922,7 +1007,7 @@ describe('AccountPage realized P&L custom range', () => {
             await click('pnl-query');
         }
         expect(m.fetchProfitLoss).toHaveBeenCalledTimes(4);
-        expect(m.fetchProfitLoss).toHaveBeenLastCalledWith('S', esunStock, '2026-10-14', '2026-11-09');
+        expect(m.fetchProfitLoss).toHaveBeenLastCalledWith('S', esunStock, '2026-10-14', '2026-11-09', 'Share');
         // 第 5 次（另一個區間）：等 t+0 那次滑出視窗 → 還有 30 秒
         await setDate('pnl-begin', '2026-10-15');
         expect(queryButton().props.disabled).toBe(true);
@@ -938,7 +1023,7 @@ describe('AccountPage realized P&L custom range', () => {
         expect(queryButton().props.disabled).toBe(false);
         await click('pnl-query');
         expect(m.fetchProfitLoss).toHaveBeenCalledTimes(5);
-        expect(m.fetchProfitLoss).toHaveBeenLastCalledWith('S', esunStock, '2026-10-15', '2026-11-09');
+        expect(m.fetchProfitLoss).toHaveBeenLastCalledWith('S', esunStock, '2026-10-15', '2026-11-09', 'Share');
         // 視窗又滿：下一個區間要等 t+10s 那次滑出
         await setDate('pnl-begin', '2026-10-16');
         expect(textOf(queryButton())).toBe('查詢（10 秒）');
