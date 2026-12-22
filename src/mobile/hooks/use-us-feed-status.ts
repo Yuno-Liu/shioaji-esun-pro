@@ -18,6 +18,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getCachedContract } from '../../lib/contracts-cache';
 import { retainContractQuotes } from '../../lib/quote-ownership';
+import { confirmEmpty, quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import { getQuote, getRegisteredSubscription, getStreamStatus, isStreamOwner, subscribeQuoteStore, subscribeStatusStore } from '../../lib/stream';
 import type { ContractBase } from '../../lib/types/contract';
 import { usCatalogStatus, type UsCatalogStatus } from '../../lib/us/us-contracts';
@@ -105,13 +106,13 @@ export function usSessionBadgeOf(tick: UsSessionSample | null | undefined, snap:
 
 /**
  * 第 2 期 useMobileUsSnapshot 合入前的最小快照狀態：以 fetchUsSnapshotShared（15 秒共用，與頁首、一檔同一個請求）取得
- * 快照與狀態。美東時段界線改變或 retry 時強制重抓。contract 未就緒時維持 loading、不發請求。
+ * 快照與狀態。每日查詢流量用完（#650，回空、沒有錯誤）時狀態 error、quota 是說明文字，恢復後自動重查一次。美東時段界線改變或 retry 時強制重抓。contract 未就緒時維持 loading、不發請求。
  */
-export function useUsSnapStatus(contract: Pick<ContractBase, 'code' | 'exchange'> | undefined): { row: UsSnapshot | null; status: UsSnapStatus; retry(): void } {
+export function useUsSnapStatus(contract: Pick<ContractBase, 'code' | 'exchange'> | undefined): { row: UsSnapshot | null; status: UsSnapStatus; quota: string | null; retry(): void } {
     const code = contract?.code;
     const exchange = contract?.exchange ?? null;
     const key = code ? `${exchange}:${code}` : null;
-    const [state, setState] = useState<{ key: string; row: UsSnapshot | null; status: UsSnapStatus } | null>(null);
+    const [state, setState] = useState<{ key: string; row: UsSnapshot | null; status: UsSnapStatus; quota?: string | null } | null>(null);
     const [seq, setSeq] = useState(0);
     const clock = useUsMarketClock();
     const phase = `${clock.date}:${clock.phase}`;
@@ -121,7 +122,7 @@ export function useUsSnapStatus(contract: Pick<ContractBase, 'code' | 'exchange'
         if (!key || !code) return;
         let cancelled = false;
         const force = loaded.current === key;
-        fetchUsSnapshotShared({ code, exchange }, Date.now(), force ? { force: true } : undefined)
+        confirmEmpty(fetchUsSnapshotShared({ code, exchange }, Date.now(), force ? { force: true } : undefined), row => !row)
             .then(row => {
                 if (cancelled) return;
                 loaded.current = key;
@@ -135,14 +136,16 @@ export function useUsSnapStatus(contract: Pick<ContractBase, 'code' | 'exchange'
                 setState(prev => {
                     const kept = prev?.key === key ? prev.row : null;
                     if (isUsHistoryUnavailable(e)) return { key, row: kept, status: 'unavailable' };
-                    return kept ? { key, row: kept, status: 'ready' } : { key, row: null, status: 'error' };
+                    return kept ? { key, row: kept, status: 'ready' } : { key, row: null, status: 'error', quota: quotaMessage(e) };
                 });
             });
         return () => { cancelled = true; };
     }, [key, code, exchange, phase, seq]);
     const retry = useCallback(() => setSeq(n => n + 1), []);
     const mine = state?.key === key ? state : null;
-    return { row: mine?.row ?? null, status: mine?.status ?? 'loading', retry };
+    const quota = mine?.quota ?? null;
+    useReloadAfterQuotaReset(quota, retry);
+    return { row: mine?.row ?? null, status: mine?.status ?? 'loading', quota, retry };
 }
 
 /** 起算（掛載或重試）當下的即時資料：逐筆通知的最後一筆（物件參照）與行情 store 的 seq */

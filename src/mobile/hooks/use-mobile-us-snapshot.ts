@@ -8,6 +8,7 @@
 // - 晚回來的舊快照不蓋掉較新的那筆（isNewerSnapshot：先比交易日再比時間）。重抓失敗或回空時保留已有的那筆。
 // - 抓到交易日與參考價時記下（noteUsReference）：即時 tick 的延長時段漲跌、圖表走勢基準線（knownUsReference）都靠它。
 // - StrictMode 開發模式的 effect 重跑：依賴沒變時不強制（共用快取接住），不重複送出。
+// - 每日查詢流量用完（#650）時回空、沒有錯誤：狀態 error（不是「沒有資料」），恢復後自動重查一次。
 // 狀態：loading（還沒有結果）、ready（有可顯示的快照）、empty（回空或沒有成交價與一檔）、
 //       unavailable（UsHistoryUnavailable：這個 sidecar 沒有美股快照，黏著）、error（其他失敗）。
 
@@ -15,6 +16,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { isNewerSnapshot, usSnapshotHasData } from '../../hooks/use-us-snapshot';
 import { useUsMarketClock } from '../../hooks/use-us-market-clock';
 import { contractLinkKey } from '../../lib/contract-key';
+import { confirmEmpty, quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import type { ContractInfo } from '../../lib/types/contract';
 import { fetchUsSnapshotShared, isUsHistoryUnavailable, type UsSnapshot } from '../../lib/us/us-history';
 import { noteUsReference } from '../../lib/us/us-quotes';
@@ -34,6 +36,8 @@ interface State {
     key: string;
     row: UsSnapshot | null;
     status: MobileUsSnapshotStatus;
+    /** 流量造成的空結果：說明文字 */
+    quota?: string | null;
 }
 
 export function useMobileUsSnapshot(contract: (Pick<ContractInfo, 'code' | 'exchange'> & Partial<Pick<ContractInfo, 'security_type'>>) | undefined, enabled: boolean, refreshKey: number): MobileUsSnapshot {
@@ -60,7 +64,7 @@ export function useMobileUsSnapshot(contract: (Pick<ContractInfo, 'code' | 'exch
         lastRef.current = { key, phase, refresh: refreshKey, nonce };
         if (!sameKey) setState({ key, row: null, status: 'loading' });
         let cancelled = false;
-        const load = (force: boolean) => fetchUsSnapshotShared(c, Date.now(), { force })
+        const load = (force: boolean) => confirmEmpty(fetchUsSnapshotShared(c, Date.now(), { force }), row => !row)
             .then(row => {
                 if (row?.tradeDate) noteUsReference(linkKey, row.tradeDate, row.reference);
                 if (cancelled) return;
@@ -81,7 +85,7 @@ export function useMobileUsSnapshot(contract: (Pick<ContractInfo, 'code' | 'exch
                     const mine = cur?.key === key ? cur : null;
                     // 已有快照：背景重抓失敗維持原本的顯示
                     if (mine?.row) return mine;
-                    return { key, row: null, status: isUsHistoryUnavailable(e) ? 'unavailable' : 'error' };
+                    return { key, row: null, status: isUsHistoryUnavailable(e) ? 'unavailable' : 'error', quota: quotaMessage(e) };
                 });
             });
         void load(changed);
@@ -94,5 +98,6 @@ export function useMobileUsSnapshot(contract: (Pick<ContractInfo, 'code' | 'exch
 
     const retry = useCallback(() => setNonce(n => n + 1), []);
     const mine = state && state.key === key ? state : null;
+    useReloadAfterQuotaReset(mine?.quota, retry);
     return { row: mine?.row ?? null, status: mine?.status ?? 'loading', retry };
 }

@@ -5,7 +5,8 @@
 // - 即時價只更新尾端點（points＋last）；重繪以 rAF 合併，依 devicePixelRatio 設定畫布像素；主題變更時重畫。
 // - 沒有動畫（減少動態下行為相同）。沒有 canvas／2D context 的環境（測試）不畫。
 // - 預設尺寸是自選列的 56×32（styles.spark）；傳 className 時改用該尺寸，並以 ResizeObserver 在版面尺寸改變時重畫（指數列展開面板）。
-// - 橫軸固定為交易時段（使用者要求；股票、指數 09:00–13:30，期貨／選擇權日盤 08:45–13:45、夜盤 15:00–05:00）：
+// - 橫軸固定為交易時段（使用者要求；股票、指數 09:00–13:30，期貨／選擇權日盤 08:45–13:45、夜盤 15:00–05:00；
+//   美股一般盤，紐約時間 09:30–16:00）：
 //   每點依 xs（時段內位置 0–1）擺放，盤中線只畫到最後一點、隨時間往右延伸，淡色面積只填到最後一點，
 //   昨收虛線仍橫跨全寬。附加即時價（last）或 xs 與點數不符時退回等距、填滿寬度。
 // - 資料與請求上限在 lib/watch-sparkline-data.ts；本元件只負責畫。
@@ -149,7 +150,7 @@ export function WatchSparkline({ points, last, reference, className, xs }: { poi
 
 export interface WatchSparkCellProps {
     contract: ContractBase;
-    /** 昨收（參考價）；0 或缺少時不畫基準線 */
+    /** 昨收（參考價）；0 或缺少時用資料帶的前收（只有美股），再沒有就不畫基準線 */
     reference?: number;
     /** 列已節流的即時成交（以分鐘為桶寫入尾段；試撮不算） */
     tick: Parameters<typeof useSparkTick>[1];
@@ -164,5 +165,5 @@ export interface WatchSparkCellProps {
 export function WatchSparkCell({ contract, reference, tick, className }: WatchSparkCellProps) {
     const series = useSparkline(contract, true);
     useSparkTick(contract, tick);
-    return <WatchSparkline points={series?.points ?? null} xs={series?.xs ?? null} reference={reference} className={className} />;
+    return <WatchSparkline points={series?.points ?? null} xs={series?.xs ?? null} reference={reference || series?.reference} className={className} />;
 }

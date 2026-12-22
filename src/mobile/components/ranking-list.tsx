@@ -13,6 +13,7 @@
 // - 只在自選頁的「排行」分段掛載本元件時才讀取；頁面在背景（document.hidden）時不讀，回前景時若快取過期才讀。
 // - 每種排行有模組層快取 RANKING_CACHE_MS（30 秒）：切換種類、切換分頁再回來都先用快取；
 //   任何讀取（含自動、手動、錯誤後重試）距上次讀取未滿 RANKING_COOLDOWN_MS（15 秒）都不發出。
+// - 每日查詢流量用完（#650，回空、沒有錯誤）：顯示流量說明，不顯示「目前沒有排行資料」；已有的名單保留，恢復後自動重查一次。
 // - 列（與自選共用 components/quote-row.tsx，使用者要求「排行的顯示方式也要跟自選一樣」）：
 //   第一行名次（小字）＋名稱；第二行代碼（＋市場標記，合約快取有時）＋處置徽章＋附加資訊（成交值排行顯示值、
 //   高低價差排行顯示價差，其餘顯示量）；右側成交價與「漲跌 漲跌幅」（純文字、依漲跌著色）；迷你走勢；
@@ -28,6 +29,7 @@
 import { Star, TrendingUp } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import { useContract } from '../../lib/contracts-cache';
+import { confirmEmpty, quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import { fetchScanner } from '../../lib/shioaji';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { ScannerItem, ScannerType } from '../../lib/types/market';
@@ -255,8 +257,9 @@ export function requestRanking(kind: RankingKind, opts: { force?: boolean } = {}
     if (!opts.force && rankingIsFresh(kind, now)) return false;
     if (rankingCooldownLeft(kind, now) > 0) return false;
     const def = defOf(kind);
-    patchState(kind, { loading: true, attemptedAt: now });
-    fetchScanner(def.type, RANKING_COUNT, def.serverAscending).then(
+    // 流量說明先清掉：重查後又用完時才會再等一次恢復
+    patchState(kind, { loading: true, attemptedAt: now, ...(quotaMessage(s.error) ? { error: null } : {}) });
+    confirmEmpty(fetchScanner(def.type, RANKING_COUNT, def.serverAscending), rows => !Array.isArray(rows) || rows.length === 0).then(
         items => patchState(kind, {
             items: sortRanking(kind, Array.isArray(items) ? items : []),
             fetchedAt: Date.now(),
@@ -340,6 +343,9 @@ export function RankingList({ watchedCodes, canAdd, onAdd, onOpen }: RankingList
         lastFilters = next;
         setFiltersState(next);
     };
+
+    const quota = quotaMessage(state.error);
+    useReloadAfterQuotaReset(quota, () => { requestRanking(kind, { force: true }); });
 
     // 掛載（＝排行分段可見）與切換種類時：前景才讀；快取未過期不讀
     useEffect(() => {
@@ -429,8 +435,8 @@ export function RankingList({ watchedCodes, canAdd, onAdd, onOpen }: RankingList
 
                 {state.error && (
                     <InlineNote
-                        tone='danger'
-                        role='alert'
+                        tone={quota ? 'warn' : 'danger'}
+                        role={quota ? 'status' : 'alert'}
                         testId='ranking-error'
                         action={items ? undefined : {
                             label: cooling ? `重試（${secs}）` : '重試',
@@ -439,7 +445,7 @@ export function RankingList({ watchedCodes, canAdd, onAdd, onOpen }: RankingList
                             testId: 'ranking-retry',
                         }}
                     >
-                        排行讀取失敗：{state.error}
+                        {quota ?? `排行讀取失敗：${state.error}`}
                     </InlineNote>
                 )}
                 {addError && <InlineNote tone='danger' role='alert' testId='ranking-add-error'>{addError}</InlineNote>}

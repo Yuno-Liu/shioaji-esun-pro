@@ -82,6 +82,8 @@ const m = vi.hoisted(() => {
         openOrderAction: vi.fn(),
         fillProps: [] as Record<string, unknown>[],
         rev: 100,
+        /** 每日查詢流量用完 */
+        quotaUsed: false,
         tickListeners: new Set<(tk: unknown) => void>(),
         usResets: new Set<() => void>(),
         epoch: 1,
@@ -109,6 +111,10 @@ vi.mock('lightweight-charts', () => ({
 vi.mock('../../lib/chart-history', () => ({ nextChartHistoryRevision: () => ++m.rev }));
 // 手機不經過 src/lib 的 revision 快取（F4:F9）；快取行為另見 chart-history-cache.test.ts
 vi.mock('../lib/chart-history-cache', () => ({ fetchMobileChartHistory: m.fetchChartHistory }));
+vi.mock('../../lib/api', async importOriginal => ({
+    ...(await importOriginal<typeof import('../../lib/api')>()),
+    apiGet: async () => ({ connections: 1, bytes: m.quotaUsed ? 100 : 1, limit_bytes: 100, remaining_bytes: m.quotaUsed ? 0 : 99 }),
+}));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.tickListeners.add(fn); return () => { m.tickListeners.delete(fn); }; },
     onUsTickStreamReset: (fn: () => void) => { m.usResets.add(fn); return () => { m.usResets.delete(fn); }; },
@@ -127,6 +133,7 @@ vi.mock('./chart-fills', () => ({ ChartFills: (props: unknown) => { m.fillProps.
 vi.mock('../motion/haptics', () => ({ haptic: m.haptic }));
 vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send, fetchHistoryTicks: m.fetchTicks }));
 
+import { EmptyAnswerError, QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import { HISTORY_STALE_MS, resetHistoryEntriesForTest } from '../lib/chart-history-freshness';
 import {
     getIndicatorSettings,
@@ -1969,5 +1976,55 @@ describe('N 分 K 起算點、自訂週期、對數座標', () => {
         await act(async () => { byTestId('chart-period-input')[0]!.props.onChange({ target: { value: '3' } }); });
         await act(async () => { byTestId('chart-period-add')[0]!.props.onClick(); });
         expect(onPeriodChange).toHaveBeenCalledWith('3m');
+    });
+});
+
+describe('每日查詢流量用完的說明（#650）', () => {
+    const USED = /今日 API 查詢流量已用完.*08:00 恢復/;
+    const noteText = (id: string) => byTestId(id).map(n => textOf(n)).join('');
+    const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await tick(50); };
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 4));
+        m.quotaUsed = true;
+        m.fetchChartHistory.mockReset().mockImplementation(async () => {
+            if (m.quotaUsed) throw new EmptyAnswerError('used');
+            return KBARS;
+        });
+    });
+    afterEach(() => { m.quotaUsed = false; });
+
+    it('沒有歷史：疊字顯示流量說明而不是「載入失敗」；恢復前不重抓，恢復後重抓一次', async () => {
+        await render();
+        expect(noteText('chart-quota')).toMatch(USED);
+        expect(hasText('歷史資料載入失敗')).toBe(false);
+        expect(byTestId('chart-quota-note')).toHaveLength(0);
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101]);
+        m.quotaUsed = false;
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101, 102]);
+        expect(byTestId('chart-quota')).toHaveLength(0);
+        await wait(2 * QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101, 102]);
+    });
+
+    it('已有的圖：回前景重抓時流量用完，圖不清掉、說明在圖下方；恢復後在背景重抓、不重建圖表', async () => {
+        m.quotaUsed = false;
+        await render();
+        const drawn = mainSeries().setData.mock.calls.length;
+        m.quotaUsed = true;
+        m.gate = { resumeSeq: 1 };
+        await act(async () => { view!.update(createElement(TradeChart, { code: '2330', contract, period: '5m', lines: [ORDER_LINE] })); });
+        await tick(50);
+        expect(revisions()).toEqual([101, 102]);
+        expect(noteText('chart-quota-note')).toMatch(USED);
+        expect(byTestId('chart-quota')).toHaveLength(0);
+        expect(mainSeries().setData.mock.calls.length).toBe(drawn);
+        m.quotaUsed = false;
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101, 102, 103]);
+        expect(byTestId('chart-quota-note')).toHaveLength(0);
+        expect(m.createChart).toHaveBeenCalledTimes(1);
     });
 });

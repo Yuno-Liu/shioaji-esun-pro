@@ -14,6 +14,7 @@
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, RotateCw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { Snapshot } from '../../lib/types/market';
+import { quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import {
     fetchSortSnapshots,
     getSortBasis,
@@ -43,6 +44,8 @@ export interface SortBasis {
     entry: SortBasisEntry | undefined;
     loading: boolean;
     error: boolean;
+    /** 沒有查到是流量造成的（#650）：說明文字；固定清單由清單自己顯示 */
+    quota: string | null;
     /** 間隔內（或讀取中）不能重新取 */
     wait: boolean;
     /** 重新取一次排序依據（讀取中、間隔內不動） */
@@ -62,6 +65,7 @@ export function useSortBasis(listId: string, items: readonly SortItem[], active:
     const [entry, setEntry] = useState(() => getSortBasis(listId));
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState(false);
+    const [quota, setQuota] = useState<string | null>(null);
     const inflight = useRef(false);
     const alive = useRef(true);
     const [, wake] = useReducer((n: number) => n + 1, 0);
@@ -78,13 +82,18 @@ export function useSortBasis(listId: string, items: readonly SortItem[], active:
         inflight.current = true;
         setLoading(true);
         setError(false);
+        setQuota(null);
         fetchSortSnapshots(contracts).then(
             rows => {
                 const next = { at: Date.now(), snapshots: snapshotIndex(contracts, rows) };
                 setSortBasis(listId, next);
                 if (alive.current) setEntry(next);
             },
-            () => { if (alive.current) setError(true); },
+            (e: unknown) => {
+                if (!alive.current) return;
+                setError(true);
+                setQuota(quotaMessage(e));
+            },
         ).finally(() => {
             inflight.current = false;
             if (alive.current) setLoading(false);
@@ -94,6 +103,7 @@ export function useSortBasis(listId: string, items: readonly SortItem[], active:
     useEffect(() => {
         if (active) refresh();
     }, [active, refresh]);
+    useReloadAfterQuotaReset(active ? quota : null, refresh);
 
     // 間隔結束時重繪（［⟳］恢復可按）
     const left = entry ? entry.at + SORT_MIN_INTERVAL_MS - Date.now() : 0;
@@ -103,7 +113,7 @@ export function useSortBasis(listId: string, items: readonly SortItem[], active:
         return () => clearTimeout(t);
     }, [entry, left]);
 
-    return { entry, loading, error, wait: loading || left > 0, refresh };
+    return { entry, loading, error, quota, wait: loading || left > 0, refresh };
 }
 
 const ARROW_ICON = { asc: ArrowUp, desc: ArrowDown } as const;
@@ -176,7 +186,7 @@ function WatchSortInner({ listId, fixed = false, items, onOrder, basis, manualLa
             {price && (
                 <div className={styles.basisLine} data-testid='watch-sort-basis'>
                     <span className={b.error ? `${styles.basisText} ${styles.basisError}` : styles.basisText} role='status'>
-                        {b.loading ? '排序資料讀取中…' : b.error ? '排序資料讀取失敗，請按 ⟳ 重試' : b.entry ? `排序依據 ${basisTime(b.entry.at)}` : '排序資料讀取中…'}
+                        {b.loading ? '排序資料讀取中…' : b.error ? (!basis && b.quota) || '排序資料讀取失敗，請按 ⟳ 重試' : b.entry ? `排序依據 ${basisTime(b.entry.at)}` : '排序資料讀取中…'}
                     </span>
                     <IconButton
                         ariaLabel='依目前價格重新排序'

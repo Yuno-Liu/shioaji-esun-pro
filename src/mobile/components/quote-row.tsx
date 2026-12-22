@@ -68,7 +68,7 @@ export interface RowQuoteView {
     low?: number;
     /** 資料本身帶的漲跌停狀態（排行：scanner change_type）；有值（含 null）時不再以合約判斷 */
     limit?: LimitState | null;
-    /** 報價自身的參考價（指數 index.reference、成交 現價 − 漲跌、快照 收盤 − 漲跌）；迷你走勢的基準優先用它 */
+    /** 報價自身的參考價（指數 index.reference、成交 現價 − 漲跌、快照 收盤 − 漲跌）；迷你走勢的基準優先用它。美股盤前、夜盤沒有 */
     ref?: number;
     /** 價格、漲跌與日內高低的格式（缺省 fmtPrice；美股依價位固定 2／4 位） */
     fmt?: (v: number) => string;
@@ -339,7 +339,7 @@ function SparkPlaceholder({ state, testId }: { state: SparkSlotState; testId: st
  * 可見列的走勢欄：列每次變為可見都重新掛載。上次載入失敗時，掛載當下（子樹渲染前）換新的 lazy，
  * 這次就會重新 import（retryableLazy.reset 只在失敗後才換新；多列同時可見時只有第一列換新、其餘共用同一次載入）。
  */
-function VisibleSpark({ contract, reference, tick, testId }: { contract: ContractBase; reference?: number; tick: PriceQuoteState['tick']; testId: string }) {
+function VisibleSpark({ contract, reference, tick, testId }: { contract: ContractBase; reference?: number; tick: PriceQuoteState['tick'] | PriceQuoteState['index']; testId: string }) {
     useState(() => WatchSparkCell.reset());
     return (
         <ModuleErrorBoundary fallback={() => <SparkPlaceholder state='failed' testId={testId} />}>
@@ -397,7 +397,7 @@ export interface QuoteRowProps {
     metric: WatchMetric;
     /** 顯示迷你走勢欄（設定開啟且放得下；否則不掛載走勢欄、不請求、不留佔位） */
     spark: boolean;
-    /** 走勢資料的合約；null 時走勢欄是空白佔位（指數、組合商品、排行中未知交易所的股票） */
+    /** 走勢資料的合約；null 時走勢欄是空白佔位（台股指數、組合商品、排行中未知交易所的股票） */
     sparkContract: ContractBase | null;
     /** 昨收（參考價）；0 或缺少時走勢不畫基準線。列有報價時改用報價自身的參考價（RowQuoteView.ref），盤前、跨夜不和新交易日的合約參考價混用 */
     sparkReference?: number;
@@ -578,7 +578,7 @@ export function QuoteRow({
                 {spark && (!sparkContract
                     ? <SparkPlaceholder state='na' testId={t('spark-blank')} />
                     : visible
-                        ? <VisibleSpark contract={sparkContract} reference={view.ref ?? sparkReference} tick={quote?.tick} testId={t('spark-blank')} />
+                        ? <VisibleSpark contract={sparkContract} reference={view.ref ?? sparkReference} tick={quote?.tick ?? quote?.index} testId={t('spark-blank')} />
                         : <SparkPlaceholder state='hidden' testId={t('spark-blank')} />)}
             </button>
             {visible && Probe && <Probe code={key} onQuote={pushQuote} />}

@@ -26,7 +26,8 @@
 //   載入 Skeleton、空清單 EmptyState、錯誤 InlineNote。
 // - 美股成員（唯讀看盤，手機規格 S1）：列以連動鍵 US:AAPL 識別（data-code、key、回呼、行情探針、排序、編輯、多選），畫面顯示 AAPL＋「美」。
 //   整列顯示由 components/us-row-meta.tsx usWatchRowView 推算（主價取一般盤、「昨收」「參考價」、延長時段晶片、暫停交易／延遲徽章；
-//   美東時鐘由本頁呼叫一次 useUsMarketClock() 傳入）。沒有快速下單鍵（同寬佔位）、長按面板沒有買進／賣出、迷你走勢空白佔位、不查處置。
+//   美東時鐘由本頁呼叫一次 useUsMarketClock() 傳入）。沒有快速下單鍵（同寬佔位）、長按面板沒有買進／賣出、不查處置；
+//   迷你走勢畫最近一個美股交易日的一般盤（lib/watch-sparkline-data.ts）。
 //   美股指數（US:IND:COMP）：顯示 COMP＋「指」，價格讀 quote.index；點列開唯讀的美股交易頁。
 // - 清單增減（使用者要求「自選要增加可增加或減少的功能」）：
 //   - 新增清單：清單列最後的「＋」→ 名稱面板（components/watch-list-sheet.tsx；空白與重複名稱檢查）→ createList。
@@ -305,8 +306,9 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
             tracker={tracker}
             metric={metric}
             spark={spark && !editing}
-            sparkContract={tradable ? item.contract : null}
-            sparkReference={item.contract.reference || undefined}
+            sparkContract={tradable || (us && !expired && item.contract.exchange) ? item.contract : null}
+            // 美股合約的參考價是下一個交易日的：基準只用報價自身的參考價或走勢資料帶的前收
+            sparkReference={us ? undefined : item.contract.reference || undefined}
             punished={punished}
             quoteContract={item.contract}
             snapshot={item.snapshot}

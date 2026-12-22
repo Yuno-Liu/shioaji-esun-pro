@@ -25,8 +25,10 @@
 // - 以「代碼＋日期」為鍵存在記憶體（最多 MAX_FLOW_ENTRIES 份，先清沒人在看、最久沒用的）；
 //   換檔、換週期再回到走勢沿用。正常情況每檔每日 1 次請求；只有偵測到漏量才再抓。
 // - 失敗不自動重試：下次 retain（重新開關指標、重新進入走勢）且距失敗 ≥ FLOW_RETRY_MIN_MS 才重抓。
+// - 每日查詢流量用完（#650，回空、沒有錯誤）：當成失敗並附說明（quota），有人在看時流量恢復後重抓一次。
 
 import { isWarrantContract } from '../../lib/contract-market';
+import { confirmEmpty, isQuotaUsedText, noTimes, onQuotaReset, quotaMessage } from '../../lib/quote-quota';
 import { fetchHistoryTicks } from '../../lib/shioaji';
 import { onAnyTick } from '../../lib/stream';
 import type { ContractBase } from '../../lib/types/contract';
@@ -246,6 +248,10 @@ interface Entry {
     pending: { buffer: SseTick[]; overflow: boolean } | null;
     fetchedAt: number;
     failedAt: number;
+    /** 流量造成的空結果：說明文字 */
+    quota: string | null;
+    /** 取消等流量恢復 */
+    stopReset: (() => void) | null;
     /** 偵測到漏量（或緩衝溢出）：下次 retain 或節流到期時重抓 */
     stale: boolean;
     /** 上一筆即時成交的累計量（連續性檢查） */
@@ -262,6 +268,8 @@ export interface LineFlowSnapshot {
     /** 有變動就加一（畫圖節流用） */
     version: number;
     date: string;
+    /** 沒有查到資料是流量造成的（或無法確認）：說明文字 */
+    quota: string | null;
 }
 
 const entries = new Map<string, Entry>();
@@ -298,8 +306,23 @@ function markStale(e: Entry) {
     if (e.subs.size > 0 && !e.pending && Date.now() - e.fetchedAt >= FLOW_GAP_REFETCH_MIN_MS) load(e);
 }
 
+/** 流量用完、有人在看：恢復後重抓一次（沒人在看時由下次 retain 重抓） */
+function waitForReset(e: Entry) {
+    if (e.stopReset || e.pending || e.subs.size === 0 || !isQuotaUsedText(e.quota)) return;
+    e.stopReset = onQuotaReset(() => {
+        e.stopReset = null;
+        load(e);
+    });
+}
+
+function stopWaiting(e: Entry) {
+    e.stopReset?.();
+    e.stopReset = null;
+}
+
 function load(e: Entry) {
     if (e.pending) return;
+    stopWaiting(e);
     const pending = { buffer: [] as SseTick[], overflow: false };
     e.pending = pending;
     e.fetchedAt = Date.now();
@@ -310,7 +333,7 @@ function load(e: Entry) {
         e.status = 'loading';
         notify(e);
     }
-    fetchHistoryTicks(e.contract, e.date).then(
+    confirmEmpty(fetchHistoryTicks(e.contract, e.date), noTimes).then(
         h => {
             if (entries.get(e.key) !== e) return;
             const { agg, join } = aggregateHistory(h, e.dayUtc);
@@ -320,13 +343,16 @@ function load(e: Entry) {
             e.pending = null;
             e.agg = agg;
             e.status = 'ready';
+            e.quota = null;
             if (pending.overflow) e.stale = true;
             notify(e);
         },
-        () => {
+        (error: unknown) => {
             if (entries.get(e.key) !== e) return;
             e.pending = null;
             e.failedAt = Date.now();
+            e.quota = quotaMessage(error);
+            waitForReset(e);
             // 重抓失敗時保留原本的彙總（仍為過期）；第一次就失敗才顯示錯誤
             if (e.status !== 'ready') e.status = 'error';
             else e.stale = true;
@@ -357,7 +383,7 @@ export function retainLineFlow(contract: ContractBase, date: string, onChange: (
     if (!e) {
         e = {
             key, contract, date, dayUtc: dayStartUtc(digits), status: 'loading', agg: newFlowAgg(), version: 0,
-            pending: null, fetchedAt: 0, failedAt: 0, stale: false, lastTotal: null, subs: new Set(), lastUsed: now, requests: 0,
+            pending: null, fetchedAt: 0, failedAt: 0, quota: null, stopReset: null, stale: false, lastTotal: null, subs: new Set(), lastUsed: now, requests: 0,
         };
         entries.set(key, e);
         load(e);
@@ -369,10 +395,12 @@ export function retainLineFlow(contract: ContractBase, date: string, onChange: (
     const entry = e;
     entry.subs.add(onChange);
     entry.lastUsed = now;
+    waitForReset(entry);
     return {
-        get: () => ({ status: entry.status, agg: entry.agg, version: entry.version, date: entry.date }),
+        get: () => ({ status: entry.status, agg: entry.agg, version: entry.version, date: entry.date, quota: entry.quota }),
         release: () => {
             entry.subs.delete(onChange);
+            if (entry.subs.size === 0) stopWaiting(entry);
             entry.lastUsed = Date.now();
         },
     };

@@ -14,6 +14,11 @@ const D = '2026-11-24';
 const m = vi.hoisted(() => ({
     clock: { phase: 'regular', date: '2026-11-24', lastPost: '2026-11-23' } as UsClock,
     fetchSnap: vi.fn(),
+    used: false,
+}));
+vi.mock('../../lib/api', async importOriginal => ({
+    ...(await importOriginal<typeof import('../../lib/api')>()),
+    apiGet: async () => ({ connections: 1, bytes: m.used ? 100 : 1, limit_bytes: 100, remaining_bytes: m.used ? 0 : 99 }),
 }));
 vi.mock('../../hooks/use-us-market-clock', () => ({ useUsMarketClock: () => m.clock }));
 vi.mock('../../lib/us/us-history', async importOriginal => ({
@@ -21,6 +26,7 @@ vi.mock('../../lib/us/us-history', async importOriginal => ({
     fetchUsSnapshotShared: m.fetchSnap,
 }));
 
+import { QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import { UsHistoryUnavailable } from '../../lib/us/us-history';
 import { knownUsReference, resetUsQuotesForTest } from '../../lib/us/us-quotes';
 import { US_SNAPSHOT_BOUNDARY_RETRY_MS, useMobileUsSnapshot, type MobileUsSnapshot } from './use-mobile-us-snapshot';
@@ -55,6 +61,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.clock = { phase: 'regular', date: D, lastPost: '2026-11-23' };
     m.fetchSnap.mockReset();
+    m.used = false;
     out = undefined;
     resetUsQuotesForTest();
 });
@@ -92,6 +99,23 @@ describe('useMobileUsSnapshot', () => {
         await render();
         expect(out!.status).toBe('empty');
         expect(out!.row).toBeNull();
+    });
+
+    it('每日查詢流量用完而回空：error（不是 empty）；恢復後自動強制重查一次', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(Date.now() + 86_400_000); // 流量的答案會共用一段時間
+        m.used = true;
+        m.fetchSnap.mockResolvedValue(null);
+        await render();
+        expect(out!.status).toBe('error');
+        await act(async () => { await vi.advanceTimersByTimeAsync(QUOTA_RECHECK_MS); });
+        expect(m.fetchSnap).toHaveBeenCalledTimes(1);
+        m.used = false;
+        m.fetchSnap.mockResolvedValue(snapshot());
+        await act(async () => { await vi.advanceTimersByTimeAsync(QUOTA_RECHECK_MS + 1_000); });
+        await settle();
+        expect(out!.status).toBe('ready');
+        expect(forces()).toEqual([false, true]);
     });
 
     it('UsHistoryUnavailable：unavailable；其他失敗：error；retry() 強制重抓並恢復', async () => {
