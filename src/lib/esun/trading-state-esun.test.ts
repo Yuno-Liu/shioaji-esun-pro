@@ -777,5 +777,6 @@ describe('SinoPac simulation ↔ production switch', () => {
         await act(async () => { info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as Info); });
         expect(local().order.id).toBe('C0001');
         expect(store.getTradingState().positions).toHaveLength(1);
+        expect(store.positionRowsCurrent(account)).toBe(true);
     });
 });

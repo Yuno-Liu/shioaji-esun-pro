@@ -521,7 +521,7 @@ export function positionRowsCurrent(account: Account): boolean {
     if (!from) return true;
     const base = getApiBase();
     const mode = confirmedModes.get(base);
-    return from.base === base && (mode === undefined || from.simulation === undefined || mode === from.simulation);
+    return from.base === base && (isEsunAccount(account) || mode === undefined || from.simulation === undefined || mode === from.simulation);
 }
 /** True when the mode was unknown while the rows were read, on a server whose mode has been
  * confirmed: the server may have restarted in another mode, so only a new read settles them. */
