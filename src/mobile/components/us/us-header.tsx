@@ -8,19 +8,21 @@
 // - 統計格：開、高、低、量（股）、參（參考價）（lib/us-header-view.ts；盤前沒有開高低時「—」，同一個交易日才用快照補）。
 // - 快照：useMobileUsSnapshot（帶狀態；美東時段界線與回前景 resumeSeq 改變時強制重抓，晚到的舊快照不蓋掉新的）。
 // - 即時行情：useQuote('US:CODE')，合約就緒後才訂閱（合約載入前不訂閱，也避免它自己下載整份美股清單）。
+// - 指數（US:IND:COMP）：報價在 quote.index；沒有延長時段、沒有成交量（統計格不列「量」）。
 // 沒有任何下單入口（手機規格 S1）。
 
 import type { ReactNode } from 'react';
 import { useQuote } from '../../../hooks/use-stream';
 import { useUsMarketClock } from '../../../hooks/use-us-market-clock';
+import { isUsIndexKey } from '../../../lib/contract-key';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtPct } from '../../../lib/utils/format';
 import { useMobileUsSnapshot } from '../../hooks/use-mobile-us-snapshot';
 import { useResumeGate } from '../../hooks/use-resume-gate';
 import { fmtCompactInt } from '../../lib/num-format';
 import { displayCode } from '../../lib/product-key';
-import { usHeaderStats } from '../../lib/us-header-view';
-import { usRowView } from '../../lib/us-row-view';
+import { usHeaderStats, usIndexHeaderStats } from '../../lib/us-header-view';
+import { usIndexRowView, usRowView } from '../../lib/us-row-view';
 import * as styles from '../../styles/trade.css';
 import * as wl from '../../styles/watchlist.css';
 import { US_SUSPENDED_LABEL, usExtText } from '../us-row-meta';
@@ -40,8 +42,9 @@ export function UsQuoteHeader({ code, contract }: { code: string; contract: Cont
     const snap = useMobileUsSnapshot(contract ?? { code: displayCode(code), exchange: null }, !!contract, resumeSeq);
     const clock = useUsMarketClock();
     const tick = quote?.tick;
-    const v = usRowView(contract ?? {}, tick, snap.row ?? undefined, clock);
-    const stats = usHeaderStats(contract ?? {}, tick, snap.row, v);
+    const isIndex = isUsIndexKey(code);
+    const v = isIndex ? usIndexRowView(contract ?? {}, quote?.index, snap.row ?? undefined) : usRowView(contract ?? {}, tick, snap.row ?? undefined, clock);
+    const stats = isIndex ? usIndexHeaderStats(contract ?? {}, quote?.index, snap.row, v) : usHeaderStats(contract ?? {}, tick, snap.row, v);
     const fmt = v.fmt!;
     const arrow = v.dir === 'up' ? '▲' : v.dir === 'down' ? '▼' : '';
     const change = v.changeNote ?? (v.chg !== undefined ? `${arrow}${fmt(Math.abs(v.chg))}${v.pct !== undefined ? ` (${fmtPct(v.pct)})` : ''}` : null);
@@ -53,7 +56,7 @@ export function UsQuoteHeader({ code, contract }: { code: string; contract: Cont
         { key: 'open', label: '開', title: '一般盤開盤', text: stats.open !== undefined ? fmt(stats.open) : '—', tone: toneOf(stats.open, ref) },
         { key: 'high', label: '高', title: '一般盤最高', text: stats.high !== undefined ? fmt(stats.high) : '—', tone: toneOf(stats.high, ref) },
         { key: 'low', label: '低', title: '一般盤最低', text: stats.low !== undefined ? fmt(stats.low) : '—', tone: toneOf(stats.low, ref) },
-        { key: 'volume', label: '量', title: '成交量（股）', text: stats.volume !== undefined ? `${fmtCompactInt(stats.volume)}股` : '—', tone: 'flat' },
+        ...(isIndex ? [] : [{ key: 'volume', label: '量', title: '成交量（股）', text: stats.volume !== undefined ? `${fmtCompactInt(stats.volume)}股` : '—', tone: 'flat' as Tone }]),
         {
             key: 'reference',
             label: '參',
@@ -88,7 +91,8 @@ export function UsQuoteHeader({ code, contract }: { code: string; contract: Cont
                     {stats.time && <span className={styles.subtle} data-testid='us-trade-time'>{`美東 ${stats.time}`}</span>}
                 </div>
             )}
-            <dl className={styles.statsGrid} data-testid='us-trade-stats' data-source={stats.source}>
+            {/* 指數點數較長（21,500.12）：固定兩欄才不截斷 */}
+            <dl className={styles.statsGrid} style={isIndex ? { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' } : undefined} data-testid='us-trade-stats' data-source={stats.source}>
                 {cells.map(c => (
                     <div key={c.key} className={styles.statCell} data-testid={`us-trade-stat-${c.key}`}>
                         <dt className={styles.statLabel} title={c.title}>{c.label}</dt>

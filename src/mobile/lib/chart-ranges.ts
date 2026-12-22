@@ -1,21 +1,26 @@
 // src/mobile/lib/chart-ranges.ts — 手機圖表週期與查詢區間（規格 §9.3，純函式）
 //
+// 週期＝走勢，或 K 線週期 id（上游 lib/chart-interval：`<N>m`，N 為 1–240；`1D`）。
 // K 線端點只回 1 分 K，資料量與天數成正比（股票每日約 270 根；期貨日盤＋夜盤約 1,140 根），
-// 手機版縮短查詢區間：
+// 手機版縮短查詢區間；自訂 N 分取不小於 N 的那一級，任何 N 的天數都有上限：
 //
-// | 週期 | 股票   | 期貨／選擇權 |
-// |------|--------|--------------|
-// | 走勢 | 當日   | 當日（日盤／夜盤依 sessionWindowFor()） |
-// | 1 分 | 1 天   | 1 天 |
-// | 5 分 | 5 天   | 3 天 |
-// | 15 分| 10 天  | 5 天 |
-// | 60 分| 20 天  | 10 天 |
-// | 日   | 120 天 | 20 天 |
+// | 週期    | 股票   | 期貨／選擇權 |
+// |---------|--------|--------------|
+// | 走勢    | 當日   | 當日（日盤／夜盤依 sessionWindowFor()） |
+// | 1 分    | 1 天   | 1 天 |
+// | ≤5 分   | 5 天   | 3 天 |
+// | ≤15 分  | 10 天  | 5 天 |
+// | ≤30 分  | 15 天  | 8 天 |
+// | ≤60 分  | 20 天  | 10 天 |
+// | ≤120 分 | 40 天  | 15 天 |
+// | ≤240 分 | 60 天  | 20 天 |
+// | 日      | 120 天 | 20 天 |
 
+import { DEFAULT_CHART_FAVORITES, intervalLabel, intervalMinutes, isChartInterval, type ChartInterval } from '../../lib/chart-interval';
 import type { SecurityType } from '../../lib/types/contract';
 import { dateStrOffset } from '../../lib/utils/kbars';
 
-export type ChartPeriod = 'line' | '1m' | '5m' | '15m' | '60m' | '1D';
+export type ChartPeriod = 'line' | ChartInterval;
 
 export interface ChartPeriodDef {
     key: ChartPeriod;
@@ -25,14 +30,27 @@ export interface ChartPeriodDef {
     minutes: number;
 }
 
-export const CHART_PERIODS: readonly ChartPeriodDef[] = [
-    { key: 'line', label: '走勢', minutes: 1 },
-    { key: '1m', label: '1分', minutes: 1 },
-    { key: '5m', label: '5分', minutes: 5 },
-    { key: '15m', label: '15分', minutes: 15 },
-    { key: '60m', label: '60分', minutes: 60 },
-    { key: '1D', label: '日', minutes: 1440 },
-];
+export function periodDef(period: ChartPeriod): ChartPeriodDef {
+    if (period === 'line') return { key: period, label: '走勢', minutes: 1 };
+    return { key: period, label: period === '1D' ? '日' : intervalLabel(period), minutes: intervalMinutes(period) };
+}
+
+/** 週期列：走勢固定在最前面，其餘是常用週期；目前選的週期不在常用裡時仍列在最後（看得到自己在看什麼） */
+export function periodRow(favorites: readonly ChartInterval[], current: ChartPeriod): ChartPeriodDef[] {
+    const keys: ChartPeriod[] = ['line', ...favorites];
+    if (!keys.includes(current)) keys.push(current);
+    return keys.map(periodDef);
+}
+
+/** 預設的週期列 */
+export const CHART_PERIODS: readonly ChartPeriodDef[] = periodRow(DEFAULT_CHART_FAVORITES, 'line');
+
+/** 加入常用週期：照分鐘數插進去，其他的順序不動 */
+export function addFavorite(favorites: readonly ChartInterval[], id: ChartInterval): ChartInterval[] {
+    if (favorites.includes(id)) return [...favorites];
+    const at = favorites.findIndex(f => intervalMinutes(f) > intervalMinutes(id));
+    return at < 0 ? [...favorites, id] : [...favorites.slice(0, at), id, ...favorites.slice(at)];
+}
 
 export const DEFAULT_CHART_PERIOD: ChartPeriod = 'line';
 
@@ -51,21 +69,23 @@ export function isFuturesLike(secType: SecurityType): boolean {
     return secType === 'FUT' || secType === 'OPT';
 }
 
-const STOCK_DAYS: Record<Exclude<ChartPeriod, 'line'>, number> = { '1m': 1, '5m': 5, '15m': 10, '60m': 20, '1D': 120 };
-const FUTURES_DAYS: Record<Exclude<ChartPeriod, 'line'>, number> = { '1m': 1, '5m': 3, '15m': 5, '60m': 10, '1D': 20 };
+/** [分鐘數上限, 天數]：取第一個不小於 N 的；日 K 是最後一級 */
+export type RangeTiers = readonly (readonly [minutes: number, days: number])[];
+const STOCK_DAYS: RangeTiers = [[1, 1], [5, 5], [15, 10], [30, 15], [60, 20], [120, 40], [240, 60], [1440, 120]];
+const FUTURES_DAYS: RangeTiers = [[1, 1], [5, 3], [15, 5], [30, 8], [60, 10], [120, 15], [240, 20], [1440, 20]];
 
-export function periodDef(period: ChartPeriod): ChartPeriodDef {
-    return CHART_PERIODS.find(p => p.key === period) ?? CHART_PERIODS[0]!;
+export function tierDays(tiers: RangeTiers, minutes: number): number {
+    return (tiers.find(([max]) => minutes <= max) ?? tiers[tiers.length - 1]!)[1];
 }
 
 export function isChartPeriod(v: unknown): v is ChartPeriod {
-    return typeof v === 'string' && CHART_PERIODS.some(p => p.key === v);
+    return v === 'line' || isChartInterval(v);
 }
 
 /** 手機查詢天數；走勢回傳 0（＝當日，實際查詢範圍見 chartQueryRange） */
 export function mobileRangeDays(period: ChartPeriod, secType: SecurityType): number {
     if (period === 'line') return 0;
-    return (isFuturesLike(secType) ? FUTURES_DAYS : STOCK_DAYS)[period];
+    return tierDays(isFuturesLike(secType) ? FUTURES_DAYS : STOCK_DAYS, intervalMinutes(period));
 }
 
 /** 歷史查詢（fetchMobileChartHistory）的起訖日（台灣日期 YYYY-MM-DD） */

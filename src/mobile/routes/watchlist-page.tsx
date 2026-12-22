@@ -27,7 +27,7 @@
 // - 美股成員（唯讀看盤，手機規格 S1）：列以連動鍵 US:AAPL 識別（data-code、key、回呼、行情探針、排序、編輯、多選），畫面顯示 AAPL＋「美」。
 //   整列顯示由 components/us-row-meta.tsx usWatchRowView 推算（主價取一般盤、「昨收」「參考價」、延長時段晶片、暫停交易／延遲徽章；
 //   美東時鐘由本頁呼叫一次 useUsMarketClock() 傳入）。沒有快速下單鍵（同寬佔位）、長按面板沒有買進／賣出、迷你走勢空白佔位、不查處置。
-//   美股指數（US:IND:COMP）：顯示 COMP＋「指」，價格讀 quote.index；手機沒有它的交易頁，點列提示不支援。
+//   美股指數（US:IND:COMP）：顯示 COMP＋「指」，價格讀 quote.index；點列開唯讀的美股交易頁。
 // - 清單增減（使用者要求「自選要增加可增加或減少的功能」）：
 //   - 新增清單：清單列最後的「＋」→ 名稱面板（components/watch-list-sheet.tsx；空白與重複名稱檢查）→ createList。
 //   - 編輯模式：目前清單「重新命名」（renameCurrentList；改名會換清單 id；失敗時面板與編輯模式保持）、
@@ -70,6 +70,9 @@
 //   openTicket({ code, source: 'other' })（不帶方向；之後仍需預覽與滑動確認，設計規格 §10 S1）。指數、組合商品不顯示，
 //   改放同寬的 aria-hidden 空白佔位（watch-row-ticket-spacer），各列的價格欄與走勢欄對齊；編輯模式改顯示「⋯」與握把。
 // - 表頭編輯鍵的無障礙名稱包含可見文字（WCAG 2.5.3）：「編輯」→「編輯自選」、「完成」→「完成編輯」。
+// - 列大小（標準／緊湊／大字；lib/watch-prefs useWatchDensity）：每個清單各自記住，在編輯模式的清單工具切換。只在清單 ul 上放
+//   data-density，尺寸全在 styles/watchlist.css；列不重掛，可見列由 IntersectionObserver 依新高度重新判斷，拖曳排序開始時才量列高。
+// - 漲跌停整列填滿、公司標誌（帳戶頁「顯示」可關閉，預設開啟）：見 components/quote-row.tsx。編輯模式不顯示標誌（同迷你走勢，讓出寬度）。
 // - 底部指數列（components/watch-index-strip.tsx）：ShellSlot bottom，加權／櫃買，點按只 navigate；
 //   沒有即時指數時以快照（自選頁掛載時讀，最多每 INDEX_SNAPSHOT_TTL_MS 一次）顯示收盤值。
 //   以 ContractBase 直接訂閱 Quote（retainContractQuotes），不經 useQuote → ensureContract，沒有合約解析 GET。
@@ -94,6 +97,7 @@ import {
     marketTag,
     QuoteRow,
     tradableContract,
+    useLogoColumn,
     useSparkColumn,
     useVisibilityTracker,
     type VisibilityTracker,
@@ -108,6 +112,7 @@ import { navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket } from '../lib/mobile-store';
 import { displayCode, isValidProductKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
+import { useWatchDensity, useWatchLimitRow } from '../lib/watch-prefs';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
 import { useMobileWatchlist } from '../lib/watchlist-context';
@@ -255,6 +260,10 @@ interface WatchRowProps {
     metric: WatchMetric;
     /** 顯示迷你走勢：設定開啟且放得下（否則不掛載走勢欄、不請求、不留佔位） */
     spark: boolean;
+    /** 顯示公司標誌 */
+    logo: boolean;
+    /** 漲跌停整列填滿 */
+    limitRow: boolean;
     punished: boolean;
     /** 拖曳中的列 */
     dragging: boolean;
@@ -269,7 +278,7 @@ interface WatchRowProps {
     usClock: UsClock;
 }
 
-const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey, metric, spark, punished, dragging, gripDisabled, grip, onOpen, onActions, onRemove, onTicket, usClock }: WatchRowProps) {
+const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey, metric, spark, logo, limitRow, punished, dragging, gripDisabled, grip, onOpen, onActions, onRemove, onTicket, usClock }: WatchRowProps) {
     const code = item.contract.code;
     const key = rowKeyOf(item.contract);
     const us = item.contract.region === 'US';
@@ -305,6 +314,8 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
             onOpen={expired ? onActions : onOpen}
             onLongPress={onActions}
             onTicket={onTicket}
+            limitRow={limitRow}
+            logo={logo && !editing ? contract : undefined}
             dragging={dragging}
             leading={editing ? (
                 <EditSlot editKey={editKey} placeholder={LEADING_PLACEHOLDER}>
@@ -606,6 +617,9 @@ export function WatchlistPage() {
     const metricLabel = WATCH_METRIC_LABEL[metric];
     // 走勢欄：設定開啟且放得下才掛載（窄螢幕＋字級「大」時與設定關閉相同：不掛載、不請求、不留佔位）
     const spark = useSparkColumn();
+    const limitRow = useWatchLimitRow();
+    const density = useWatchDensity(wl.activeListId);
+    const logo = useLogoColumn(density);
     // 處置清單：只在顯示自選列且清單含股票時讀取（受 30 分鐘間隔限制）
     // 處置清單只有台股：美股不算
     const hasStocks = useMemo(() => wl.items.some(i => i.contract.security_type === 'STK' && i.contract.region !== 'US'), [wl.items]);
@@ -834,7 +848,7 @@ export function WatchlistPage() {
                 </ModuleErrorBoundary>
             )}
             {showList && (
-                <ul ref={listRef} className={styles.list} aria-label='自選商品' data-testid='watch-list'>
+                <ul ref={listRef} className={styles.list} data-density={density} aria-label='自選商品' data-testid='watch-list'>
                     {shown.map((item, index) => (
                         <WatchRow
                             key={rowKeyOf(item.contract)}
@@ -845,6 +859,8 @@ export function WatchlistPage() {
                             editKey={editKey}
                             metric={metric}
                             spark={spark}
+                            logo={logo}
+                            limitRow={limitRow}
                             punished={item.contract.region !== 'US' && punished.has(item.contract.code)}
                             dragging={reorder?.dragging === rowKeyOf(item.contract)}
                             gripDisabled={gripDisabled || !reorder}

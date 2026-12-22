@@ -284,6 +284,12 @@ describe('漲停／跌停實心底（報價列、交易頁主價、產業成分�
         expect(css).toContain(`const NARROW_RANKING = 'html[data-sj-font-scale="1.3"] [data-testid="ranking-row"]';`);
         expect(css).toContain("globalStyle(`${NARROW_RANKING} ${c}::before`, narrowOnly({ display: 'none' }));");
         expect(css).toContain("'@media': { '(max-width: 400px)': rule }");
+        // 整列填滿（自選列）用同一個底色與疊黑，列內文字一律白色，所以對比同上
+        const row = css.slice(css.indexOf('const limitRowFill'), css.indexOf('/** 迷你走勢 canvas'));
+        expect(row).toMatch(/backgroundColor: color,\s+backgroundImage: inkLayer\.strong/);
+        expect(row).toMatch(/up: limitRowFill\(vars\.color\.up\)/);
+        expect(row).toMatch(/down: limitRowFill\(vars\.color\.down\)/);
+        expect(row).toContain("globalStyle(`${c}${c}${c} *`, { color: '#ffffff', outlineColor: '#ffffff' });");
         const uses: [string, RegExp][] = [
             ['components/quote-row.tsx', /styles\.limitPrice\[limit\]/],
             ['components/sector/sector-members.tsx', /limitPrice\[limit\]/],

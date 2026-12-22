@@ -53,6 +53,7 @@ let lastEventId = '';
 let lastActivity = 0;
 let retryDelay = 1_000;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let lastConnectAt = 0;
 let watchdog: ReturnType<typeof setInterval> | null = null;
 const stops: (() => void)[] = [];
 const signalListeners = new Set<(signal: EsunStreamSignal) => void>();
@@ -167,6 +168,7 @@ function connect() {
         return;
     }
     es = source;
+    lastConnectAt = Date.now();
     if (status !== 'down') publishStatus('connecting');
     source.onopen = () => {
         if (es !== source) return;
@@ -227,6 +229,19 @@ function disconnect() {
     es = null;
 }
 
+/**
+ * 立即重建連線（帶 last_event_id，bridge 補送期間的回報）。行情串流判定已死而重連時呼叫：
+ * 同一支手機上的這條連線多半也已被切斷，而原生重連可能卡在連線中。剛建立不到 3 秒的不重建。
+ */
+export function reconnectEsunStreamNow(): void {
+    if (!started || !isStreamOwner() || (es && Date.now() - lastConnectAt < 3_000)) return;
+    const wasLive = status === 'live';
+    disconnect();
+    if (wasLive) publishStatus('down');
+    retryDelay = 1_000;
+    connect();
+}
+
 /** 擁有者的 live 連線超過 staleMs 沒有任何事件或心跳：關閉並以退避重建（帶 last_event_id） */
 function reconnectIfStale(staleMs: number) {
     if (!es || status !== 'live' || !isStreamOwner()) return;
@@ -244,6 +259,12 @@ function checkWatchdog() {
 function onVisibilityChange() {
     if (document.visibilityState !== 'visible') return;
     reconnectIfStale(ESUN_STREAM_RESUME_STALE_MS);
+    // 已斷線、正在等退避計時器（最長 30 秒，背景中還會更慢）：立即重連
+    if (!es && retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+        connect();
+    }
 }
 
 /** 啟動玉山回報串流（冪等）。只有行情串流的擁有者視窗會真的連線。 */

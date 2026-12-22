@@ -2,12 +2,12 @@
 //
 // 降低透明度寫入 lib/ui-settings 的 transparency（跟隨系統＝system、開＝reduced、關＝full）；
 // html[data-sj-transparency] 由殼層的 useHtmlAttributes 訂閱設定後立即改寫（不在本元件）。
-// 「自選迷你走勢」寫入 lib/watch-prefs（本裝置；關閉時自選頁不顯示走勢欄、不讀 K 線）。
+// 「自選迷你走勢」「漲跌停整列填滿」「公司標誌」寫入 lib/watch-prefs（本裝置）：關閉走勢時不讀 K 線；關閉標誌時不向外部網站讀取任何資料。
 
 import { setPrivacyMode, setPrivacyMoney, usePrivacyMode, usePrivacyMoney } from '../../../lib/privacy';
 import { setThemeSettings, useThemeSettings, type Convention, type FontScale, type ThemeMode } from '../../../lib/theme-store';
 import { setMobileUiSettings, useMobileUiSettings, type MobileUiSettings } from '../../lib/ui-settings';
-import { setWatchSparklineEnabled, useWatchSparklineEnabled } from '../../lib/watch-prefs';
+import { setWatchLimitRow, setWatchLogo, setWatchSparklineEnabled, useWatchLimitRow, useWatchLogo, useWatchSparklineEnabled } from '../../lib/watch-prefs';
 import * as styles from '../../styles/account.css';
 import { Card, Segmented, Switch } from './account-ui';
 
@@ -25,6 +25,8 @@ export function DisplayCard() {
     const privMoney = usePrivacyMoney();
     const priv = usePrivacyMode();
     const watchSpark = useWatchSparklineEnabled();
+    const limitRow = useWatchLimitRow();
+    const logo = useWatchLogo();
     const modes: { value: ThemeMode; text: string }[] = [
         { value: 'dark', text: '深色' },
         { value: 'light', text: '淺色' },
@@ -73,6 +75,20 @@ export function DisplayCard() {
                     <span className={styles.settingHint}>自選列顯示當日走勢；只讀取畫面上看得到的商品，每檔每天一次</span>
                 </span>
                 <Switch checked={watchSpark} label='自選迷你走勢' onChange={setWatchSparklineEnabled} testId='display-watch-spark' />
+            </div>
+            <div className={styles.settingRow}>
+                <span className={styles.settingLabel}>
+                    <span>漲跌停整列填滿</span>
+                    <span className={styles.settingHint}>自選商品漲停或跌停時整列以漲跌色顯示；關閉時只標示成交價</span>
+                </span>
+                <Switch checked={limitRow} label='漲跌停整列填滿' onChange={setWatchLimitRow} testId='display-watch-limit-row' />
+            </div>
+            <div className={styles.settingRow}>
+                <span className={styles.settingLabel}>
+                    <span>公司標誌</span>
+                    <span className={styles.settingHint}>自選的台股與美股顯示公司標誌；圖片來自外部公開網站，關閉後不會連線讀取</span>
+                </span>
+                <Switch checked={logo} label='公司標誌' onChange={setWatchLogo} testId='display-watch-logo' />
             </div>
             <div className={styles.settingRow}>
                 <span className={styles.settingLabel}>

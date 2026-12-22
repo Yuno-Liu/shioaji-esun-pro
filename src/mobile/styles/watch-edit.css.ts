@@ -32,6 +32,19 @@ export const hint = style({
     flexBasis: '100%',
 });
 
+/** 列大小：標籤＋分段，獨占一行；窄螢幕＋大字時分段換到下一行 */
+export const density = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: `${SPACE.s1} ${SPACE.s3}`,
+    flex: '1 0 100%',
+    minWidth: 0,
+    ...TEXT.callout,
+    color: vars.color.foreground,
+});
+globalStyle(`${density} > [role="group"]`, { flex: '1 1 14rem' });
+
 // ---- 多選：底部配件槽（ShellSlot bottom） ----
 
 export const bar = style({
@@ -50,6 +63,35 @@ export const barCount = style({
     fontWeight: 600,
     ...NUMERIC,
     color: vars.color.foreground,
+});
+
+/** 選取列的三個鍵：放不下時整組換到下一行，不會只剩一個鍵落單 */
+export const barActions = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: SPACE.s2,
+    minWidth: 0,
+});
+
+/** 「移動／複製」：中性外框，與「刪除 N 檔」同尺寸 */
+export const outline = style({
+    flex: '0 0 auto',
+    minHeight: TOUCH_MIN,
+    padding: `0 ${SPACE.s3}`,
+    margin: 0,
+    borderRadius: RADIUS.lg,
+    border: `1px solid ${vars.color.borderBright}`,
+    background: vars.color.panel,
+    color: vars.color.foreground,
+    ...TEXT.callout,
+    fontWeight: 600,
+    whiteSpace: 'nowrap',
+    cursor: 'pointer',
+    touchAction: 'manipulation',
+    WebkitTapHighlightColor: 'transparent',
+    selectors: {
+        '&:disabled': { opacity: 0.45, cursor: 'default' },
+    },
 });
 
 /** 「刪除 N 檔」：danger 外框（不做實心，避免與台灣配色的紅色買進鍵混淆） */
@@ -114,6 +156,18 @@ export const sheetItem = style({
     selectors: {
         '& + &': { borderTop: `0.5px solid ${vars.color.border}` },
     },
+});
+
+globalStyle(`${sheetList} > li + li > label`, { borderTop: `0.5px solid ${vars.color.border}` });
+
+/** 目的清單的單選鈕（原生 radio；整列是 label，點擊區 ≥ TOUCH_MIN） */
+export const radio = style({
+    flex: '0 0 auto',
+    width: '22px',
+    height: '22px',
+    margin: `0 ${SPACE.s2} 0 0`,
+    accentColor: vars.color.accent,
+    cursor: 'pointer',
 });
 
 /** 刪除確認的清單：最多約 5 列高，超過時在卡片內捲動 */

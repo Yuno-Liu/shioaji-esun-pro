@@ -49,7 +49,7 @@ const chart = { subscribeCrosshairMove: vi.fn(), unsubscribeCrosshairMove: vi.fn
 const bars = createBarStore();
 let readout = createReadoutStore();
 const element = () => createElement(ChartFills, {
-    chartRef: { current: chart as never }, seriesRef: { current: series as never }, bars, readout, contract, market: 'S', minutes: 1,
+    chartRef: { current: chart as never }, seriesRef: { current: series as never }, bars, readout, contract, market: 'S', minutes: 1, anchorKind: null,
     colors: { up: '#f00', down: '#0f0', labelBg: '#000' } as never,
 });
 const text = (id: string): string | null => {

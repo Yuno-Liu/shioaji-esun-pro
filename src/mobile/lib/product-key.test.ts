@@ -10,8 +10,8 @@ describe('product-key', () => {
     });
 
     it('isValidProductKey：台股白名單與美股鍵', () => {
-        for (const ok of ['2330', 'TXFR1', 'TXO22000L6', 'US:AAPL', 'US:BRK.B', 'US:BF-B', `US:A${'B'.repeat(15)}`]) expect(isValidProductKey(ok)).toBe(true);
-        for (const bad of ['', 'US:', 'US:aapl', 'US:1ABC', 'US:../x', 'US:AMPX+', 'US:IND:COMP', `US:A${'B'.repeat(16)}`, '23 30', '1'.repeat(33)]) expect(isValidProductKey(bad)).toBe(false);
+        for (const ok of ['2330', 'TXFR1', 'TXO22000L6', 'US:AAPL', 'US:BRK.B', 'US:BF-B', 'US:IND:COMP', `US:IND:A${'B'.repeat(15)}`, `US:A${'B'.repeat(15)}`]) expect(isValidProductKey(ok)).toBe(true);
+        for (const bad of ['', 'US:', 'US:aapl', 'US:1ABC', 'US:../x', 'US:AMPX+', 'US:IND:', 'US:IND:comp', 'US:IND:1X', 'US:ETF:SPY', 'US:IND:IND:X', `US:IND:A${'B'.repeat(16)}`, `US:A${'B'.repeat(16)}`, '23 30', '1'.repeat(33)]) expect(isValidProductKey(bad)).toBe(false);
     });
 
     it('isValidProductCode 只認裸代碼', () => {
@@ -25,7 +25,9 @@ describe('product-key', () => {
         expect(normalizeProductKey('US:brk.b')).toBe('US:BRK.B');
         expect(normalizeProductKey('2330')).toBe('2330');
         expect(normalizeProductKey('txfr1')).toBe('txfr1');
-        expect(normalizeProductKey('US:IND:COMP')).toBeNull();
+        // 指數和同代碼個股是兩個鍵
+        expect(normalizeProductKey('us:ind:comp')).toBe('US:IND:COMP');
+        expect(normalizeProductKey('us:comp')).toBe('US:COMP');
         expect(normalizeProductKey('US:')).toBeNull();
         expect(normalizeProductKey('US:../x')).toBeNull();
         expect(normalizeProductKey(`US:${'A'.repeat(17)}`)).toBeNull();

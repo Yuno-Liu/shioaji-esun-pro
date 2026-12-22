@@ -8,9 +8,10 @@
 // - 底部指數列（indexStrip）放在殼層配件槽（bar 材質上：標籤、數值、漲跌幅文字一律 foreground，方向以有色 ▲▼ 圖形表示）；
 //   右端收合／展開鍵（indexToggle）。展開面板的樣式在 watch-index-panel.css.ts（隨面板延遲載入）。
 // - 髮絲線左內縮 16；捲動容器內的列用 pressableRow（延後 80ms 加深）。
+// - 列大小（清單 ul 的 data-density：compact／large）、公司標誌、漲跌停整列填滿的樣式都集中在價格欄樣式之後。
 // - 顏色只用 vars／sj；漲跌只用 vars.color.up／down 並附 ▲▼ 或正負號；不用 color-mix()、:has()、linear()；
 //   只動畫 opacity（按壓、骨架、跳價閃爍皆由共用元件處理）與拖曳排序的 transform（lib/watch-reorder.ts 寫入）。
-import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
+import { createVar, globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../../theme.css';
 import { inkLayer } from './primitives.css';
 import { sj } from './theme-vars.css';
@@ -612,6 +613,81 @@ for (const c of [limitPrice.up, limitPrice.down]) {
 globalStyle(`${NARROW_RANKING} ${rowName}`, narrowOnly({ minWidth: '4.5rem' }));
 globalStyle(`${NARROW_RANKING} ${rowChange}`, narrowOnly({ whiteSpace: 'normal' }));
 
+// ---- 公司標誌（自選列；帳戶頁可關閉） ----
+
+/** 標誌直徑：標準 28px，緊湊、大字在下方改寫（rem，隨字級） */
+const logoSize = createVar();
+
+/** 有標誌的列：左內距讓出標誌的寬度（標誌絕對定位，格線欄位不變） */
+export const rowHasLogo = style({
+    vars: { [logoSize]: '1.75rem' },
+    paddingLeft: `calc(${PAD_X} + ${SAFE_LEFT} + ${logoSize} + ${SPACE.s2})`,
+});
+
+// 窄螢幕＋大字時「漲跌 漲跌幅」放不下就換成兩行，不擠掉代碼（同編輯模式列）；放得下時不變
+globalStyle(`${rowHasLogo} ${rowChange}`, { whiteSpace: 'normal' });
+
+/** 標誌圓：固定尺寸，先顯示名稱第一個字；圖（components/watch-logo.tsx）載入後疊在上面 */
+export const logo = style({
+    position: 'absolute',
+    left: `calc(${PAD_X} + ${SAFE_LEFT})`,
+    top: '50%',
+    width: logoSize,
+    height: logoSize,
+    marginTop: `calc(${logoSize} / -2)`,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: '50%',
+    overflow: 'hidden',
+    background: sj.elevatedBg,
+    color: vars.color.foreground,
+    fontSize: `calc(${logoSize} / 2)`,
+    fontWeight: 600,
+    lineHeight: 1,
+    // 細框：白底標誌在淺色主題、黑底標誌在深色主題也看得出圓的邊
+    selectors: {
+        '&::after': {
+            content: '""',
+            position: 'absolute',
+            inset: 0,
+            borderRadius: 'inherit',
+            border: '1px solid currentColor',
+            opacity: 0.16,
+        },
+    },
+});
+globalStyle(`${logo} > img`, { position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', background: sj.elevatedBg, opacity: 0 });
+globalStyle(`${logo} > img[data-ready]`, { opacity: 1 });
+
+// ---- 漲停／跌停整列填滿（自選列；帳戶頁可關閉） ----
+
+/**
+ * 整列實心 up／down 底疊 inkStrong＋白字（§4.8 規則 3，與 limitPrice 同一個底色，成交價那格看不出邊界），≥4.5:1。
+ * 列上的文字、圖示、徽章框線、焦點框一律白色；迷你走勢是漲跌色的線，改放在 contentBg 底上。
+ */
+const limitRowFill = (color: string) => style({
+    backgroundColor: color,
+    backgroundImage: inkLayer.strong,
+});
+export const limitRow = {
+    up: limitRowFill(vars.color.up),
+    down: limitRowFill(vars.color.down),
+};
+for (const c of [limitRow.up, limitRow.down]) {
+    // 重複 class 提高權重：蓋過列內各元素自己的顏色（漲跌色、次要文字、移除鍵的 danger、勾選圈的 accent）
+    globalStyle(`${c}${c}${c} *`, { color: '#ffffff', outlineColor: '#ffffff' });
+    globalStyle(`${c}:not(:last-child)::after`, { borderBottomColor: 'rgba(255,255,255,0.4)' });
+    globalStyle(`${c} ${row}:focus-visible`, { boxShadow: 'inset 0 0 0 2px #ffffff' });
+    // 按壓：疊黑加深（白色疊層會降低白字的對比）
+    globalStyle(`${c} ${row}::after`, { background: '#000000' });
+    globalStyle(`${c} ${punishBadge}`, { borderColor: '#ffffff' });
+    globalStyle(`${c} ${dayRange}`, { background: 'rgba(255,255,255,0.5)' });
+    globalStyle(`${c} ${dayRange}::after`, { background: '#ffffff' });
+    globalStyle(`${c} ${logo}`, { background: 'rgba(0,0,0,0.25)' });
+    globalStyle(`${c} canvas`, { background: sj.contentBg, borderRadius: RADIUS.xs });
+}
+
 /** 迷你走勢 canvas（px 固定，不隨字級；字級「大」時縮窄讓出名稱欄） */
 export const spark = style({
     display: 'block',
@@ -621,6 +697,40 @@ export const spark = style({
         'html[data-sj-font-scale="1.3"] &': { width: '40px' },
     },
 });
+
+// ---- 列大小（清單 ul 的 data-density；標準＝上面的樣式） ----
+
+const COMPACT = `${list}[data-density="compact"]`;
+const LARGE = `${list}[data-density="large"]`;
+
+/** 緊湊：列 48px（標準 64px），仍 ≥ 44px；日內區間的標記縮短，不超出列 */
+globalStyle(`${COMPACT} ${row}`, { minHeight: '48px', paddingTop: '0.1875rem', paddingBottom: '0.1875rem' });
+globalStyle(`${COMPACT} ${rowHasLogo}`, { vars: { [logoSize]: '1.5rem' } });
+globalStyle(`${COMPACT} ${dayRange}::after`, { top: '-1px', height: '4px' });
+
+/** 大字：名稱、代碼、價格、漲跌各大一到兩級 */
+const rowFonts = (scope: string, title: string, meta: string, price: string, change: string) => {
+    globalStyle(`${scope} ${rowTitle}`, { fontSize: title });
+    globalStyle(`${scope} ${rowMeta}`, { fontSize: meta });
+    globalStyle(`${scope} ${rowPriceLarge}`, { fontSize: price });
+    globalStyle(`${scope} ${rowChange}`, { fontSize: change, whiteSpace: 'normal' });
+};
+globalStyle(`${LARGE} ${row}`, { minHeight: '76px' });
+globalStyle(`${LARGE} ${rowHasLogo}`, { vars: { [logoSize]: '2.25rem' } });
+rowFonts(LARGE, '1.1875rem', '1rem', '1.375rem', '1rem');
+// 編輯模式的列少約 130px：不顯示「漲停／跌停」小標（實心底與無障礙名稱保留）；字級「大」時用標準字
+const LARGE_EDIT = `${LARGE} ${rowHasLeading}`;
+for (const c of [limitPrice.up, limitPrice.down]) globalStyle(`${LARGE_EDIT} ${c}::before`, { display: 'none' });
+rowFonts(`html[data-sj-font-scale="1.3"] ${LARGE_EDIT}`, TEXT.headline.fontSize, TEXT.subhead.fontSize, '1.0625rem', NUM.numSm.fontSize);
+// 走勢用較窄的一種（同字級「大」），讓出寬度給放大的數字。只在編輯模式切換大小，走勢那時沒有掛載，不會拉伸已畫好的圖
+globalStyle(`${LARGE} ${spark}`, { width: '40px' });
+// 窄螢幕＋字級「大」：價格與代碼小一級，名稱與價格才放得下
+const NARROW_LARGE = `html[data-sj-font-scale="1.3"] ${LARGE}`;
+globalStyle(`${NARROW_LARGE} ${rowPriceLarge}`, narrowOnly({ fontSize: '1.25rem' }));
+globalStyle(`${NARROW_LARGE} ${rowMeta}`, narrowOnly({ fontSize: '0.875rem' }));
+
+// 窄螢幕有標誌時走勢用較窄的一種，名稱才不會只剩兩三個字
+globalStyle(`${rowHasLogo} ${spark}`, narrowOnly({ width: '40px' }));
 
 export const tone = styleVariants({
     up: { color: vars.color.up },

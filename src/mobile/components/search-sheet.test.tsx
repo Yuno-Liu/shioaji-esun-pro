@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ searchProducts: vi.fn() }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 美股指數清單：不發請求
+vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 
 import * as wlStyles from '../styles/watchlist.css';
 import { InlineNote } from '../ui/inline-note';

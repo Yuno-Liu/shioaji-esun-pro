@@ -22,6 +22,16 @@ const zIndexOf = (block: string): number | null => {
     return hit ? Number(hit[1]) : null;
 };
 
+describe('列大小', () => {
+    it('緊湊與大字的列高都 ≥ 44px；標準列高不變', () => {
+        const heightOf = (scope: string) => Number(new RegExp('\\$\\{' + scope + '\\} \\$\\{row\\}`, \\{ minHeight: \'(\\d+)px').exec(source)?.[1]);
+        expect(heightOf('COMPACT')).toBeGreaterThanOrEqual(44);
+        expect(heightOf('COMPACT')).toBeLessThan(64);
+        expect(heightOf('LARGE')).toBeGreaterThan(64);
+        expect(styleBlock('row')).toMatch(/minHeight: '64px'/);
+    });
+});
+
 describe('自選表頭指標切換鍵點擊區', () => {
     it('切換鍵 position relative＋zIndex 1，擴張點擊區畫在第一列之上', () => {
         const toggle = styleBlock('metricToggle');

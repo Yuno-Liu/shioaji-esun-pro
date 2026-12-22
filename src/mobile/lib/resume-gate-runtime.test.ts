@@ -11,6 +11,8 @@ const lib = vi.hoisted(() => ({
     onAnyTick: vi.fn(),
     onAnyBidAsk: vi.fn(() => () => undefined),
     onStreamEvent: vi.fn(() => () => undefined),
+    reconnectStreamNow: vi.fn(() => true),
+    reconnectEsunStreamNow: vi.fn(),
     refreshTradingState: vi.fn(async () => undefined),
     reconcileOrdersOnce: vi.fn(async () => undefined),
     getTradingState: vi.fn(),
@@ -25,7 +27,9 @@ vi.mock('../../lib/stream', () => ({
     onAnyTick: lib.onAnyTick,
     onAnyBidAsk: lib.onAnyBidAsk,
     onStreamEvent: lib.onStreamEvent,
+    reconnectStreamNow: lib.reconnectStreamNow,
 }));
+vi.mock('../../lib/esun/stream', () => ({ reconnectEsunStreamNow: lib.reconnectEsunStreamNow }));
 vi.mock('../../lib/trading-state', () => ({
     refreshTradingState: lib.refreshTradingState,
     reconcileOrdersOnce: lib.reconcileOrdersOnce,
@@ -34,7 +38,7 @@ vi.mock('../../lib/trading-state', () => ({
 
 import type { ContractBase } from '../../lib/types/contract';
 import { resetMobileUiForTest, setCurrentCode } from './mobile-store';
-import { ACTIVITY_SETTLE_MS, HIDDEN_THRESHOLD_MS, RESYNC_TIMEOUT_MS } from './resume-gate';
+import { ACTIVITY_SETTLE_MS, HIDDEN_THRESHOLD_MS, RECONNECT_RETRY_MS, RESUME_PROBE_MS, RESYNC_TIMEOUT_MS } from './resume-gate';
 import {
     acknowledgeStaleData,
     assertResumeReady,
@@ -82,6 +86,7 @@ function harness(over: Partial<ResumeGateDeps> = {}) {
         getStreamStatus: () => stream.status,
         streamConnectionEpoch: () => (stream.status === 'live' ? stream.epoch : -1),
         subscribeStreamStatus: sub(status),
+        reconnectStream: vi.fn(),
         onAnyTick: vi.fn(sub(tick)),
         onAnyBidAsk: vi.fn(sub(bidask)),
         onHeartbeat: vi.fn(sub(heartbeat)),
@@ -481,6 +486,177 @@ describe('A-3：② 只認回前景之後的活動（比 §7.4 字面更嚴格�
     });
 });
 
+describe('回前景主動重連（不等心跳與看門狗）', () => {
+    it('已斷線：回前景當下立即重連，連上後馬上同步完成', async () => {
+        const h = harness();
+        stop = h.start();
+        h.hide();
+        h.setStatus('down');
+        h.advance(60_000);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.show();
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.advance(300);
+        h.setStatus('live', 8);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        h.advance(60_000);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        expect(h.pendingTimers()).toBe(0);
+    });
+
+    it('顯示 live 但沒有任何資料：RESUME_PROBE_MS 後重連（休市不必等 30 秒心跳）', async () => {
+        const h = harness();
+        stop = h.start();
+        h.away(6_000);
+        h.advance(RESUME_PROBE_MS - 1);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.advance(1);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.setStatus('connecting');
+        h.setStatus('live', 8);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('連線仍活著（有新 tick）：不重連', async () => {
+        const h = harness();
+        stop = h.start();
+        h.away(6_000);
+        h.settle();
+        h.emit(h.tick);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        h.advance(RECONNECT_RETRY_MS * 2);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+    });
+
+    it('重連後卡在連線中：每 RECONNECT_RETRY_MS 再試，逾時 failed 後停止；隱藏不足 5 秒不重連', () => {
+        const h = harness();
+        stop = h.start();
+        h.away(1_000);
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.hide();
+        h.setStatus('connecting');
+        h.advance(6_000);
+        h.show();
+        h.advance(RECONNECT_RETRY_MS * 2);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(3);
+        h.advance(RESYNC_TIMEOUT_MS);
+        expect(getResumeGate().state).toBe('failed');
+        const calls = h.deps.reconnectStream.mock.calls.length;
+        h.advance(60_000);
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(calls);
+    });
+
+    it('failed 之後串流重新連上：自動重新同步到 ready；同步完成前仍擋下送單', async () => {
+        const h = harness();
+        stop = h.start();
+        h.hide();
+        h.setStatus('down');
+        h.advance(6_000);
+        h.show();
+        h.advance(RESYNC_TIMEOUT_MS);
+        expect(getResumeGate().state).toBe('failed');
+        h.setStatus('live', 9);
+        expect(getResumeGate().state).toBe('resyncing');
+        expect(notStartedOrPass(() => assertResumeReady())).toBe('not-started');
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('連線在 45 秒前一刻才恢復：讀取仍有 20 秒可完成；讀取卡住才 failed', async () => {
+        const h = harness();
+        let done: () => void = () => undefined;
+        h.read.mockImplementation(() => new Promise<void>(r => { done = r; }));
+        stop = h.start();
+        h.hide();
+        h.setStatus('down');
+        h.advance(6_000);
+        h.show();
+        h.advance(RESYNC_TIMEOUT_MS - 1_000);
+        h.setStatus('live', 9);
+        h.advance(3_000);
+        expect(getResumeGate().state).toBe('resyncing');
+        h.read.mockImplementation(async () => undefined);
+        done();
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('failed 時短暫離開（期間已重新連上）再回來：重新同步', async () => {
+        const h = harness();
+        stop = h.start();
+        h.hide();
+        h.setStatus('down');
+        h.advance(6_000);
+        h.show();
+        h.advance(RESYNC_TIMEOUT_MS);
+        expect(getResumeGate().state).toBe('failed');
+        h.hide();
+        h.setStatus('live', 9);
+        h.advance(1_000);
+        h.show();
+        expect(getResumeGate().state).toBe('resyncing');
+        h.settle();
+        h.emit(h.tick);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+    });
+
+    it('網路恢復（online）：已斷線立即重連並擋單；健康的連線不切掉；背景與停止後不動', async () => {
+        const h = harness();
+        stop = h.start();
+        h.win.dispatchEvent(new Event('online'));
+        expect(getResumeGate().state).toBe('resyncing');
+        h.settle();
+        h.emit(h.tick);
+        await flush();
+        expect(getResumeGate().state).toBe('ready');
+        expect(h.deps.reconnectStream).not.toHaveBeenCalled();
+        h.setStatus('down');
+        h.win.dispatchEvent(new Event('online'));
+        h.win.dispatchEvent(new Event('online')); // 剛重連：不重複
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+        h.setStatus('live', 9);
+        await flush();
+        h.hide();
+        h.win.dispatchEvent(new Event('online'));
+        h.show();
+        stop();
+        stop = null;
+        h.win.dispatchEvent(new Event('online'));
+        expect(getResumeGate().state).toBe('ready');
+        expect(h.deps.reconnectStream).toHaveBeenCalledTimes(1);
+    });
+
+    it('預設依賴：美股報價不算主串流活動；重連時玉山回報串流一併重建', () => {
+        const doc = new FakeDocument();
+        vi.useFakeTimers();
+        try {
+            stop = startResumeGate({ document: doc, window: null });
+            const flip = (v: 'visible' | 'hidden') => { doc.visibilityState = v; doc.dispatchEvent(new Event('visibilitychange')); };
+            flip('hidden');
+            vi.advanceTimersByTime(6_000);
+            lib.onAnyTick.mockReturnValue(() => undefined);
+            flip('visible');
+            const onTick = lib.onAnyTick.mock.calls.at(-1)![0] as (t: { code: string }) => void;
+            vi.advanceTimersByTime(ACTIVITY_SETTLE_MS);
+            onTick({ code: 'US:AAPL' });
+            expect(getResumeGate().checks?.activitySinceResume).toBe(false);
+            vi.advanceTimersByTime(RESUME_PROBE_MS);
+            expect(lib.reconnectStreamNow).toHaveBeenCalledTimes(1);
+            expect(lib.reconnectEsunStreamNow).toHaveBeenCalledTimes(1);
+            onTick({ code: '2330' });
+            expect(getResumeGate().checks?.activitySinceResume).toBe(true);
+        } finally {
+            stop?.();
+            stop = null;
+            vi.useRealTimers();
+        }
+    });
+});
+
 describe('A-4：③ 確認真的重新讀取（updatedAt 晚於週期開始）', () => {
     const resume = async (h: ReturnType<typeof harness>) => {
         stop = h.start();
@@ -600,7 +776,7 @@ describe('讀取失敗 → stale-data（§14.1）', () => {
 });
 
 describe('45 秒逾時 → failed（§14.1）', () => {
-    it('串流未恢復：45 秒整進入 failed，之後的結果不再改變狀態', async () => {
+    it('串流未恢復：45 秒整進入 failed；沒有重新連上時，遲到的事件不改變狀態', async () => {
         const h = harness();
         stop = h.start();
         h.hide();
@@ -614,7 +790,7 @@ describe('45 秒逾時 → failed（§14.1）', () => {
         expect(getResumeGate().message).toContain('重新整理');
         expect(notStartedOrPass(() => assertResumeReady({ allowStale: true }))).toBe('not-started');
         expect(h.pendingTimers()).toBe(0);
-        h.setStatus('live', 8);
+        h.setStatus('connecting');
         h.emit(h.tick);
         await flush();
         expect(getResumeGate().state).toBe('failed');
@@ -731,7 +907,7 @@ describe('預設依賴接到 src/lib（vi.mock）', () => {
         const doc = new FakeDocument();
         const win = new EventTarget();
         let now = 0;
-        const ticks = new Set<() => void>();
+        const ticks = new Set<(t: { code: string }) => void>();
         lib.onAnyTick.mockImplementation((l: () => void) => { ticks.add(l); return () => { ticks.delete(l); }; });
         const contract = { code: '2330', security_type: 'STK', exchange: 'TSE' };
         lib.getCachedContract.mockImplementation((code: string) => (code === '2330' ? contract : undefined));
@@ -754,7 +930,7 @@ describe('預設依賴接到 src/lib（vi.mock）', () => {
         expect(lib.onStreamEvent).toHaveBeenCalledWith('heartbeat', expect.any(Function));
 
         now += 1_000; // 回前景 1 秒後的 tick 才算活動
-        [...ticks].forEach(l => l());
+        [...ticks].forEach(l => l({ code: '2330' }));
         await flush();
         // A-4：委託走 reconcileOrdersOnce（等進行中讀取與冷卻後真的讀一次），不直接呼叫 refreshTradingState('orders')
         expect(lib.reconcileOrdersOnce).toHaveBeenCalledTimes(1);

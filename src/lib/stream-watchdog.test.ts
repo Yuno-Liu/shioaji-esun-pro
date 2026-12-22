@@ -129,6 +129,27 @@ it('paces the subscription replay after a reconnect (Shioaji 50 per 5 s)', async
     expect(replayed()).toBe(100);
 });
 
+it('reconnectStreamNow replaces the connection at once, drops the pending backoff and replays subscriptions', async () => {
+    m.post.mockResolvedValue({ success: true });
+    const stream = await import('./stream');
+    expect(stream.reconnectStreamNow()).toBe(false); // before the first connection
+    stream.ensureStream();
+    const first = FakeEventSource.all[0]!;
+    first.onopen!();
+    stream.registerSubscription({ security_type: 'STK', exchange: 'TSE', code: '2330', target_code: null, quote_type: 'Tick', intraday_odd: false });
+    const epoch = stream.streamConnectionEpoch();
+    first.onerror!(); // a backoff retry is now pending
+    expect(stream.reconnectStreamNow()).toBe(true);
+    expect(first.closed).toBe(true);
+    expect(FakeEventSource.all).toHaveLength(2);
+    FakeEventSource.all[1]!.onopen!();
+    expect(stream.getStreamStatus()).toBe('live');
+    expect(stream.streamConnectionEpoch()).not.toBe(epoch);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(FakeEventSource.all).toHaveLength(2); // the old retry never fires
+    expect(m.post.mock.calls.filter(c => c[0] === '/api/v1/stream/subscribe')).toHaveLength(1);
+});
+
 // Background tabs / occluded WebViews throttle intervals. Emulate by freezing
 // timers and firing one watchdog tick every `interval` of wall time.
 async function throttled(intervalMs: number, silenceMs: number) {

@@ -908,6 +908,15 @@ export type MobileOrderInput =
 - 觀察活動使用既有匯出：`onAnyTick()`、`onAnyBidAsk()`、`onStreamEvent('heartbeat', …)`、`streamConnectionEpoch()`、`getLastHeartbeat()`（`src/lib/stream.ts:157,489,909,924,932`）。盤中通常 1 秒內就有 tick；非交易時段最長等一次心跳（≤ 30 秒）。
 - ③④ 在 ①② 成立後才發出（先確認串流活著再讀快照，符合既有「先訂閱再快照」原則）。
 - `refreshTradingState()` 有自己的節流（被節流時立即 resolve），不會因頻繁切換造成查詢風暴。
+- **主動重連**（2026-12-22，使用者回報切走再回來常要重新連線）：背景中的頁面會被手機系統凍結並切斷連線，網頁無法阻止，所以改成一回來就重連。
+  - 回前景時串流不是 live：立即呼叫 `reconnectStreamNow()`（`src/lib/stream.ts` 的 fork 掛鉤），不等被凍結的退避計時器。
+  - 顯示 live，但 2.5 秒（`RESUME_PROBE_MS`）內沒有任何活動：視為死連線，直接重連；仍連不上時每 8 秒再試，到 45 秒為止。
+  - `online` 事件（網路曾中斷又恢復）：頁面在前景時同樣重新同步。Wi-Fi 與行動網路直接切換時瀏覽器不一定發這個事件，仍靠看門狗。
+  - 美股報價走另外的連線，不算主串流的活動。重連時玉山回報串流一併重建（帶 `last_event_id` 補送）。
+  - ③④ 開始讀取後至少有 20 秒可完成，連線在 45 秒前一刻才恢復時不會誤判 `failed`。
+  - 停在 `failed` 之後串流重新連上：自動回到 `resyncing` 重新同步；`failed` 時離開再回來也會重試。完成前仍擋下送單。
+  - 已知限制：同一瀏覽器開兩個分頁時，只有一個分頁持有連線；另一個分頁無法替它重連，請關掉多餘的分頁。
+  - 假資料實測：死連線由「45 秒後停在未恢復」變為約 4 秒恢復；一般斷線由 7.8 秒變為 1.6 秒。
 - 只用 `visibilitychange`、`pagehide`、`pageshow`（iOS 與 Android 皆支援）；不依賴僅 Chromium 才有的 `freeze`／`resume` 事件。
 
 ```ts
