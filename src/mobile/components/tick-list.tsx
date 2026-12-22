@@ -5,11 +5,14 @@
 // 欄寬以 minmax(0, …)＋省略號收縮，390px 寬不溢出（trade.css.ts tickGrid）。
 // 列高 2rem、系統字 tabular（num 樣式，不用等寬字族）；最新一列 150ms 淡入。
 //
+// 每日查詢流量用完（#650，回空、沒有錯誤）：顯示流量說明（不顯示「今日尚無成交」），恢復後自動重查一次；已有的列保留。
+//
 // 效能（稽核 P1）：列抽成 memo 元件，每次 flush 只重繪新列與前一個最新列（淡入 class 改變），不重繪全部 200 列。
 // 交易頁第一次切到明細才掛載，之後切走只隱藏（active=false）：不卸載、不重抓歷史；隱藏時新成交只累積在 ref，
 // 不 setState、不重繪，切回來時一次寫入（同公司分頁的作法）。
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { confirmEmpty, noTimes, quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import { retainQuote } from '../../lib/quote-ownership';
 import { fetchLastTicks } from '../../lib/shioaji';
 import { onAnyTick } from '../../lib/stream';
@@ -139,14 +142,17 @@ interface PendingBuffer {
     history: TickRow[] | null;
     /** 尚未寫入畫面的讀取結果 */
     status: LoadStatus | null;
+    /** 隨 status 'error' 寫入：流量造成的空結果的說明 */
+    quota: string | null;
     timer: ReturnType<typeof setTimeout> | null;
 }
 
 function TickListBody({ code, contract, active }: Required<TickListProps>) {
     const [rows, setRows] = useState<TickRow[]>([]);
     const [status, setStatus] = useState<LoadStatus>('loading');
+    const [quota, setQuota] = useState<string | null>(null);
     const [retry, setRetry] = useState(0);
-    const buf = useRef<PendingBuffer>({ live: [], history: null, status: null, timer: null });
+    const buf = useRef<PendingBuffer>({ live: [], history: null, status: null, quota: null, timer: null });
     const activeRef = useRef(active);
     activeRef.current = active;
     // 合約快取更新會換物件參照；只在商品真的改變時重新載入
@@ -173,7 +179,10 @@ function TickListBody({ code, contract, active }: Required<TickListProps>) {
                 return newestFirst.length ? mergeTickRows(newestFirst, base) : base;
             });
         }
-        if (next) setStatus(next);
+        if (next) {
+            setStatus(next);
+            setQuota(next === 'error' ? b.quota : null);
+        }
     }, []);
 
     // 即時成交：只在商品改變時重新訂閱
@@ -208,16 +217,18 @@ function TickListBody({ code, contract, active }: Required<TickListProps>) {
     useEffect(() => {
         let cancelled = false;
         setStatus('loading');
-        loadHistory(contractRef.current)
+        setQuota(null);
+        confirmEmpty(loadHistory(contractRef.current), noTimes)
             .then(h => {
                 if (cancelled) return;
                 buf.current.history = historyRows(h);
                 buf.current.status = 'ready';
                 if (activeRef.current) commit();
             })
-            .catch(() => {
+            .catch((e: unknown) => {
                 if (cancelled) return;
                 buf.current.status = 'error';
+                buf.current.quota = quotaMessage(e);
                 if (activeRef.current) commit();
             });
         return () => { cancelled = true; };
@@ -237,15 +248,19 @@ function TickListBody({ code, contract, active }: Required<TickListProps>) {
     }, [active, commit]);
 
     const onRetry = useCallback(() => setRetry(n => n + 1), []);
+    useReloadAfterQuotaReset(quota, onRetry);
     const unit = contract.security_type === 'STK' || contract.security_type === 'WRT' ? '張' : '口';
     return (
         <div data-testid='tick-list' hidden={!active}>
-            {status === 'error' && rows.length === 0 && (
+            {status === 'error' && quota && (
+                <InlineNote tone='warn' role='status' testId='tick-quota' action={{ label: '重試', onClick: onRetry }}>{quota}</InlineNote>
+            )}
+            {status === 'error' && !quota && rows.length === 0 && (
                 <p className={styles.emptyText} role='alert' data-testid='tick-error'>
                     明細載入失敗　<button type='button' className={styles.toggle} onClick={onRetry}>重試</button>
                 </p>
             )}
-            {status === 'error' && rows.length > 0 && (
+            {status === 'error' && !quota && rows.length > 0 && (
                 <InlineNote tone='warn' role='status' testId='tick-history-error' action={{ label: '重試', onClick: onRetry }}>
                     較早的明細載入失敗
                 </InlineNote>

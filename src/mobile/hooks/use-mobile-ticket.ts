@@ -8,6 +8,11 @@
 // - 帶入價與即時價：真實成交（排除試撮 simtrade tick；試撮時沿用上一筆真實成交）→ 市場快照收盤 → 參考價，
 //   面板標示價格來源。開啟時只有參考價（或沒有價格）時，第一筆真實成交或快照到達時補帶一次
 //   （使用者已動過價格就不帶）；之後不再跟價。
+// - 上一個時段的價不當現價（上游 #674；lib/session-market）：這個時段已開盤但還沒有成交時沒有即時價（等待成交），
+//   帶入價退回參考價；還沒開盤、國定假日照舊用最近一個時段的。
+//   應該開盤了卻還沒有本時段行情時先等一下（usePendingProof），仍沒有才帶入並標示「上一時段的價」；之後確認已開盤，
+//   使用者沒動過、也還沒按預覽的話改回參考價，第一筆成交到達時再補帶。跨過開盤時刻只影響即時價，已在價格欄裡的價不動。
+// - 選擇權夜盤沒有自己的漲跌停與參考價（上游 #659；lib/limit-state）：不用日盤參考價帶入。
 // - 盤中零股（#204）：即時價與「成交」快捷價只看零股行情（oddLotMarketPrice），沒有零股行情時停用「成交」；
 //   不以整股成交／快照補帶；切到盤中零股時自動帶入的價格清空（使用者輸入或確認過的保留）。
 // - 即時驗證依 §6.3 的 1～7 順序（ticketProblem），回傳第一個原因；有原因就停用「預覽並確認委託」。
@@ -20,12 +25,14 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useSnapshotBaseline } from '../../hooks/use-display-book';
 import { useOrderContext } from '../../hooks/use-order-context';
+import { useLastOpen } from '../../hooks/use-session-values';
 import { useQuote, useTradingLive } from '../../hooks/use-stream';
 import { useAccounts } from '../../lib/account-store';
 import { canTrade } from '../../lib/account-tradable';
 import { manualExitCheck, type ManualExitCheck } from '../../lib/conditional/exit-intent';
 import { isEsunAccount } from '../../lib/esun';
 import { accountMatches } from '../../lib/flash-account';
+import { sessionLimits, sessionReference } from '../../lib/limit-state';
 import { creditLabel, isOddLot, ODD_LOT_MAX_SHARES, oddLotReferencePrice, orderQtyUnit, SHARES_PER_LOT, stockOrderProblem, type OddBaseQuote } from '../../lib/odd-lot';
 import { captureSelectedAccount } from '../../lib/order-account';
 import { useServerInfo } from '../../lib/server-info-store';
@@ -46,6 +53,7 @@ import { isNotStarted } from '../lib/errors';
 import { submitMobileOrder } from '../lib/mobile-order';
 import type { MobileOrderInput } from '../lib/mobile-order-types';
 import { closeTicket, getMobileUi, type TicketCond, type TicketLot, type TicketRequest } from '../lib/mobile-store';
+import { sessionMarket } from '../lib/session-market';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { useTradingActivity } from '../lib/trading-activity';
 import { SheetPresenceContext } from '../ui/sheet-context';
@@ -163,15 +171,17 @@ export function realTradePrice(tick: { close?: string | number | null; simtrade?
 
 /**
  * 價格來源：ticket＝開啟時帶入（例如五檔）、trade＝真實成交、snapshot＝市場快照收盤、reference＝參考價、
- * oddQuote＝盤中零股沒有成交時的零股委買／委賣（中價或單邊，oddLotReferencePrice）
+ * oddQuote＝盤中零股沒有成交時的零股委買／委賣（中價或單邊，oddLotReferencePrice）、
+ * previous＝上一時段的成交或快照（應該開盤了，但沒有收到本時段的行情；只用在帶入價）
  */
-export type PriceSource = 'ticket' | 'trade' | 'snapshot' | 'reference' | 'oddQuote';
+export type PriceSource = 'ticket' | 'trade' | 'snapshot' | 'reference' | 'oddQuote' | 'previous';
 
 export const PRICE_SOURCE_LABEL: Record<Exclude<PriceSource, 'ticket'>, string> = {
     trade: '成交',
     snapshot: '快照收盤',
     reference: '參考價',
     oddQuote: '零股買賣價',
+    previous: '上一時段的價',
 };
 
 export interface SourcedPrice {
@@ -186,18 +196,20 @@ export function marketPrice(trade: number | null, snapshot: Pick<Snapshot, 'clos
     return close !== null ? { price: close, source: 'snapshot' } : null;
 }
 
-/** 開啟時的預設價：帶入價 → 真實成交 → 快照收盤 → 參考價 */
+type ReferenceContract = Pick<ContractInfo, 'reference'> & Partial<Pick<ContractInfo, 'security_type' | 'update_date'>>;
+
+/** 開啟時的預設價：帶入價 → 真實成交 → 快照收盤 → 這個時段的參考價（選擇權夜盤沒有） */
 export function defaultTicketPrice(
     ticketPrice: number | null | undefined,
     trade: number | null,
     snapshot: Pick<Snapshot, 'close'> | null | undefined,
-    contract: Pick<ContractInfo, 'reference'>,
+    contract: ReferenceContract,
 ): SourcedPrice | null {
     const given = positivePrice(ticketPrice);
     if (given !== null) return { price: given, source: 'ticket' };
     const market = marketPrice(trade, snapshot);
     if (market) return market;
-    const reference = positivePrice(contract.reference);
+    const reference = positivePrice(sessionReference(contract));
     return reference !== null ? { price: reference, source: 'reference' } : null;
 }
 
@@ -222,7 +234,7 @@ export function openingTicketPrice(
     isFutures: boolean,
     trade: number | null,
     snapshot: Pick<Snapshot, 'close'> | null | undefined,
-    contract: Pick<ContractInfo, 'reference'>,
+    contract: ReferenceContract,
 ): SourcedPrice | null {
     if (!isFutures && ticket.lot === 'IntradayOdd') {
         const given = positivePrice(ticket.price);
@@ -270,10 +282,12 @@ export function isOnTick(contract: ContractInfo, price: number): boolean {
     return Math.abs(roundToTick(contract, price) - price) < 1e-6;
 }
 
-/** 股票限價在跌停與漲停之間（合約沒有漲跌停資料時不檢查） */
-export function withinLimits(contract: Pick<ContractInfo, 'limit_up' | 'limit_down'>, price: number): boolean {
-    const up = Number(contract.limit_up);
-    const down = Number(contract.limit_down);
+/** 股票限價在跌停與漲停之間（合約沒有這個時段的漲跌停資料時不檢查；以呼叫當下的時間判斷） */
+export function withinLimits(
+    contract: Pick<ContractInfo, 'limit_up' | 'limit_down'> & Partial<Pick<ContractInfo, 'security_type' | 'update_date'>>,
+    price: number,
+): boolean {
+    const { up, down } = sessionLimits(contract);
     if (!(up > 0) || !(down > 0)) return true;
     return price <= up + 1e-6 && price >= down - 1e-6;
 }
@@ -526,6 +540,9 @@ export function initialTicketFields(ticket: Pick<TicketRequest, 'action' | 'lot'
 
 // ---- React hook ----
 
+/** 開啟面板後等這麼久：還沒有這個時段的任何行情，才當作沒有開盤（假日），帶入最近一個時段的價 */
+export const SESSION_PROOF_WAIT_MS = 1500;
+
 export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     const isFutures = isFuturesContract(contract);
     const market = isFutures ? 'F' : 'S';
@@ -550,22 +567,34 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
 
     const quote = useQuote(contract.code);
     // 沒有真實成交時以市場快照收盤為準（store 已有快照就不再讀取；沒有時 fetchSnapshots 一次）
-    const { snapshot } = useSnapshotBaseline(contract.code, undefined, contract);
-    const commonTrade = useRealTradePrice(quote?.tick);
-    const [initialPrice] = useState(() => openingTicketPrice(ticket, isFutures, commonTrade, snapshot, contract));
+    // opened 之前的快照會重讀一次；還是舊的（例如國定假日）就用手上最近的，能不能當現價由 sessionMarket 決定
+    const opened = useLastOpen(contract);
+    const { snapshot: sessionSnapshot, latest } = useSnapshotBaseline(contract.code, undefined, contract, opened);
+    const snapshot = sessionSnapshot ?? latest;
+    const lot = sessionMarket(quote, useRealTick(quote?.tick), snapshot, opened);
+    const commonTrade = realTradePrice(lot.trade);
+    // 上一個時段的價、又還不知道這個時段開了沒（行情可能還沒到）：先不帶入，等 SESSION_PROOF_WAIT_MS 再決定
+    const lotPending = usePendingProof(lot.unproven, opened);
+    const [initialPrice] = useState(() => (lotPending
+        ? openingTicketPrice(ticket, isFutures, null, null, contract)
+        : openingTicketPrice(ticket, isFutures, commonTrade, lot.snapshot, contract)));
     const [fields, setFields] = useState<TicketFields>(() => initialTicketFields(ticket, contract, initialPrice?.price ?? null));
     /** 價格欄自動帶入的來源；使用者動過價格後為 null */
     const [priceSource, setPriceSource] = useState<PriceSource | null>(() => initialPrice?.source ?? null);
     const odd = !isFutures && isOddLot(fields.orderLot);
     const intradayOdd = !isFutures && fields.orderLot === 'IntradayOdd';
     const oddQuote = useQuote(intradayOdd ? contract.code : null, { oddLot: true });
-    const oddTrade = useRealTradePrice(oddQuote?.tick);
+    const oddMarket = sessionMarket(oddQuote, useRealTick(oddQuote?.tick), undefined, opened);
+    const oddPending = usePendingProof(oddMarket.unproven, opened);
+    const oddTrade = realTradePrice(oddMarket.trade);
     // 盤後零股沒有即時五檔（14:30 一次撮合）；成交價沿用整股
     const activeQuote = intradayOdd ? oddQuote : odd ? undefined : quote;
     // 盤中零股的即時價與「成交」快捷價只看零股行情（#204）；沒有零股行情時為 null（等待零股行情）
-    const live = intradayOdd
+    // 還在等本時段行情時也是 null（上一時段的價不可點選帶入）
+    const pending = intradayOdd ? oddPending : lotPending;
+    const live = pending ? null : intradayOdd
         ? oddLotMarketPrice(oddTrade, oddQuote, p => roundToTick(contract, p))
-        : marketPrice(commonTrade, snapshot);
+        : marketPrice(commonTrade, lot.snapshot);
     const lastPrice = live?.price ?? null;
     // 第一個有價格的檔位：第 1 檔是市價單（價格 0）時跳過
     const bid1 = firstPositivePrice(activeQuote?.bidask?.bid_price);
@@ -575,18 +604,30 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     const [priceSeq, setPriceSeq] = useState(() => openingPriceSeq(gate, ticket.openedAt, initialPrice?.source === 'ticket'));
     // 開啟時只有參考價或沒有價格：第一次收到真實成交或快照時補帶一次（使用者已動過價格就不帶）；之後不再跟價。
     // 盤中零股不補帶（整股成交／快照不是零股價格，#204）
+    // 退路帶入的上一時段的價（previous）不算補帶過：本時段的行情到達後仍要更正
     const seeded = useRef(initialPrice !== null && initialPrice.source !== 'reference');
     const busyRef = useRef(false);
-    const better = marketPrice(commonTrade, snapshot);
+    const better = lotPending ? null : marketPrice(commonTrade, lot.snapshot);
     const betterPrice = better?.price ?? null;
-    const betterSource = better?.source ?? null;
+    const betterSource: PriceSource | null = better && lot.unproven ? 'previous' : better?.source ?? null;
+    const notTradedYet = lot.waiting;
     useEffect(() => {
-        if (intradayOdd || seeded.current || busyRef.current || betterPrice === null || betterSource === null) return;
-        seeded.current = true;
-        setFields(f => ({ ...f, priceText: initialPriceText(contract, betterPrice) }));
-        setPriceSource(betterSource);
-        setPriceSeq(seededPriceSeq(getResumeGate()));
-    }, [betterPrice, betterSource, contract, intradayOdd]);
+        if (intradayOdd || seeded.current || busyRef.current) return;
+        const fill = (price: number | null, source: PriceSource | null) => {
+            setFields(f => ({ ...f, priceText: initialPriceText(contract, price) }));
+            setPriceSource(source);
+            setPriceSeq(seededPriceSeq(getResumeGate()));
+        };
+        if (betterPrice !== null && betterSource !== null) {
+            if (betterSource === 'previous' && priceSource === 'previous') return; // 只帶一次，不跟價
+            seeded.current = betterSource !== 'previous';
+            fill(betterPrice, betterSource);
+        } else if (notTradedYet && priceSource === 'previous') {
+            // 確認這個時段已開盤、還沒有成交：退回本時段的參考價（選擇權夜盤沒有，清空）
+            const reference = positivePrice(sessionReference(contract));
+            fill(reference, reference === null ? null : 'reference');
+        }
+    }, [betterPrice, betterSource, notTradedYet, priceSource, contract, intradayOdd]);
 
     const priceStale = fields.priceType === 'LMT' && fields.priceText !== '' && priceSeq !== gate.resumeSeq;
 
@@ -684,7 +725,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         let next: number;
         if (current > 0) next = stepPrice(contract, isOnTick(contract, current) ? current : roundToTick(contract, current), steps);
         else {
-            const base = lastPrice ?? positivePrice(contract.reference);
+            const base = lastPrice ?? positivePrice(sessionReference(contract));
             if (base === null) return;
             next = roundToTick(contract, base);
         }
@@ -717,6 +758,8 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         if (busyRef.current || problem || !account || !fields.action) return;
         const input = buildMobileOrderInput(contract, account, { ...fields, action: fields.action }, creditHint);
         const isContextCurrent = captureContext();
+        // 按下預覽就是認可這個價格：確認中（busyRef）與取消之後都不再自動更改
+        seeded.current = true;
         busyRef.current = true;
         setBusy(true);
         setFeedback(null);
@@ -763,9 +806,24 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         route,
         gate,
         fields,
-        quote: { last: lastPrice, lastSource: live?.source ?? null, bid1, ask1 },
-        /** 市場快照（報價列沒有真實成交時用） */
+        quote: {
+            last: lastPrice,
+            lastSource: live?.source ?? null,
+            /** 這個時段已開盤、還沒有成交（沒有即時價可帶入） */
+            waiting: lastPrice === null && (intradayOdd ? oddMarket : lot).waiting,
+            /** 還在等本時段的行情，不知道開盤了沒 */
+            pending,
+            /** last 是上一時段的價（應該開盤了，但沒有收到本時段的行情） */
+            previous: lastPrice !== null && (intradayOdd ? oddMarket : lot).unproven,
+            bid1,
+            ask1,
+        },
+        /** 整股還在等本時段的行情（報價列用） */
+        lotPending,
+        /** 市場快照（報價列沒有真實成交時用；可能是上一個時段的，由 sessionMarket 判斷） */
         snapshot,
+        /** 這個商品最近一次開盤 */
+        opened,
         /** 開啟時的帶入（lot／cond／daytradeShort）：面板可預設展開條件列 */
         presetConditions: ticket.lot !== undefined || ticket.cond !== undefined || ticket.daytradeShort === true,
         priceSource,
@@ -800,10 +858,20 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
 
 export type MobileTicket = ReturnType<typeof useMobileTicket>;
 
-/** 最近一筆真實成交價：試撮 tick 到達時沿用上一筆真實成交，不被揭示價覆蓋 */
-function useRealTradePrice(tick: { close?: string | number | null; simtrade?: boolean } | null | undefined): number | null {
-    const last = useRef<number | null>(null);
-    const now = realTradePrice(tick);
-    if (now !== null) last.current = now;
-    return now ?? last.current;
+/** 只有上一時段的價、還不知道這個時段開了沒：每次開盤（opened）最多等 SESSION_PROOF_WAIT_MS */
+function usePendingProof(unproven: boolean, opened: number): boolean {
+    const [waitedFor, setWaitedFor] = useState<number | null>(null);
+    useEffect(() => {
+        if (!unproven) return;
+        const timer = setTimeout(() => setWaitedFor(opened), SESSION_PROOF_WAIT_MS);
+        return () => clearTimeout(timer);
+    }, [unproven, opened]);
+    return unproven && waitedFor !== opened;
+}
+
+/** 最近一筆真實成交：試撮 tick 到達時沿用上一筆真實成交，不被揭示價覆蓋 */
+function useRealTick<T extends { close?: string | number | null; simtrade?: boolean }>(tick: T | null | undefined): T | undefined {
+    const last = useRef<T | undefined>(undefined);
+    if (tick && realTradePrice(tick) !== null) last.current = tick;
+    return last.current;
 }

@@ -115,7 +115,7 @@ describe('美股交易頁：合約與行情', () => {
         await settleUntil(() => all('us-trade-exchange').length > 0 && m.retained.length > 0);
         expect(textOf(all('us-trade-exchange')[0]!)).toBe('NASDAQ');
         expect(textOf(view!.root.findByType('h1'))).toBe('AAPL AAPL Inc.');
-        expect(paths()).toEqual(['/api/v1/data/contracts/AAPL/info?region=US']);
+        expect(paths().filter(p => p !== '/api/v1/auth/usage')).toEqual(['/api/v1/data/contracts/AAPL/info?region=US']);
         expect(paths()).not.toContain(LIST_PATH);
         expect(m.retained).toEqual(['US:AAPL']);
     });

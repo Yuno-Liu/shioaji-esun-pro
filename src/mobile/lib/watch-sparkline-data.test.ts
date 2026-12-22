@@ -5,13 +5,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ fetchKbars: vi.fn() }));
 vi.mock('../../lib/shioaji', () => ({ fetchKbars: m.fetchKbars }));
+// 每日查詢流量還有：空的結果就是沒有資料（流量用完見 watch-sparkline-us.test.ts）
+vi.mock('../../lib/api', () => ({ apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }), apiPost: async () => { throw new Error('不該呼叫'); } }));
 
-import { CLOSE_GRACE as LIB_CLOSE_GRACE, sessionWindowFor as libSessionWindowFor } from '../../lib/intraday-session';
 import { wallClockToUtc } from '../../lib/utils/kbars';
 import {
-    CLOSE_GRACE,
     currentSparkKey,
-    sessionWindowFor,
     getSparklinePoints,
     getSparklineXs,
     recordSparkTick,
@@ -44,7 +43,7 @@ function minutes(from: string, n: number, base = 100): [string, number][] {
 }
 const stk = (code: string) => ({ code, security_type: 'STK' as const, exchange: 'TSE' as const, target_code: null });
 const fut = (code = 'TXFR1') => ({ code, security_type: 'FUT' as const, exchange: 'TAIFEX' as const, target_code: null });
-const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 const range = (call: number) => (m.fetchKbars.mock.calls[call] as unknown[]).slice(1, 3);
 
 beforeEach(() => {
@@ -56,22 +55,6 @@ beforeEach(() => {
 afterEach(() => {
     resetSparklinesForTest();
     vi.useRealTimers();
-});
-
-describe('sessionWindowFor 複本與 lib/intraday-session.ts 一致', () => {
-    it('期貨、股票逐分鐘比對（一週）；CLOSE_GRACE 相同', () => {
-        const t0 = w('2026-11-02T00:00');
-        const diff: string[] = [];
-        for (const sec of ['FUT', 'OPT', 'STK', 'IND', null] as const) {
-            for (let t = t0; t < t0 + 7 * 86400; t += 60) {
-                const a = sessionWindowFor(sec, t);
-                const b = libSessionWindowFor(sec, t);
-                if (a.start !== b.start || a.end !== b.end || a.night !== b.night) diff.push(`${sec}@${t}`);
-            }
-        }
-        expect(diff).toEqual([]);
-        expect(CLOSE_GRACE).toBe(LIB_CLOSE_GRACE);
-    });
 });
 
 describe('sparkTarget（交易時段，不用日曆日）', () => {

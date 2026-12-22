@@ -11,15 +11,17 @@
 // - 改價／減量／刪單：只關閉本面板並以 openOrderAction(id, kind) 開啟既有的委託操作面板，
 //   顯示規則（orderActionAvailability）、閘門與滑動確認全部沿用 order-action-sheet.tsx，這裡不呼叫任何 lib 交易函式。
 //   其他通路的委託（isSharedOrder）不提供動作，顯示 SHARED_ORDER_REASON。
+// - 「我已核對，釋放股數」（買單「不再計入」）：canReleaseOrder(trade) 時才在欄位上方出現（與 footer 的刪單隔開）；
+//   兩段確認同桌面 ReleaseOrderButton。只呼叫 releaseUnconfirmedOrder（本機可賣股數計算），不送出也不刪除委託。
 // - 版面（設計規格 §7.6）：large 面板；標頭（方向膠囊、商品＝名稱為主代碼為次、狀態；標題「委託明細 名稱 代碼」）＋GroupedSection 欄位＋成交時間軸（圓點＋細線，純 CSS）；
 //   改價／減量／刪單在固定 footer。欄位文字與 testid 不變。
 
-import { useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
 import { usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
-import { useTradingState } from '../../lib/trading-state';
-import type { Trade } from '../../lib/types/order';
+import { canReleaseOrder, releaseUnconfirmedOrder, useTradingState } from '../../lib/trading-state';
+import type { AccountedTrade, Trade } from '../../lib/types/order';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { instrumentText } from '../lib/contract-names';
@@ -52,6 +54,7 @@ export const ORDER_DETAIL_TEXT = {
     notFound: '找不到這筆委託，請到委託頁按「更新」後再試',
     noDeals: '尚無成交',
     gone: '此委託沒有未成交數量，無法改價、減量或刪單',
+    release: '更新委託後仍沒有結果。請先到券商確認這筆沒有成立再按；只改本機的可賣股數計算，不會送出也不會刪除委託。',
 } as const;
 
 export interface OrderDetailSheetProps {
@@ -65,6 +68,37 @@ export function lastDealTs(trade: Trade): number {
     return lastDealFillTs(trade);
 }
 
+/** 第一次按之後這麼久沒有再按就還原 */
+export const RELEASE_CONFIRM_MS = 4_000;
+/** 第一次按之後這麼久內的點擊不算（連點） */
+export const RELEASE_GUARD_MS = 400;
+
+/** 結果未確認的委託：使用者到券商核對後放開它佔的股數（兩段確認，同桌面 ReleaseOrderButton） */
+function ReleaseOrder({ trade }: { trade: AccountedTrade }) {
+    const [armedAt, setArmedAt] = useState(0);
+    useEffect(() => {
+        if (!armedAt) return;
+        const timer = setTimeout(() => setArmedAt(0), RELEASE_CONFIRM_MS);
+        return () => clearTimeout(timer);
+    }, [armedAt]);
+    const sell = trade.order.action === 'Sell';
+    const press = () => {
+        if (!armedAt) setArmedAt(Date.now());
+        else if (Date.now() - armedAt >= RELEASE_GUARD_MS) {
+            setArmedAt(0);
+            releaseUnconfirmedOrder(trade);
+        }
+    };
+    return (
+        <>
+            <InlineNote tone='warn' testId='detail-release-note'>{ORDER_DETAIL_TEXT.release}</InlineNote>
+            <button type='button' className={styles.detailAction.neutral} data-testid='detail-release-button' data-armed={armedAt > 0} onClick={press}>
+                {armedAt ? (sell ? '再按一次釋放' : '再按一次確認') : sell ? '我已核對，釋放股數' : '我已核對，不再計入'}
+            </button>
+        </>
+    );
+}
+
 export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
     const { trades } = useTradingState();
     const found = tradeId ? findTradeRow(trades, tradeId) : null;
@@ -76,13 +110,19 @@ export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
     return (
         <BottomSheet open={tradeId !== null} onClose={onClose} title={title} detent='large' testId='order-detail-sheet'>
             {tradeId !== null && (trade
-                ? <DetailBody trade={trade} working={!!found && isWorkingTrade(found)} onClose={onClose} />
+                ? <DetailBody trade={trade} working={!!found && isWorkingTrade(found)} releasable={found && canReleaseOrder(found) ? found : null} onClose={onClose} />
                 : <InlineNote tone='warn' role='status'>{ORDER_DETAIL_TEXT.notFound}</InlineNote>)}
         </BottomSheet>
     );
 }
 
-function DetailBody({ trade, working, onClose }: { trade: Trade; working: boolean; onClose: () => void }) {
+function DetailBody({ trade, working, releasable, onClose }: {
+    trade: Trade;
+    working: boolean;
+    /** 清單中目前可釋放的委託列；null＝不提供 */
+    releasable: AccountedTrade | null;
+    onClose: () => void;
+}) {
     const meta = useEsunOrderMeta(trade);
     const priv = usePrivacyMode();
     const account = tradeAccountOf(trade);
@@ -122,6 +162,8 @@ function DetailBody({ trade, working, onClose }: { trade: Trade; working: boolea
                 <TradeInstrument trade={trade} testId='detail-instrument' />
                 <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
             </div>
+
+            {releasable && <ReleaseOrder key={id} trade={releasable} />}
 
             <GroupedSection header='委託'>
                 {field('類別', <OrderBadges trade={trade} />)}

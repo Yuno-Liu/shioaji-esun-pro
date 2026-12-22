@@ -26,6 +26,7 @@ const m = vi.hoisted(() => ({
 
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => h.state,
+    canReleaseOrder: () => false,
     reconcileOrdersOnce: m.reconcile,
     RECONCILE_REASON_LABELS: {},
 }));

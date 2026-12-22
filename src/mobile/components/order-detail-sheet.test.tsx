@@ -9,9 +9,14 @@ const h = vi.hoisted(() => ({
     trades: [] as unknown[],
     meta: new Map<string, unknown>(),
 }));
-const m = vi.hoisted(() => ({ cancelOrder: vi.fn(), updatePrice: vi.fn(), updateQty: vi.fn(), notify: vi.fn(), assertLive: vi.fn() }));
+const m = vi.hoisted(() => ({ cancelOrder: vi.fn(), updatePrice: vi.fn(), updateQty: vi.fn(), notify: vi.fn(), assertLive: vi.fn(), release: vi.fn() }));
 
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }) }));
+vi.mock('../../lib/trading-state', () => ({
+    useTradingState: () => ({ trades: h.trades }),
+    getTradingState: () => ({ trades: h.trades }),
+    canReleaseOrder: (t: { released?: boolean }) => t.released === false,
+    releaseUnconfirmedOrder: m.release,
+}));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: m.assertLive }));
 vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPrice: m.updatePrice, updateOrderQty: m.updateQty }));
 vi.mock('../../lib/trade-mutations', () => ({
@@ -36,7 +41,7 @@ import { esunAggregateDealSeq } from '../../lib/esun/order-mapping';
 import type { AccountedTrade } from '../../lib/types/order';
 import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
-import { lastDealTs, ORDER_DETAIL_TEXT, OrderDetailSheet } from './order-detail-sheet';
+import { lastDealTs, ORDER_DETAIL_TEXT, OrderDetailSheet, RELEASE_CONFIRM_MS, RELEASE_GUARD_MS } from './order-detail-sheet';
 
 const sinopac = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
 const esun = { account_type: 'S', broker_id: '8840', account_id: '0099887' };
@@ -228,5 +233,74 @@ describe('OrderDetailSheet — 狀態文字', () => {
         expect(one('order-detail-body')).not.toContain('預約中');
         await render('o2');
         expect(one('order-detail-body')).toContain('預約中');
+    });
+});
+
+describe('OrderDetailSheet — 結果未確認的委託', () => {
+    // released === false＝完成一次更新後仍未確認（規則在 lib 的 canReleaseOrder，另有測試）
+    const unconfirmed = (action: string, over: { released?: boolean } = { released: false }) => ({
+        ...trade('o1', { order: { action, ordno: '00000' }, status: { status: 'PendingSubmit', status_code: '0', msg: '處理中' } }), ...over,
+    });
+    const release = () => byTestId('detail-release-button')[0]!;
+    const press = () => act(async () => { release().props.onClick(); });
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('賣單：按兩次才釋放，連點不算；不呼叫任何送單函式', async () => {
+        h.trades = [unconfirmed('Sell')];
+        await render('o1');
+        expect(one('detail-release-note')).toBe(ORDER_DETAIL_TEXT.release);
+        expect(one('detail-release-button')).toBe('我已核對，釋放股數');
+        await press();
+        expect(one('detail-release-button')).toBe('再按一次釋放');
+        await press();
+        await wait(RELEASE_GUARD_MS - 1);
+        await press();
+        expect(m.release).not.toHaveBeenCalled();
+        await wait(1);
+        await press();
+        expect(m.release).toHaveBeenCalledExactlyOnceWith(h.trades[0]);
+        expect([m.cancelOrder, m.updatePrice, m.updateQty].every(f => f.mock.calls.length === 0)).toBe(true);
+    });
+
+    it('買單用「不再計入」；4 秒沒有再按就還原，之後要重新按兩次', async () => {
+        h.trades = [unconfirmed('Buy')];
+        await render('o1');
+        expect(one('detail-release-button')).toBe('我已核對，不再計入');
+        await press();
+        expect(one('detail-release-button')).toBe('再按一次確認');
+        await wait(RELEASE_CONFIRM_MS);
+        expect(one('detail-release-button')).toBe('我已核對，不再計入');
+        await press();
+        expect(m.release).not.toHaveBeenCalled();
+    });
+
+    it('換到另一筆委託：不沿用前一筆的待確認狀態', async () => {
+        h.trades = [unconfirmed('Sell'), { ...unconfirmed('Sell'), ...trade('o2', { order: { action: 'Sell' } }) }];
+        await render('o1');
+        await press();
+        await wait(RELEASE_GUARD_MS);
+        await render('o2');
+        expect(one('detail-release-button')).toBe('我已核對，釋放股數');
+        await press();
+        expect(m.release).not.toHaveBeenCalled();
+    });
+
+    it('不可釋放（一般委託、還沒更新過、已釋放、已從清單消失）時不出現', async () => {
+        for (const t of [trade('o1'), unconfirmed('Sell', {}), unconfirmed('Sell', { released: true })]) {
+            h.trades = [t];
+            await render('o1');
+            expect(byTestId('order-detail-body')).toHaveLength(1);
+            expect(byTestId('detail-release-button')).toHaveLength(0);
+            expect(byTestId('detail-release-note')).toHaveLength(0);
+        }
+        h.trades = [unconfirmed('Sell')];
+        await render('o1');
+        expect(byTestId('detail-release-button')).toHaveLength(1);
+        h.trades = [];
+        await render('o1');
+        expect(byTestId('order-detail-body')).toHaveLength(1);
+        expect(byTestId('detail-release-button')).toHaveLength(0);
     });
 });

@@ -44,6 +44,8 @@ const m = vi.hoisted(() => {
         /** 合約解析（每次 2 個 GET）：自選頁不應呼叫 */
         resolveContract: vi.fn(),
         apiGet: vi.fn(),
+        /** 美股 K 線（lib/us/us-history fetchUsKbars） */
+        apiPost: vi.fn(),
         haptic: vi.fn(() => false),
         /** 指數列以 ContractBase 直接訂閱（lib/quote-ownership），不經 useQuote → ensureContract */
         retainContractQuotes: vi.fn(),
@@ -99,7 +101,7 @@ vi.mock('../../lib/shioaji', () => ({
 }));
 vi.mock('../../lib/order-confirm', () => ({ requestOrderConfirm: m.requestOrderConfirm }));
 // 處置清單（regulatory_punish）走 lib/api 的 apiGet：記錄所有 GET，確認自選頁沒有其他請求
-vi.mock('../../lib/api', () => ({ apiGet: m.apiGet }));
+vi.mock('../../lib/api', () => ({ apiGet: m.apiGet, apiPost: m.apiPost }));
 // 編輯模式 chunk 以 lib/trade 的 notify 回報多選刪除結果（lib/trade 載入時會碰 window，node 測試環境以假的取代）
 vi.mock('../../lib/trade', () => ({ notify: vi.fn() }));
 // 字級：只換 useThemeSettings（走勢元件的 themeKey 等仍用實作）
@@ -889,6 +891,23 @@ describe('WatchlistPage 迷你走勢（只為可見列讀取目前時段的 1 �
         await flush();
         expect(m.fetchKbars).toHaveBeenCalledTimes(1);
         expect(sparkOf('2330')!.props.points).toEqual([1000, 1004, 1002]);
+    });
+
+    it('美股列：不可見不讀；可見才讀一次美股 K 線，畫最近一個交易日，基準是那一天的前收；同代碼的台股請求不受影響', async () => {
+        // 週三 10:00（台北）：美股最近一個一般盤是週二 11/03（冬令 14:30–21:00 UTC）
+        const c = [98, 100, 101];
+        m.apiPost.mockReset();
+        m.apiPost.mockResolvedValue({ datetime: ['2026-11-02T21:00:00', '2026-11-03T14:31:00', '2026-11-03T21:00:00'], Open: c, High: c, Low: c, Close: c, Volume: [1, 1, 1], Amount: [0, 0, 0] });
+        m.wl = { ...m.wl, items: [items[0]!, { contract: { ...contract('AAPL', 'Apple', 105), exchange: 'NASDAQ', region: 'US' } }] };
+        await render();
+        await flush();
+        expect(m.apiPost).not.toHaveBeenCalled();
+        await setVisible('US:AAPL', true);
+        for (let i = 0; i < 4; i++) await flush();
+        expect(m.apiPost).toHaveBeenCalledTimes(1);
+        expect(m.apiPost.mock.calls[0]!.slice(0, 2)).toEqual(['/api/v1/data/kbars', expect.objectContaining({ contract: expect.objectContaining({ code: 'AAPL', region: 'US' }), start: '2026-11-02', end: '2026-11-03' })]);
+        expect(m.fetchKbars).not.toHaveBeenCalled();
+        expect(sparkOf('US:AAPL')!.props).toMatchObject({ points: [100, 101], reference: 98 });
     });
 
     it('即時成交以分鐘為桶接在尾段（同一分鐘取代、新分鐘 append；試撮不算），不重新讀 K 線', async () => {

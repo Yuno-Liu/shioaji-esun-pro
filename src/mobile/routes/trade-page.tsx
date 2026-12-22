@@ -27,12 +27,14 @@
 import { ChevronDown, Star } from 'lucide-react';
 import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { flushSync } from 'react-dom';
+import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote } from '../../hooks/use-stream';
 import { contractMarket } from '../../lib/contract-market';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { useFuturesTitleTag } from '../../lib/futures-title';
 import { sessionWindowFor } from '../../lib/intraday-session';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
+import { confirmEmpty, isQuotaUsedText, noRows, onQuotaReset } from '../../lib/quote-quota';
 import { fetchSnapshots } from '../../lib/shioaji';
 import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
 import { notify } from '../../lib/trade';
@@ -394,6 +396,9 @@ function WatchStar({ contract }: { contract: ContractInfo | undefined }) {
     );
 }
 
+/** 商品資料還沒到：沒有參考價與漲跌停 */
+const NO_CONTRACT: Parameters<typeof useSessionValues>[0] = { security_type: 'IND', update_date: '', limit_up: 0, limit_down: 0, reference: 0 };
+
 function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, info }: { code: string; contract: ContractInfo | undefined; info?: InfoEntry } & SwitchEntry) {
     const quote = useQuote(code, { narrow: true });
     const tick = quote?.tick;
@@ -401,7 +406,9 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
     const lastReal = useRef<HeaderTick | undefined>(undefined);
     if (tick && !tick.simtrade) lastReal.current = tick;
     const snapshot = useSyncExternalStore(subscribeMarketSnapshots, () => (contract ? getMarketSnapshot(contract) : undefined));
-    const input = { reference: contract?.reference, tick, index: quote?.index, lastRealTick: lastReal.current, snapshot };
+    // 選擇權夜盤的合約參考價是日盤的，不拿來當現在的參考價
+    const { reference } = useSessionValues(contract ?? NO_CONTRACT);
+    const input = { reference: reference ?? undefined, tick, index: quote?.index, lastRealTick: lastReal.current, snapshot };
     const q = headerQuote(input);
     const stats = headerStats(input);
     const price = q.price;
@@ -640,7 +647,19 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
         const ct = contractRef.current;
         // 非正規代碼的頁面會改寫路由後以正規代碼重新掛載，由那一頁查詢
         if (!canonical || !ct || canonical !== code) return;
-        fetchSnapshots([ct]).catch(() => undefined);
+        // 每日查詢流量用完（#650）時回空：恢復後再查一次（說明由圖表與明細顯示）
+        let stop: (() => void) | undefined;
+        let active = true;
+        const load = () => {
+            confirmEmpty(fetchSnapshots([ct]), noRows).catch((e: unknown) => {
+                if (active && isQuotaUsedText(e)) stop = onQuotaReset(load);
+            });
+        };
+        load();
+        return () => {
+            active = false;
+            stop?.();
+        };
     }, [canonical, code]);
 
     // 交易狀態（委託、持倉）不在這裡訂閱：持倉商品每筆成交都會重估市價並發布，整頁重繪會連帶標頭、五檔、圖表外框。

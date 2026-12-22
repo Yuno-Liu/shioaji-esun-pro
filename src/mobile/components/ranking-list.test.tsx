@@ -126,7 +126,8 @@ beforeEach(() => {
     props.onAdd.mockClear();
     props.onOpen.mockClear();
     m.apiGet.mockReset();
-    m.apiGet.mockResolvedValue({ code: [] });
+    // 每日查詢流量還有：空的名單就是沒有資料（用完見 quote-quota-notes.test.tsx）
+    m.apiGet.mockImplementation(async (path: string) => (path === '/api/v1/auth/usage' ? { connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 } : { code: [] }));
     m.fetchKbars.mockReset();
     m.fetchKbars.mockResolvedValue({ datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] });
     m.resolveContract.mockReset();

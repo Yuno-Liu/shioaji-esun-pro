@@ -623,6 +623,7 @@ export const detailProgress = style({
     minWidth: 0,
     maxWidth: '14rem',
     justifyContent: 'flex-end',
+    whiteSpace: 'nowrap',
 });
 
 /** 成交時間軸：圓點＋細線（純 CSS；文字節點不變） */

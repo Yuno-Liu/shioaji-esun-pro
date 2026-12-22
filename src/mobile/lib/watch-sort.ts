@@ -15,6 +15,7 @@
 //   再以 usSnapshotToTw 轉成 US:CODE 鍵的 Snapshot（sortValuesOf 直接可用；股價不換匯）。
 
 import { contractLinkKey } from '../../lib/contract-key';
+import { confirmEmpty, noRows } from '../../lib/quote-quota';
 import { fetchSnapshots } from '../../lib/shioaji';
 import { usSnapshotToTw } from '../../lib/us/us-adapter';
 import { fetchUsSnapshots } from '../../lib/us/us-history';
@@ -173,9 +174,14 @@ export const US_SNAPSHOT_BATCH = 50;
 
 /**
  * 一次批次快照（台股每批最多 SNAPSHOT_BATCH 檔；300 檔左右的清單只有 1 個請求）。
+ * 每日查詢流量用完（#650）時全部回空、沒有錯誤：丟 EmptyAnswerError，不當成「沒有資料」。
  * 美股另外以 US_SNAPSHOT_BATCH 一批取美股快照；美股失敗只少那批資料，不讓整次排序失敗。台股失敗照舊丟錯。
  */
-export async function fetchSortSnapshots(contracts: readonly ContractBase[]): Promise<Snapshot[]> {
+export function fetchSortSnapshots(contracts: readonly ContractBase[]): Promise<Snapshot[]> {
+    return confirmEmpty(readSortSnapshots(contracts), noRows);
+}
+
+async function readSortSnapshots(contracts: readonly ContractBase[]): Promise<Snapshot[]> {
     const tw = contracts.filter(c => c.region !== 'US');
     const us = contracts.filter(c => c.region === 'US');
     const out: Snapshot[] = [];

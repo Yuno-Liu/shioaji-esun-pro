@@ -35,7 +35,7 @@ import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDER_REASON, SHARED_
 import { cancelOrders } from '../../lib/shioaji';
 import { cancelAllOrders, notify } from '../../lib/trade';
 import { cancellationOutcome, cancellationSummary } from '../../lib/trade-mutations';
-import { RECONCILE_REASON_LABELS, reconcileOrdersOnce, useTradingState } from '../../lib/trading-state';
+import { canReleaseOrder, RECONCILE_REASON_LABELS, reconcileOrdersOnce, useTradingState } from '../../lib/trading-state';
 import type { Trade } from '../../lib/types/order';
 import { fmtPrice } from '../../lib/utils/format';
 import { fmtInt } from '../lib/num-format';
@@ -429,6 +429,8 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
             onClick={() => (selecting ? onToggle(id) : onOpen(id))}
         >
             <OrderLines trade={trade} meta={meta} />
+            {/* 更新委託後仍沒有結果：明細面板提供「我已核對，釋放股數」 */}
+            {!selecting && canReleaseOrder(trade) && <span className={styles.msg} data-testid='order-unconfirmed'>結果未確認，點開處理</span>}
         </button>
     );
     return (

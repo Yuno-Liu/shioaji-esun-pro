@@ -4,13 +4,14 @@
 // 同列右側：非交易時段徽章（盤前／盤後／夜盤／休市；屬於目前時鐘時段的資料 session 優先，否則看時鐘）。
 // 分頁上方：行情狀態說明（use-us-feed-status）——
 //   unsupported「這個伺服器版本沒有美股歷史行情」＋「重新載入頁面」（黏著狀態，沒有其他重設方式）；
-//   no-data「未收到美股行情：這個帳號或環境可能沒有美股行情」＋「重試」；
+//   no-data「未收到美股行情：這個帳號或環境可能沒有美股行情」＋「重試」；快照是因每日查詢流量用完才沒有的，改顯示流量說明；
 //   subscribe-failed「美股即時行情訂閱失敗，目前顯示快照（快照 HH:MM 美東）」＋「重試」。
 //   重試＝重新 retain（use-us-feed-status）＋強制重抓快照。
 // 手機規格 S1：沒有任何下單入口；一檔格不可點。
 
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useUsMarketClock } from '../../../hooks/use-us-market-clock';
+import { isQuotaUsedText } from '../../../lib/quote-quota';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { getUsTickMeta, nyDateTime, subscribeUsSessionTicks } from '../../../lib/us/us-quotes';
 import { US_FEED_TEXT, usSessionBadgeOf, useUsFeedStatus, useUsSnapStatus } from '../../hooks/use-us-feed-status';
@@ -69,7 +70,7 @@ export function UsPanel({ quoteKey, contract }: UsPanelProps) {
             {feed.status === 'no-data' && (
                 <div className={styles.notes}>
                     <InlineNote tone='warn' role='status' testId='us-feed-no-data' action={{ label: '重試', onClick: onRetry, testId: 'us-feed-retry' }}>
-                        {US_FEED_TEXT.noData}
+                        {isQuotaUsedText(snap.quota) ? snap.quota : US_FEED_TEXT.noData}
                     </InlineNote>
                 </div>
             )}

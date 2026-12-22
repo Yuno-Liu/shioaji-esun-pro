@@ -27,6 +27,8 @@
 //   （不會每筆成交全部重算）；歷史重抓、裁切才整段 setData。
 // - 資料：fetchMobileChartHistory()（chart-history-cache.ts；每組只留最新一份，記憶體有上限）→ kbarsToCandles() → aggregate()（走勢改挑當日時段）；最多 5,000 根；
 //   最後一根由即時成交（onAnyTick；指數用 quote_idx）更新。試撮（simtrade）揭示價不入圖（與桌面相同），只用來偵測換時段。
+// - 每日查詢流量用完（#650）：歷史回空時 chart-history-cache 丟 EmptyAnswerError；沒有畫過歷史時疊字顯示流量說明，
+//   已有歷史（或已接上即時成交）時保留圖、說明放在圖下方；流量恢復後自動重抓一次。
 // - 歷史新鮮度：chart-history-freshness.ts 依 (code, period) 決定沿用快取、先顯示快取再背景重抓、或換新 revision；
 //   ResumeGate 的 resumeSeq 改變（回前景）時背景重抓；走勢與 K 線都有缺口偵測（累計量顯示真的漏量才重抓）。
 // - 圖表實例只在商品、週期、配色改變時重建；重抓歷史、改指標設定都沿用既有 chart（不重建），
@@ -85,6 +87,7 @@ import {
     type UTCTimestamp,
 } from 'lightweight-charts';
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { resumeLinked } from '../lib/resume-gate';
@@ -97,6 +100,7 @@ import { CLOSE_GRACE, pickIntradayWindow, sessionWindowFor, type SessionWindow }
 import { getChartColors, themeKey, useThemeSettings, type ChartColors } from '../../lib/theme-store';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle, SseIndexQuote } from '../../lib/types/market';
+import { isQuotaUsedText, quotaMessage, quotaUsedText, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import { aggregate, kbarsToCandles, nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../../lib/utils/ticksize';
 import { isUsHistoryUnavailable } from '../../lib/us/us-history';
@@ -110,7 +114,7 @@ import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
 import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
-import { dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
+import { contractForWindow, dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
 import { capBars, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
     indicatorLabel,
@@ -133,6 +137,7 @@ import { prefersReducedMotion } from '../motion/prefs';
 import * as cs from '../styles/chart.css';
 import * as styles from '../styles/trade.css';
 import { Chip } from '../ui/chip';
+import { InlineNote } from '../ui/inline-note';
 import { ChartFills, type FillSeries } from './chart-fills';
 import { ChartPeriodRow } from './chart-period-row';
 import { IndicatorSheet } from './indicator-sheet';
@@ -334,7 +339,28 @@ function ReadoutLine({ store, onClose }: { store: ReadoutStore; onClose: () => v
     );
 }
 
-export function TradeChart({ code, contract, period, lines, onPeriodChange, usExtended = false }: TradeChartProps) {
+/** 走勢基準線的樣式：沒有參考價時線為中性色、不填色 */
+function baselineOptions(price: number, c: ChartColors) {
+    const has = price > 0;
+    return {
+        baseValue: { type: 'price' as const, price: has ? price : 0 },
+        topLineColor: has ? c.up : c.text,
+        topFillColor1: has ? c.upVol : 'transparent',
+        bottomLineColor: has ? c.down : c.text,
+        bottomFillColor2: has ? c.downVol : 'transparent',
+    };
+}
+
+export function TradeChart({ code, contract: listed, period, lines: givenLines, onPeriodChange, usExtended = false }: TradeChartProps) {
+    /** 選擇權走勢目前畫的時段（台北牆鐘秒數）：漲跌停與參考價跟著圖上的時段，不是現在幾點 */
+    const [optionWindow, setOptionWindow] = useState<number | null>(null);
+    const { known: valuesKnown } = useSessionValues(listed);
+    const contract = useMemo(
+        () => contractForWindow(listed, period === 'line' ? optionWindow : null),
+        [listed, period, optionWindow, valuesKnown], // eslint-disable-line react-hooks/exhaustive-deps
+    );
+    const hideReference = contract.security_type === 'OPT' && !(contract.reference > 0);
+    const lines = useMemo(() => (hideReference ? givenLines.filter(l => l.kind !== 'reference') : givenLines), [givenLines, hideReference]);
     const theme = useThemeSettings();
     const themeK = themeKey(theme);
     const colors = useMemo(() => getChartColors(theme), [themeK]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -387,6 +413,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const rebuildRef = useRef<(key: string) => void>(() => undefined);
     /** 載入失敗後「重新載入」：以新 revision 重抓（不重建圖表） */
     const retryRef = useRef<() => void>(() => undefined);
+    /** 流量恢復後重抓：已有圖時在背景重抓，沒有時照「重新載入」 */
+    const quotaReloadRef = useRef<() => void>(() => undefined);
     /** ResumeGate 的 resumeSeq 改變時背景重抓 */
     const resumeRefreshRef = useRef<(seq: number) => void>(() => undefined);
     const resumeSeq = useResumeGate().resumeSeq;
@@ -419,6 +447,10 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const fillMarket = device.chartFills ? chartFillMarket(contract) : null;
 
     const [status, setStatus] = useState<Status>('loading');
+    /** 沒有查到歷史是流量造成的：說明文字 */
+    const [quota, setQuota] = useState<string | null>(null);
+    /** 走勢副圖的逐筆沒有查到的流量說明（恢復後由 line-flow 重抓） */
+    const [flowQuota, setFlowQuota] = useState<string | null>(null);
     const [chartGen, setChartGen] = useState(0);
     const [orderLabels, setOrderLabels] = useState<OrderLabel[]>([]);
     const [pick, setPick] = useState<number | null>(null);
@@ -458,7 +490,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         const minutes = periodDef(period).minutes;
         const isIndex = ct.security_type === 'IND';
         // 指數沒有跳動單位：價格軸固定兩位、minMove 0.01（tickSizeFor 對 IND 會套股票級距，23,456.78 會變成整數）
-        const precision = isIndex ? 2 : tickDecimals(tickSizeFor(ct, ct.reference > 0 ? ct.reference : 1));
+        const precision = isIndex ? 2 : tickDecimals(tickSizeFor(ct, listed.reference > 0 ? listed.reference : 1));
         const priceFormat = { type: 'price' as const, precision, minMove: Number((10 ** -precision).toFixed(precision)) };
         /** 走勢且開啟漲跌停範圍、商品有正數漲跌停 */
         const limitActive = () => isLine && limitOnRef.current && hasLimitRange(contractRef.current);
@@ -632,15 +664,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             const next = live > 0 ? live : usLineReference(code, contractRef.current, day) ?? NaN;
             if (next === usRef || (Number.isNaN(next) && Number.isNaN(usRef))) return;
             usRef = next;
-            const has = next > 0;
             try {
-                main.applyOptions({
-                    baseValue: { type: 'price', price: has ? next : 0 },
-                    topLineColor: has ? c.up : c.text,
-                    topFillColor1: has ? c.upVol : 'transparent',
-                    bottomLineColor: has ? c.down : c.text,
-                    bottomFillColor2: has ? c.downVol : 'transparent',
-                });
+                main.applyOptions(baselineOptions(next, c));
             } catch { /* 舊版選項 */ }
             if (vol) vol.setData(bars.map(volPoint));
         };
@@ -1091,6 +1116,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             if (cancelled) return;
             const snap = flowHandle?.get() ?? null;
             flowStatus = snap?.status ?? null;
+            setFlowQuota(snap?.quota ?? null);
             flowV = snap && snap.status === 'ready' ? flowView(snap.agg, thresholdIndex(lineSettingsRef.current.threshold)) : null;
             const v = flowV;
             const pts = (vals: readonly number[] | undefined, sign = 1) => (v && vals ? v.times.map((tm, i) => ({ time: t(tm), value: sign * vals[i]! })) : []);
@@ -1193,6 +1219,9 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
 
         const sumVolume = () => bars.reduce((sum, b) => sum + b.volume, 0);
 
+        /** 流量用完：等恢復後才重抓，缺口不再觸發補抓 */
+        let quotaHold = false;
+
         /** 套用一份歷史：保留比歷史尾端新的即時 K 棒；已顯示過時保留可見範圍（以距離最新一根的位置） */
         /** 走勢：axisSeries 放滿目前時段每一分鐘的空白點（換時段才重設） */
         const applySessionAxis = () => {
@@ -1202,6 +1231,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             axisSeries.setData(pts);
             axisStart = win.start;
         };
+        const noteWindow = () => { if (ct.security_type === 'OPT') setOptionWindow(win?.start ?? null); };
+        noteWindow();
         /** 走勢：可見範圍＝整個時段（含右側未到的空白） */
         const fitSession = () => {
             if (axisStart === null) return;
@@ -1218,6 +1249,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 const nextWin = pickIntradayWindow(mk.kind, raw.map(b => b.time), 'auto', mk.now());
                 if (!win || win.start !== nextWin.start) live = []; // 換時段：舊時段的即時點不帶過去
                 win = nextWin;
+                noteWindow();
                 next = intradayBars(raw, nextWin, CLOSE_GRACE);
             } else {
                 next = aggregate(raw, minutes, 0, label => mk.labelTime(label, minutes));
@@ -1247,6 +1279,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             shownHistory = true;
             shownReady = bars.length > 0;
             setStatus(shownReady ? 'ready' : 'empty');
+            quotaHold = false;
+            setQuota(null);
         };
 
         /**
@@ -1275,9 +1309,19 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                             if (mode === 'refresh' && prev && !prev.failed) setHistoryEntry(code, period, prev, mk.usExtended);
                             else setHistoryEntry(code, period, { ...cur, failed: true }, mk.usExtended);
                         }
-                        if (cancelled || mode === 'refresh') return false;
+                        if (cancelled) return false;
+                        const why = quotaMessage(e);
+                        if (mode === 'refresh') {
+                            // 圖留著：流量用完才說明（可能少了最近一段）；其他失敗照舊不提示
+                            quotaHold = isQuotaUsedText(why);
+                            if (quotaHold || (why && !shownHistory)) setQuota(why);
+                            return false;
+                        }
+                        quotaHold = isQuotaUsedText(why);
+                        setQuota(why);
                         // 走勢載入失敗時仍以目前時段接即時成交
                         if (isLine && !win) win = sessionWindowFor(mk.kind, mk.now());
+                        noteWindow();
                         applySessionAxis();
                         syncUsBase();
                         fitSession();
@@ -1301,12 +1345,18 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
 
         /** 缺口或換時段：節流後背景重抓（不重建圖表） */
         const requestReload = () => {
-            if (busy || Date.now() - lastReloadAt.current < GAP_RELOAD_MIN_MS) return;
+            if (busy || quotaHold || Date.now() - lastReloadAt.current < GAP_RELOAD_MIN_MS) return;
             lastReloadAt.current = Date.now();
             void load(nextChartHistoryRevision(), 'refresh');
         };
         retryRef.current = () => {
             if (!busy) void load(nextChartHistoryRevision(), 'initial');
+        };
+        quotaReloadRef.current = () => {
+            quotaHold = false;
+            setQuota(null);
+            if (busy) pendingRefresh = true;
+            else void load(nextChartHistoryRevision(), shownReady ? 'refresh' : 'initial');
         };
         resumeRefreshRef.current = seq => {
             if (cancelled || seq === builtSeq) return;
@@ -1324,8 +1374,15 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 if (!win) return;
                 if (tickTime > win.end + CLOSE_GRACE) {
                     // 已進入下一個時段（例如日盤收盤後夜盤開盤；試撮也算）：重新挑時段
-                    if (sessionWindowFor(mk.kind, tickTime).start !== win.start) requestReload();
-                    return;
+                    const nextStart = sessionWindowFor(mk.kind, tickTime).start;
+                    if (nextStart === win.start) return;
+                    if (!quotaHold) { requestReload(); return; }
+                    // 流量用完查不到新時段的歷史：直接換到新時段接即時成交，說明留著、恢復後才重抓
+                    if (busy || sim || !Number.isFinite(price) || price <= 0) return;
+                    applyHistory([]);
+                    quotaHold = true;
+                    setQuota(quotaUsedText());
+                    if (win.start !== nextStart) return;
                 }
                 if (sim || !Number.isFinite(price) || price <= 0) return;
                 time = mk.lineBucket(win, tickTime);
@@ -1536,6 +1593,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         }, cum);
 
         setStatus('loading');
+        setQuota(null);
+        setFlowQuota(null);
         setPick(null);
         setOrderLabels([]);
         setLegend([]);
@@ -1567,6 +1626,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             layoutRef.current = () => undefined;
             rebuildRef.current = () => undefined;
             retryRef.current = () => undefined;
+            quotaReloadRef.current = () => undefined;
             resumeRefreshRef.current = () => undefined;
             if (flushTimer !== null) clearTimeout(flushTimer);
             if (indTimer !== null) clearTimeout(indTimer);
@@ -1588,6 +1648,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [code, secType, period, themeK, isLine, usExt, anchorKind]);
 
+    useReloadAfterQuotaReset(quota, () => quotaReloadRef.current());
+
     // 指標設定改變（或圖表重建後）：在既有圖表上重建指標 series
     useEffect(() => { rebuildRef.current(settingsKey); }, [settingsKey, chartGen]);
     // 對數座標開關：直接換主圖價格軸的模式（圖表重建後由指標重建那一步套用）
@@ -1600,9 +1662,15 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
 
     // 走勢的參考價基準線：合約資訊晚到或更新時套用，不必重建圖表（美股的基準線在圖表 effect 內依時段交易日決定）
     useEffect(() => {
-        if (!isLine || us || !mainRef.current || !(reference > 0)) return;
+        if (!isLine || us || !mainRef.current) return;
+        // 選擇權換到夜盤的圖：沒有參考價，改中性色；換回日盤再上色
+        if (secType === 'OPT') {
+            mainRef.current.applyOptions(baselineOptions(reference, colorsRef.current));
+            return;
+        }
+        if (!(reference > 0)) return;
         mainRef.current.applyOptions({ baseValue: { type: 'price', price: reference } });
-    }, [isLine, reference, chartGen]);
+    }, [isLine, reference, chartGen]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 指數沒有 tick 串流：用 quote_idx 更新最後一根
     const index = useQuote(secType === 'IND' ? code : null, { narrow: true })?.index;
@@ -1867,6 +1935,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     }
     const frameClass = fullscreen ? cs.frameFullscreen : cs.frame[(Math.min(paneCount, 3)) as 0 | 1 | 2 | 3];
     const periodLabel = periodDef(period).label;
+    // 載入失敗時說明在疊字裡；其他時候圖還在，放在圖下方
+    const quotaNote = status === 'error' ? null : quota ?? flowQuota;
 
     const renderLegend = (entries: LegendEntry[], top?: number, withReadout = false) => (
         <div className={cs.legend} style={top !== undefined ? { top: `${top + 4}px` } : undefined} data-testid='chart-legend' aria-live='off'>
@@ -1971,7 +2041,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                         {status === 'unsupported' && <span data-testid='chart-us-unavailable'>{US_HISTORY_UNAVAILABLE_TEXT}</span>}
                         {status === 'error' && (
                             <>
-                                <span>歷史資料載入失敗</span>
+                                {quota ? <span role='status' data-testid='chart-quota'>{quota}</span> : <span>歷史資料載入失敗</span>}
                                 <button
                                     type='button'
                                     className={`${styles.toggle} ${styles.chartOverlayAction}`}
@@ -2002,6 +2072,11 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                     </div>
                 )}
             </div>
+            {quotaNote && (
+                <div className={styles.chartNote}>
+                    <InlineNote tone='warn' role='status' testId='chart-quota-note'>{quotaNote}</InlineNote>
+                </div>
+            )}
             {!fullscreen && (
                 <div className={cs.toolRow}>
                     <p className={cs.toolNote}>

@@ -82,6 +82,8 @@ const m = vi.hoisted(() => {
         openOrderAction: vi.fn(),
         fillProps: [] as Record<string, unknown>[],
         rev: 100,
+        /** 每日查詢流量用完 */
+        quotaUsed: false,
         tickListeners: new Set<(tk: unknown) => void>(),
         usResets: new Set<() => void>(),
         epoch: 1,
@@ -109,6 +111,10 @@ vi.mock('lightweight-charts', () => ({
 vi.mock('../../lib/chart-history', () => ({ nextChartHistoryRevision: () => ++m.rev }));
 // 手機不經過 src/lib 的 revision 快取（F4:F9）；快取行為另見 chart-history-cache.test.ts
 vi.mock('../lib/chart-history-cache', () => ({ fetchMobileChartHistory: m.fetchChartHistory }));
+vi.mock('../../lib/api', async importOriginal => ({
+    ...(await importOriginal<typeof import('../../lib/api')>()),
+    apiGet: async () => ({ connections: 1, bytes: m.quotaUsed ? 100 : 1, limit_bytes: 100, remaining_bytes: m.quotaUsed ? 0 : 99 }),
+}));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.tickListeners.add(fn); return () => { m.tickListeners.delete(fn); }; },
     onUsTickStreamReset: (fn: () => void) => { m.usResets.add(fn); return () => { m.usResets.delete(fn); }; },
@@ -127,6 +133,7 @@ vi.mock('./chart-fills', () => ({ ChartFills: (props: unknown) => { m.fillProps.
 vi.mock('../motion/haptics', () => ({ haptic: m.haptic }));
 vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send, fetchHistoryTicks: m.fetchTicks }));
 
+import { EmptyAnswerError, QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import { HISTORY_STALE_MS, resetHistoryEntriesForTest } from '../lib/chart-history-freshness';
 import {
     getIndicatorSettings,
@@ -139,7 +146,7 @@ import {
 import { reloadChartIntervalPrefsForTest, setChartBucketAnchor } from '../../lib/chart-interval';
 import type { ChartPeriod } from '../lib/chart-ranges';
 import { resetChartLogScaleForTest, setChartLogScale } from '../lib/chart-log-scale';
-import { getLimitRange, resetLimitRangeForTest } from '../lib/chart-limit-range';
+import { getLimitRange, resetLimitRangeForTest, setLimitRange } from '../lib/chart-limit-range';
 import { resetLineFlowForTest } from '../lib/line-flow';
 import { resetLineIndicatorSettingsForTest, setLineIndicatorSettings } from '../lib/line-indicators';
 import { getMobileDeviceSettings, MOBILE_DEVICE_SETTINGS_KEY, resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
@@ -1969,5 +1976,125 @@ describe('N 分 K 起算點、自訂週期、對數座標', () => {
         await act(async () => { byTestId('chart-period-input')[0]!.props.onChange({ target: { value: '3' } }); });
         await act(async () => { byTestId('chart-period-add')[0]!.props.onClick(); });
         expect(onPeriodChange).toHaveBeenCalledWith('3m');
+    });
+});
+
+describe('選擇權走勢的參考價與漲跌停跟著圖上的時段（上游 #659）', () => {
+    const REF_LINE: PriceLineSpec = { key: 'reference', price: 1070, kind: 'reference', label: '參考' };
+    const bars = (at: string) => ({ ...KBARS, datetime: [`${at}:01:00`, `${at}:02:00`] });
+    const show = async (security_type: 'OPT' | 'FUT') => {
+        const c = { ...contract, code: 'TXO1', security_type, exchange: 'TAIFEX', category: security_type === 'OPT' ? 'TXO' : 'TXF', underlying_kind: 'I', update_date: '2026/11/05' } as ContractInfo;
+        await act(async () => {
+            view = create(createElement(TradeChart, { code: 'TXO1', contract: c, period: 'line', lines: [REF_LINE] }), { createNodeMock: nodeMock });
+        });
+        await tick(50);
+    };
+    const drawn = () => mainSeries().priceLines.map(l => l.opts.price);
+    const styles = () => (mainSeries() as unknown as { applyOptions: ReturnType<typeof vi.fn> }).applyOptions.mock.calls.map(c => c[0] as { baseValue?: { price: number }; topLineColor?: string }).filter(o => o.baseValue).at(-1);
+
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); setLimitRange(true); });
+
+    it('日盤的圖：有參考線、漲跌停範圍與漲跌色基準', async () => {
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 2));
+        m.fetchChartHistory.mockResolvedValue(bars('2026-11-05 09'));
+        await show('OPT');
+        expect(drawn()).toEqual(expect.arrayContaining([1070, 1175, 963]));
+        expect(byTestId('chart-range-badge')).toHaveLength(1);
+        expect(styles()).toMatchObject({ baseValue: { price: 1070 }, topLineColor: '#f00' });
+    });
+
+    it('夜盤的圖：都沒有，線為中性色；期貨照舊', async () => {
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 8));
+        m.fetchChartHistory.mockResolvedValue(bars('2026-11-05 15'));
+        await show('OPT');
+        expect(byTestId('chart-range-badge')).toHaveLength(0);
+        expect(styles()).toMatchObject({ baseValue: { price: 0 }, topLineColor: '#888' });
+        for (const p of [1070, 1175, 963]) expect(drawn()).not.toContain(p); // 只剩當日最高、最低
+        await unmount();
+        m.allSeries.length = 0;
+        await show('FUT');
+        expect(drawn()).toEqual(expect.arrayContaining([1070, 1175, 963]));
+        expect(byTestId('chart-range-badge')).toHaveLength(1);
+    });
+});
+
+describe('每日查詢流量用完的說明（#650）', () => {
+    const USED = /今日 API 查詢流量已用完.*08:00 恢復/;
+    const noteText = (id: string) => byTestId(id).map(n => textOf(n)).join('');
+    const wait = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); await tick(50); };
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 4));
+        m.quotaUsed = true;
+        m.fetchChartHistory.mockReset().mockImplementation(async () => {
+            if (m.quotaUsed) throw new EmptyAnswerError('used');
+            return KBARS;
+        });
+    });
+    // 恢復後的重查彼此錯開：把間隔跑完，不留到下一個測試
+    afterEach(async () => { m.quotaUsed = false; await wait(1_000); });
+
+    it('沒有歷史：疊字顯示流量說明而不是「載入失敗」；恢復前不重抓，恢復後重抓一次', async () => {
+        await render();
+        expect(noteText('chart-quota')).toMatch(USED);
+        expect(hasText('歷史資料載入失敗')).toBe(false);
+        expect(byTestId('chart-quota-note')).toHaveLength(0);
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101]);
+        m.quotaUsed = false;
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101, 102]);
+        expect(byTestId('chart-quota')).toHaveLength(0);
+        await wait(2 * QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101, 102]);
+    });
+
+    it('已有的圖：回前景重抓時流量用完，圖不清掉、說明在圖下方；恢復後在背景重抓、不重建圖表', async () => {
+        m.quotaUsed = false;
+        await render();
+        const drawn = mainSeries().setData.mock.calls.length;
+        m.quotaUsed = true;
+        m.gate = { resumeSeq: 1 };
+        await act(async () => { view!.update(createElement(TradeChart, { code: '2330', contract, period: '5m', lines: [ORDER_LINE] })); });
+        await tick(50);
+        expect(revisions()).toEqual([101, 102]);
+        expect(noteText('chart-quota-note')).toMatch(USED);
+        expect(byTestId('chart-quota')).toHaveLength(0);
+        expect(mainSeries().setData.mock.calls.length).toBe(drawn);
+        m.quotaUsed = false;
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toEqual([101, 102, 103]);
+        expect(byTestId('chart-quota-note')).toHaveLength(0);
+        expect(m.createChart).toHaveBeenCalledTimes(1);
+    });
+
+    it('流量用完時日盤換夜盤：換到夜盤接即時成交，說明留著、不重抓；恢復後重抓一次', async () => {
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 5));
+        m.quotaUsed = false;
+        m.fetchChartHistory.mockReset().mockImplementation(async () => {
+            if (m.quotaUsed) throw new EmptyAnswerError('used');
+            return { ...KBARS, datetime: ['2026-11-05 13:01:00', '2026-11-05 13:02:00'] };
+        });
+        const fut = { ...contract, security_type: 'FUT', code: 'TXFL6', exchange: 'TAIFEX' } as ContractInfo;
+        await act(async () => { view = create(createElement(TradeChart, { code: 'TXFL6', contract: fut, period: 'line', lines: [] }), { createNodeMock: nodeMock }); });
+        await tick(50);
+        const bars = () => (m.fillProps.at(-1)! as { bars: { get(): { bars: { time: number }[] } } }).bars.get().bars.map(b => new Date(b.time * 1000).toISOString().slice(5, 16));
+        expect(bars()).toHaveLength(2);
+        m.quotaUsed = true;
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 7, 0, 40));
+        await emit({ code: 'TXFL6', time: '15:00:30' }); // 第一筆：重抓，才知道流量用完
+        await wait(100);
+        expect(noteText('chart-quota-note')).toMatch(USED);
+        const asked = revisions().length;
+        await emit({ code: 'TXFL6', time: '15:01:30', close: '1081' });
+        await emit({ code: 'TXFL6', time: '15:02:30', close: '1082' });
+        await wait(100);
+        expect(bars()).toEqual(['11-05T15:02', '11-05T15:03']);
+        expect(noteText('chart-quota-note')).toMatch(USED);
+        expect(revisions()).toHaveLength(asked);
+        m.quotaUsed = false;
+        await wait(QUOTA_RECHECK_MS);
+        expect(revisions()).toHaveLength(asked + 1);
+        expect(byTestId('chart-quota-note')).toHaveLength(0);
     });
 });

@@ -19,7 +19,9 @@ const m = vi.hoisted(() => ({
     updateQty: vi.fn(),
 }));
 
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }) }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }), getTradingState: () => ({ trades: h.trades }) }));
+// 送出後的結果確認見 order-amend-result.test.tsx；這裡一律不再發通知
+vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve('refused') }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: m.assertLive }));
 vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPrice: m.updatePrice, updateOrderQty: m.updateQty }));
 vi.mock('../../lib/trade-mutations', () => ({
@@ -231,7 +233,7 @@ describe('OrderActionSheet — 改價', () => {
         await confirm();
         expect(m.assertLive).toHaveBeenCalledTimes(1);
         expect(m.updatePrice).toHaveBeenCalledWith('o1', 1085);
-        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ok', title: '改價已送出' }));
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'info', title: '改價已送出' }));
         expect(getMobileUi().orderAction).toBeNull();
     });
 
@@ -325,7 +327,7 @@ describe('OrderActionSheet — 處理超過 20 秒（lib 改價／減量沒有�
             await confirm();
             expect(m.updatePrice).toHaveBeenCalledTimes(1);
             await act(async () => { resolve({}); });
-            expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ok', title: '改價已送出' }));
+            expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'info', title: '改價已送出' }));
             expect(getMobileUi().orderAction).toBeNull();
         } finally {
             await act(async () => { resolve({}); }); // 斷言失敗時也結束送出，不讓未結束的操作留到下一個測試

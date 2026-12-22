@@ -4,6 +4,8 @@
 //
 // - 商品名稱與代碼已在面板標題，這裡不再重複。
 // - 價格來源與漲跌計算沿用 lib/quote-display.ts 的 headerQuote（排除試撮、成交早於快照時用快照、最後才用參考價）。
+// - 上一個時段的成交與快照不當現價（lib/session-market）：這個時段已開盤但還沒成交時顯示「等待成交」；
+//   選擇權夜盤沒有參考價（lib/limit-state），不拿日盤的來顯示或算漲跌。
 // - 成交價相對參考價著色（vars.color.up／down）並加 ▲▼ 符號（不只靠顏色）；漲跌色小字只放在中性島內（§4.8 規則 7）。
 // - 「單」＝最近一筆真實成交的單量；「總」＝累計成交量。股票整股以張、期權以口。文字格式不變。
 // - 漲跌差額不吸附到現價級距（參考 997 → 成交 1000 是 +3，不是 +5；lib/chart-readout changeAbsText）。
@@ -11,11 +13,13 @@
 
 import { useRef } from 'react';
 import { useQuote } from '../../../hooks/use-stream';
+import { sessionReference } from '../../../lib/limit-state';
 import type { ContractInfo } from '../../../lib/types/contract';
 import type { Snapshot } from '../../../lib/types/market';
 import { changeAbsText } from '../../lib/chart-readout';
 import { formatNumber, formatToTick } from '../../lib/num-format';
 import { headerQuote, type HeaderTick } from '../../lib/quote-display';
+import { sessionMarket } from '../../lib/session-market';
 import * as styles from '../../styles/order-ticket.css';
 
 const fmtInt = (v: number) => formatNumber(Math.round(v), 'en-US');
@@ -27,16 +31,24 @@ export function ticketChangeText(contract: ContractInfo, price: number | null, c
     return `${change > 0 ? '+' : change < 0 ? '-' : ''}${abs}`;
 }
 
-export function TicketQuoteRow({ contract, snapshot }: { contract: ContractInfo; snapshot: Snapshot | null | undefined }) {
+export function TicketQuoteRow({ contract, snapshot, opened, pending = false }: {
+    contract: ContractInfo;
+    snapshot: Snapshot | null | undefined;
+    /** 這個商品最近一次開盤（useLastOpen；由面板傳入，跨過開盤時刻時面板會重繪） */
+    opened: number;
+    /** 只有上一時段的價、還在等本時段的行情：先不顯示舊價 */
+    pending?: boolean;
+}) {
     const quote = useQuote(contract.code);
     const tick = quote?.tick as (HeaderTick & { volume?: number }) | undefined;
     const lastReal = useRef<(HeaderTick & { volume?: number }) | undefined>(undefined);
     if (tick && tick.simtrade !== true && Number(tick.close) > 0) lastReal.current = tick;
-    const reference = Number(contract.reference) > 0 ? Number(contract.reference) : undefined;
-    const q = headerQuote({ reference, tick, lastRealTick: lastReal.current, snapshot: snapshot ?? undefined });
+    const reference = sessionReference(contract) ?? undefined;
+    const market = sessionMarket(quote, lastReal.current, snapshot, opened);
+    const q = headerQuote({ reference, ...(pending ? {} : { lastRealTick: market.trade, snapshot: market.snapshot }) });
     const sign = q.dir === 'up' ? '▲' : q.dir === 'down' ? '▼' : '';
     const plus = (v: number) => (v > 0 ? '+' : '');
-    const single = q.source === 'tick' ? Number(lastReal.current?.volume) : NaN;
+    const single = q.source === 'tick' ? Number(market.trade?.volume) : NaN;
     const unit = contract.security_type === 'STK' || contract.security_type === 'WRT' ? '張' : '口';
 
     return (
@@ -52,6 +64,7 @@ export function TicketQuoteRow({ contract, snapshot }: { contract: ContractInfo;
                     </span>
                 )}
                 {q.source === 'reference' && <span className={styles.muted}>參考價</span>}
+                {market.waiting && <span className={styles.muted} data-testid='ticket-quote-waiting'>等待成交</span>}
                 {q.source === 'snapshot' && <span className={styles.muted}>快照</span>}
             </span>
             <span className={styles.quoteVolume} data-testid='ticket-quote-volume'>

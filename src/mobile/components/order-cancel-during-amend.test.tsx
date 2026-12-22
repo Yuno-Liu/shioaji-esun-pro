@@ -58,6 +58,8 @@ vi.mock('../../lib/trading-state', () => ({
     cancelCacheTrusted: () => true,
     locallyCancelled: () => false,
 }));
+// 改單送出後的結果確認見 order-amend-result.test.tsx；這裡一律不再發通知
+vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve('refused') }));
 vi.mock('../../lib/reprice-check', () => ({ repriceProblem: () => m.reprice() }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));

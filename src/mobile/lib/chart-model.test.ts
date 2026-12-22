@@ -7,6 +7,7 @@ import type { AccountedTrade, OrderStatusName } from '../../lib/types/order';
 import type { AccountedPosition } from '../../lib/types/portfolio';
 import {
     chartPriceLines,
+    contractForWindow,
     dayHighLow,
     depthMarkText,
     depthOrderMarks,
@@ -318,4 +319,22 @@ it('送單結果不明但有編號的限價委託也畫線；已失敗的不畫'
     unknown.status.status_code = '74010';
     expect(workingOrderLines('2330', [unknown]).map(l => l.tradeId)).toEqual(['u1']);
     expect(workingOrderLines('2330', [trade({ id: 'f1', status: 'Failed' })])).toEqual([]);
+});
+
+describe('contractForWindow（上游 #659）', () => {
+    const opt = { code: 'TXO', security_type: 'OPT', limit_up: 2480, limit_down: 1, reference: 200, update_date: '2026/12/23' } as unknown as ContractInfo;
+    const wall = (hour: number) => Date.UTC(2026, 11, 23, hour) / 1000;
+
+    it('選擇權：日盤的圖用日盤的值，夜盤的圖沒有', () => {
+        expect(contractForWindow(opt, wall(8.75))).toMatchObject({ limit_up: 2480, limit_down: 1, reference: 200 });
+        expect(contractForWindow(opt, wall(15))).toMatchObject({ limit_up: 0, limit_down: 0, reference: 0 });
+    });
+
+    it('其他商品原樣回傳', () => {
+        for (const security_type of ['STK', 'FUT', 'IND'] as const) {
+            const c = { ...opt, security_type } as ContractInfo;
+            expect(contractForWindow(c, wall(15))).toBe(c);
+            expect(contractForWindow(c, null)).toBe(c);
+        }
+    });
 });
