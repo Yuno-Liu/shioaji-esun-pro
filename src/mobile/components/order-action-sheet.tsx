@@ -11,7 +11,11 @@
 // - 每個動作都必須 SlideToConfirm 滑動完成才呼叫 lib；進行中停用並鎖住面板（不可關閉）。
 //   lib 的改價／減量沒有逾時：處理超過 ORDER_ACTION_SLOW_MS 仍未結束時解除鎖定（可關閉面板）並提示結果未確認、勿重送。
 //   不重送、不提前釋放 lib 的鎖或計數；關閉後 promise 結束時只發通知，不更新已卸載的元件、不關閉之後開啟的另一個面板。
-//   同一筆委託仍有未結束的操作時（面板關閉後重新開啟），改價、減量、刪單一律停用並說明。
+//   同一筆委託仍有未結束的操作時（面板關閉後重新開啟），改價、減量一律停用並說明；刪單只在前一筆也是刪單時停用。
+// - 改價／減量還沒有結果時可以刪單（子畫面 footer 的「改為刪單」或重新開啟面板）：一樣要滑動確認，等待與互斥全部在 lib
+//   （cancelOrder 的 waitForUpdate：等到結果、以最新委託送出一次；期間已成交或已取消、伺服器或模式改變、
+//   超過 CANCEL_WAIT_MS 都不送並回報「未送出」）。永豐與玉山同一條路徑（observeTradeMutation）。
+//   改價／減量與刪單各用一個 runner：改單的結果不會關閉刪單畫面、不會重設刪單滑塊，也不會蓋掉刪單的回饋。
 // - 改價、減量：按鈕在 useTradingLive() 為 false 或 ResumeGate 不允許時停用並說明；滑動完成後、呼叫 lib 前
 //   再同步檢查 assertResumeReady({ allowStale: staleAcknowledged }) 與 assertTradingLive()，丟出就顯示「未送出」且不呼叫 lib。
 //   刪單不受 ResumeGate、LIVE 與風控鎖限制（降低風險的動作；桌面刪單同樣不要求 LIVE）。
@@ -38,7 +42,7 @@ import { usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
-import { cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
+import { CANCEL_WAIT_MS, CANCEL_WAITING_NOTICE, cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
 import { useTradingState } from '../../lib/trading-state';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type FuturesPriceType, type Trade } from '../../lib/types/order';
@@ -83,27 +87,35 @@ export const ORDER_ACTION_TEXT = {
     busy: '處理中…',
     slow: '處理超過 20 秒仍未完成：結果未確認，請到委託頁核對，勿重送（可關閉此面板）',
     unsettled: '這筆委託上一次的改價／減量／刪單仍在處理，結果未確認，請到委託頁核對，勿重送',
+    amendUnsettled: '這筆委託上一次的改價／減量還沒有結果，請勿重送；仍可刪單',
+    cancelWaiting: '正在等改價／減量的結果，刪單尚未送出',
 } as const;
 
 /** 改價、減量、刪單處理超過這個時間仍未結束：允許關閉面板並提示結果未確認 */
 export const ORDER_ACTION_SLOW_MS = 20_000;
 
-// 已送出但尚未結束的操作（依委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用所有動作，避免重送。
+/** 改價與減量同一類；刪單另計（改單還沒結果時仍可刪單，刪單還沒結果時什麼都不能送） */
+type MutationKind = 'amend' | 'cancel';
+
+// 已送出但尚未結束的操作（依類別＋委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，避免重送。
 // promise 結束（成功、失敗或結果未知）時在 finally 歸零；重新整理頁面會清空
 const unsettled = new Map<string, number>();
 const unsettledListeners = new Set<() => void>();
 const unsettledChanged = () => unsettledListeners.forEach(l => l());
+const unsettledKey = (kind: MutationKind, rowId: string) => `${kind}:${rowId}`;
+const isUnsettled = (kind: MutationKind, rowId: string) => unsettled.has(unsettledKey(kind, rowId));
 
-function trackUnsettled(rowId: string): () => void {
-    unsettled.set(rowId, (unsettled.get(rowId) ?? 0) + 1);
+function trackUnsettled(kind: MutationKind, rowId: string): () => void {
+    const key = unsettledKey(kind, rowId);
+    unsettled.set(key, (unsettled.get(key) ?? 0) + 1);
     unsettledChanged();
     let done = false;
     return () => {
         if (done) return;
         done = true;
-        const n = (unsettled.get(rowId) ?? 1) - 1;
-        if (n > 0) unsettled.set(rowId, n);
-        else unsettled.delete(rowId);
+        const n = (unsettled.get(key) ?? 1) - 1;
+        if (n > 0) unsettled.set(key, n);
+        else unsettled.delete(key);
         unsettledChanged();
     };
 }
@@ -113,8 +125,9 @@ function subscribeUnsettled(listener: () => void): () => void {
     return () => { unsettledListeners.delete(listener); };
 }
 
-function useUnsettled(rowId: string): boolean {
-    return useSyncExternalStore(subscribeUnsettled, () => unsettled.has(rowId), () => unsettled.has(rowId));
+function useUnsettled(kind: MutationKind, rowId: string): boolean {
+    const read = () => isUnsettled(kind, rowId);
+    return useSyncExternalStore(subscribeUnsettled, read, read);
 }
 
 /**
@@ -409,34 +422,33 @@ export function OrderActionSheet() {
 }
 
 interface MutationRunner {
-    /** 本面板的操作進行中，或同一筆委託仍有未結束的操作（面板關閉前送出的） */
+    /** 不能再送這一類操作：本面板進行中，或同一筆委託有會衝突的未結束操作（改單＝任何操作；刪單＝另一筆刪單） */
     busy: boolean;
+    /** 本面板的操作進行中（不含面板關閉前送出的） */
+    own: boolean;
     /** 本面板的操作已處理超過 ORDER_ACTION_SLOW_MS */
     slow: boolean;
-    /** 同一筆委託有面板關閉前送出、尚未結束的操作（不是本面板這一次） */
-    unsettledElsewhere: boolean;
     resetKey: number;
     /** 「未送出：…」；null＝無 */
     feedback: string | null;
     run: <T>(verb: Verb, call: () => Promise<T>, onOk: (value: T) => void, opts: { gated: boolean }) => Promise<void>;
 }
 
-function useMutationRunner(onBusyChange: (busy: boolean) => void, account: TradeAccount | null, rowId: string): MutationRunner {
+/** keepOpen：結束時使用者已離開送出的那個畫面（例如改價途中改為刪單）→ 不關閉面板 */
+function useMutationRunner(kind: MutationKind, account: TradeAccount | null, rowId: string, keepOpen?: () => boolean): MutationRunner {
     const [busy, setBusy] = useState(false);
     const [slow, setSlow] = useState(false);
     const [resetKey, setResetKey] = useState(0);
     const [feedback, setFeedback] = useState<string | null>(null);
     const busyRef = useRef(false);
     const mounted = useRef(true);
-    const unsettledNow = useUnsettled(rowId);
+    const cancelNow = useUnsettled('cancel', rowId);
+    const amendNow = useUnsettled('amend', rowId);
 
     useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-    // 面板鎖定：進行中且尚未超過 ORDER_ACTION_SLOW_MS（超過後可關閉面板；送出本身不中止）
-    useEffect(() => { onBusyChange(busy && !slow); }, [busy, slow, onBusyChange]);
-    useEffect(() => () => onBusyChange(false), [onBusyChange]);
 
     const notSent = (err: unknown) => {
         if (!mounted.current) return; // 面板已關閉：mutationErrorNotice 的通知已告知
@@ -445,8 +457,8 @@ function useMutationRunner(onBusyChange: (busy: boolean) => void, account: Trade
     };
 
     const run: MutationRunner['run'] = async (verb, call, onOk, opts) => {
-        // 同一筆委託仍有未結束的操作（面板關閉前送出的）：不送
-        if (busyRef.current || unsettled.has(rowId)) return;
+        // 同一筆委託仍有未結束的操作（含面板關閉前送出的）：不送。刪單只看前一筆刪單，改單還沒結果時由 lib 等待
+        if (busyRef.current || isUnsettled('cancel', rowId) || (kind === 'amend' && isUnsettled('amend', rowId))) return;
         setFeedback(null);
         // 玉山環境切換中：玉山委託的改價、減量、刪單一律不送（含不受 ResumeGate 限制的刪單）；永豐照常
         try {
@@ -469,8 +481,10 @@ function useMutationRunner(onBusyChange: (busy: boolean) => void, account: Trade
         setBusy(true);
         // 只關閉這一次開啟的面板：逾時後使用者可能已關閉並開啟另一筆委託的面板
         const seq = getMobileUi().orderAction?.seq;
-        const closeThis = () => { if (seq !== undefined && getMobileUi().orderAction?.seq === seq) closeOrderAction(); };
-        const settled = trackUnsettled(rowId);
+        const closeThis = () => {
+            if (seq !== undefined && getMobileUi().orderAction?.seq === seq && !(mounted.current && keepOpen?.())) closeOrderAction();
+        };
+        const settled = trackUnsettled(kind, rowId);
         const slowTimer = setTimeout(() => { if (mounted.current) setSlow(true); }, ORDER_ACTION_SLOW_MS);
         try {
             const value = await call();
@@ -492,8 +506,7 @@ function useMutationRunner(onBusyChange: (busy: boolean) => void, account: Trade
         }
     };
 
-    const unsettledElsewhere = unsettledNow && !busy;
-    return { busy: busy || unsettledNow, slow: busy && slow, unsettledElsewhere, resetKey, feedback, run };
+    return { busy: busy || cancelNow || (kind === 'amend' && amendNow), own: busy, slow: busy && slow, resetKey, feedback, run };
 }
 
 /** 「未送出」回饋（role=alert；只分未送出，結果未知已關閉面板並通知） */
@@ -502,12 +515,24 @@ function NotSentNote({ text }: { text: string }) {
 }
 
 /** 子畫面的固定 footer：回饋 → 滑動確認 → 「返回」（測試與無 portal 時原地渲染） */
-function ActionFooter({ feedback, busy, onBack, children }: { feedback: string | null; busy: boolean; onBack: () => void; children?: ReactNode }) {
+function ActionFooter({ feedback, busy, onBack, onCancelInstead, children }: {
+    feedback: string | null;
+    busy: boolean;
+    onBack: () => void;
+    /** 改價／減量還沒有結果時：改到刪單畫面（仍需滑動確認） */
+    onCancelInstead?: (() => void) | null;
+    children?: ReactNode;
+}) {
     return (
         <SheetFooter>
             <div className={a.footerStack}>
                 {feedback && <NotSentNote text={feedback} />}
                 {children}
+                {onCancelInstead && (
+                    <button type='button' className={`${a.backButton} ${a.cancelInstead} ${pressable} ${focusRing}`} data-testid='order-action-to-cancel' onClick={onCancelInstead}>
+                        改為刪單
+                    </button>
+                )}
                 <button type='button' className={`${a.backButton} ${pressable} ${focusRing}`} disabled={busy} onClick={onBack}>
                     返回
                 </button>
@@ -521,11 +546,24 @@ function ActionBody({ kind, trade, working, onBusyChange }: { kind: OrderActionK
     const meta = useEsunOrderMeta(trade);
     const live = useTradingLive();
     const gate = useResumeGate();
-    const runner = useMutationRunner(onBusyChange, tradeAccountOf(trade), orderRowId(trade));
+    const rowId = orderRowId(trade);
+    const viewRef = useRef(view);
+    viewRef.current = view;
+    const amendUnsettled = useUnsettled('amend', rowId);
+    // 改單有結果時，使用者已經離開改價／減量畫面（選單或刪單）就不關閉面板：不能在滑動刪單途中收掉
+    const amend = useMutationRunner('amend', tradeAccountOf(trade), rowId, () => viewRef.current !== 'price' && viewRef.current !== 'qty');
+    const cancel = useMutationRunner('cancel', tradeAccountOf(trade), rowId);
+    // 面板鎖定：進行中且尚未超過 ORDER_ACTION_SLOW_MS（超過後可關閉面板；送出本身不中止）
+    const locked = (amend.own && !amend.slow) || (cancel.own && !cancel.slow);
+    useEffect(() => { onBusyChange(locked); }, [locked, onBusyChange]);
+    useEffect(() => () => onBusyChange(false), [onBusyChange]);
     const avail = orderActionAvailability(trade, meta);
     const gateReason = mutationGateReason(live, gate);
-    const { busy } = runner;
+    const { busy } = amend;
+    const feedback = cancel.feedback ?? amend.feedback;
+    const cancelElsewhere = cancel.busy && !cancel.own;
     const back = () => setView('menu');
+    const toCancel = amend.own && working && !cancel.busy ? () => setView('cancel') : null;
     const editDisabled = busy || !working || !!gateReason;
     const summary = (
         <>
@@ -551,8 +589,12 @@ function ActionBody({ kind, trade, working, onBusyChange }: { kind: OrderActionK
     return (
         <div className={a.body} data-testid='order-action-body' data-view={view}>
             {summary}
-            {runner.slow && <InlineNote tone='warn' role='alert' testId='order-action-slow'>{ORDER_ACTION_TEXT.slow}</InlineNote>}
-            {runner.unsettledElsewhere && <InlineNote tone='warn' role='status' testId='order-action-unsettled'>{ORDER_ACTION_TEXT.unsettled}</InlineNote>}
+            {(amend.slow || cancel.slow) && <InlineNote tone='warn' role='alert' testId='order-action-slow'>{ORDER_ACTION_TEXT.slow}</InlineNote>}
+            {cancelElsewhere
+                ? <InlineNote tone='warn' role='status' testId='order-action-unsettled'>{ORDER_ACTION_TEXT.unsettled}</InlineNote>
+                : amendUnsettled && !amend.own && view !== 'cancel' && (
+                    <InlineNote tone='warn' role='status' testId='order-action-unsettled'>{ORDER_ACTION_TEXT.amendUnsettled}</InlineNote>
+                )}
 
             {view === 'menu' && (
                 <>
@@ -565,32 +607,32 @@ function ActionBody({ kind, trade, working, onBusyChange }: { kind: OrderActionK
                                 <ListRow title='減量' leading={<Minus className={a.rowIcon} />} chevron disabled={editDisabled} onClick={() => setView('qty')} />
                             )}
                             <div className={a.dangerRow}>
-                                <ListRow title='刪單' leading={<Trash2 className={a.rowIconDanger} />} chevron disabled={busy || !working} onClick={() => setView('cancel')} />
+                                <ListRow title='刪單' leading={<Trash2 className={a.rowIconDanger} />} chevron disabled={cancel.busy || !working} onClick={() => setView('cancel')} />
                             </div>
                         </GroupedSection>
                     </div>
                     {working && (avail.price || avail.qty) && gateReason && <GateNote reason={gateReason} gate={gate} busy={busy} />}
-                    {runner.feedback && <NotSentNote text={runner.feedback} />}
+                    {feedback && <NotSentNote text={feedback} />}
                 </>
             )}
 
             {view === 'price' && (avail.price
-                ? <PriceForm trade={trade} working={working} gateReason={gateReason} gate={gate} runner={runner} onBack={back} />
+                ? <PriceForm trade={trade} working={working} gateReason={gateReason} gate={gate} runner={amend} onBack={back} onCancelInstead={toCancel} />
                 : (
                     <>
                         <p className={a.problem}>{ORDER_ACTION_TEXT.noPrice}</p>
-                        <ActionFooter feedback={runner.feedback} busy={busy} onBack={back} />
+                        <ActionFooter feedback={amend.feedback} busy={busy} onBack={back} onCancelInstead={toCancel} />
                     </>
                 ))}
             {view === 'qty' && (avail.qty
-                ? <QtyForm trade={trade} working={working} gateReason={gateReason} gate={gate} runner={runner} onBack={back} />
+                ? <QtyForm trade={trade} working={working} gateReason={gateReason} gate={gate} runner={amend} onBack={back} onCancelInstead={toCancel} />
                 : (
                     <>
                         <p className={a.problem}>{ORDER_ACTION_TEXT.noQty}</p>
-                        <ActionFooter feedback={runner.feedback} busy={busy} onBack={back} />
+                        <ActionFooter feedback={amend.feedback} busy={busy} onBack={back} onCancelInstead={toCancel} />
                     </>
                 ))}
-            {view === 'cancel' && <CancelForm trade={trade} working={working} runner={runner} onBack={back} />}
+            {view === 'cancel' && <CancelForm trade={trade} working={working} runner={cancel} amendPending={amendUnsettled} onBack={back} />}
         </div>
     );
 }
@@ -628,9 +670,10 @@ interface FormProps {
     gate: ResumeGateSnapshot;
     runner: MutationRunner;
     onBack: () => void;
+    onCancelInstead: (() => void) | null;
 }
 
-function PriceForm({ trade, working, gateReason, gate, runner, onBack }: FormProps) {
+function PriceForm({ trade, working, gateReason, gate, runner, onBack, onCancelInstead }: FormProps) {
     const cached = useContract(trade.contract.code);
     const contract: PriceContract = cached ?? trade.contract;
     const [text, setText] = useState(() => String(currentOrderPrice(trade)));
@@ -681,7 +724,7 @@ function PriceForm({ trade, working, gateReason, gate, runner, onBack }: FormPro
             </div>
             {problem && <p className={a.problem} data-testid='order-action-problem'>{problem}</p>}
             {gateReason && working && <GateNote reason={gateReason} gate={gate} busy={busy} />}
-            <ActionFooter feedback={runner.feedback} busy={busy} onBack={onBack}>
+            <ActionFooter feedback={runner.feedback} busy={busy} onBack={onBack} onCancelInstead={onCancelInstead}>
                 <SlideToConfirm
                     label={`滑動確認 改價 → ${Number.isFinite(price) ? fmtPrice(price) : '—'}`}
                     testId='order-action-slide'
@@ -699,7 +742,7 @@ function PriceForm({ trade, working, gateReason, gate, runner, onBack }: FormPro
     );
 }
 
-function QtyForm({ trade, working, gateReason, gate, runner, onBack }: FormProps) {
+function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelInstead }: FormProps) {
     const remaining = remainingWorkingOrderQuantity(trade);
     const unit = orderUnitOf(trade);
     const [text, setText] = useState(() => String(Math.max(1, remaining - 1)));
@@ -748,7 +791,7 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack }: FormProps
                 {problem ?? `將減少 ${fmtInt(reduction!)} ${unit}，剩餘 ${fmtInt(n)} ${unit}${odd ? '（零股以股計）' : ''}`}
             </p>
             {gateReason && working && <GateNote reason={gateReason} gate={gate} busy={busy} />}
-            <ActionFooter feedback={runner.feedback} busy={busy} onBack={onBack}>
+            <ActionFooter feedback={runner.feedback} busy={busy} onBack={onBack} onCancelInstead={onCancelInstead}>
                 <SlideToConfirm
                     label={reduction === null ? '滑動確認 減量' : `滑動確認 減量 ${fmtInt(reduction)} ${unit}`}
                     testId='order-action-slide'
@@ -772,14 +815,45 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack }: FormProps
     );
 }
 
-function CancelForm({ trade, working, runner, onBack }: { trade: Trade; working: boolean; runner: MutationRunner; onBack: () => void }) {
+function CancelForm({ trade, working, runner, amendPending, onBack }: {
+    trade: Trade;
+    working: boolean;
+    runner: MutationRunner;
+    /** 這筆委託的改價／減量還沒有結果 */
+    amendPending: boolean;
+    onBack: () => void;
+}) {
     const remaining = remainingWorkingOrderQuantity(trade);
     const unit = orderUnitOf(trade);
     const tradeId = trade.order.id;
-    const disabledReason = !working ? ORDER_ACTION_TEXT.gone : runner.busy ? ORDER_ACTION_TEXT.busy : null;
+    /** lib 正在等前一筆改價／減量的結果（刪單還沒送出） */
+    const [waiting, setWaiting] = useState(false);
+    const disabledReason = waiting ? ORDER_ACTION_TEXT.cancelWaiting
+        : !working ? ORDER_ACTION_TEXT.gone : runner.busy ? ORDER_ACTION_TEXT.busy : null;
+    const send = async () => {
+        try {
+            return await cancelOrder(tradeId, {
+                // 送出前一刻（同步）：等待期間玉山環境切換也會擋下
+                beforeSend: () => {
+                    assertNoEnvSwitch(tradeAccountOf(trade));
+                    setWaiting(false);
+                },
+                waitForUpdate: { onWaiting: () => setWaiting(true) },
+            });
+        } finally {
+            setWaiting(false);
+        }
+    };
     return (
         <>
             <p className={a.note}>刪除剩餘 {fmtInt(remaining)} {unit}。刪單送出後以券商回讀確認結果；若委託其實已成交，刪單不會成立。</p>
+            {waiting ? (
+                <InlineNote tone='warn' role='status' testId='order-action-cancel-waiting'>{CANCEL_WAITING_NOTICE.body}</InlineNote>
+            ) : amendPending && !runner.busy && working && (
+                <InlineNote tone='warn' role='status' testId='order-action-amend-pending'>
+                    改價／減量還沒有結果。滑動確認後會先等結果（最多 {CANCEL_WAIT_MS / 1000} 秒）再送出刪單；期間已成交或已取消就不送。
+                </InlineNote>
+            )}
             <ActionFooter feedback={runner.feedback} busy={runner.busy} onBack={onBack}>
                 <SlideToConfirm
                     label='滑動確認 刪單'
@@ -790,7 +864,7 @@ function CancelForm({ trade, working, runner, onBack }: { trade: Trade; working:
                     resetKey={runner.resetKey}
                     onConfirm={() => {
                         // 刪單不受 ResumeGate、LIVE 與風控鎖限制（降低風險的動作）
-                        void runner.run('刪單', () => cancelOrder(tradeId, { beforeSend: () => assertNoEnvSwitch(tradeAccountOf(trade)) }), (result: Trade) => {
+                        void runner.run('刪單', send, (result: Trade) => {
                             notify({ title: '刪單結果', ...cancellationSummary([{ status: 'fulfilled', value: result }]) });
                         }, { gated: false });
                     }}

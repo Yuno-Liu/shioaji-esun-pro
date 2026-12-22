@@ -23,6 +23,8 @@ vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: m.assertLive }));
 vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPrice: m.updatePrice, updateOrderQty: m.updateQty }));
 vi.mock('../../lib/trade-mutations', () => ({
+    CANCEL_WAIT_MS: 5_000,
+    CANCEL_WAITING_NOTICE: { kind: 'info', title: '刪單等待中', body: '等待中說明' },
     cancellationSummary: () => ({ kind: 'ok', body: '已確認取消 1 筆。' }),
     maskIdentifiers: (s: string) => s.replace(/\b[A-Z][A-Z0-9]\d{8}\b/g, '***'),
 }));
@@ -320,7 +322,7 @@ describe('OrderActionSheet — 處理超過 20 秒（lib 改價／減量沒有�
         }
     });
 
-    it('逾時後關閉面板：重新開啟同一筆委託時所有動作停用；結果到達時只通知，不關閉之後開啟的面板、不更新已卸載的面板', async () => {
+    it('逾時後關閉面板：重新開啟同一筆委託時改價、減量停用、刪單可用；結果到達時只通知，不關閉之後開啟的面板、不更新已卸載的面板', async () => {
         vi.useFakeTimers();
         const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
         h.trades = [trade('o1'), trade('o2')];
@@ -336,20 +338,20 @@ describe('OrderActionSheet — 處理超過 20 秒（lib 改價／減量沒有�
             await act(async () => { sheet().props.onClose(); });
             expect(getMobileUi().orderAction).toBeNull();
             expect(byTestId('order-action-body')).toHaveLength(0);
-            // 重新開啟同一筆：改價、減量、刪單一律停用並說明；面板本身可關閉
+            // 重新開啟同一筆：改價、減量停用並說明，刪單可用；面板本身可關閉
             await open('o1', 'menu');
-            expect(text(byTestId('order-action-unsettled')[0]!)).toBe(ORDER_ACTION_TEXT.unsettled);
-            expect(root().findAll(n => n.type === ListRow).every(r => r.props.disabled === true)).toBe(true);
+            expect(text(byTestId('order-action-unsettled')[0]!)).toBe(ORDER_ACTION_TEXT.amendUnsettled);
+            expect(root().findAll(n => n.type === ListRow).map(r => [r.props.title, r.props.disabled])).toEqual([['改價', true], ['減量', true], ['刪單', false]]);
             expect(sheet().props.dismissible).toBe(true);
             await open('o1', 'qty');
             await typeInto('order-action-qty', '3');
             expect(slide()!.props.disabled).toBe(true);
             await confirm();
             await open('o1', 'cancel');
-            expect(slide()!.props.disabled).toBe(true);
-            await confirm();
+            expect(slide()!.props.disabled).toBe(false);
+            expect(byTestId('order-action-amend-pending')).toHaveLength(1);
             expect(m.updateQty).toHaveBeenCalledTimes(1);
-            expect(m.cancelOrder).not.toHaveBeenCalled();
+            expect(m.cancelOrder).not.toHaveBeenCalled(); // 沒有滑動就不送
             // 另一筆委託的面板開著時，前一筆的結果到達（結果未知）：通知，但不關閉這個面板
             await open('o2', 'menu');
             expect(byTestId('order-action-unsettled')).toHaveLength(0);
@@ -402,6 +404,108 @@ describe('OrderActionSheet — 減量', () => {
     });
 });
 
+describe('OrderActionSheet — 改單還沒結果時刪單（lib 以 mock 代替；實際等待見 order-cancel-during-amend.test.tsx）', () => {
+    const deferred = () => {
+        let resolve!: (v: unknown) => void;
+        let reject!: (e: unknown) => void;
+        const promise = new Promise((a, b) => { resolve = a; reject = b; });
+        return { promise, resolve, reject };
+    };
+    const cancelled = () => trade('o1', { status: { status: 'Cancelled', cancel_quantity: 5 } });
+    async function amendThenCancelView() {
+        const amend = deferred();
+        m.updatePrice.mockReturnValue(amend.promise);
+        await open('o1', 'price');
+        expect(byTestId('order-action-to-cancel')).toHaveLength(0);
+        await typeInto('order-action-price', '1085');
+        await confirm();
+        await press('改為刪單');
+        expect(byTestId('order-action-body')[0]!.props['data-view']).toBe('cancel');
+        expect(m.cancelOrder).not.toHaveBeenCalled(); // 只換畫面，仍需滑動
+        return amend;
+    }
+
+    it('改為刪單：等待時顯示尚未送出、滑塊停用；送出後恢復「處理中」；重複滑動不會有第二筆', async () => {
+        const amend = await amendThenCancelView();
+        const cancel = deferred();
+        let opts!: { beforeSend: () => void; waitForUpdate: { onWaiting: () => void } };
+        m.cancelOrder.mockImplementation((_id: string, o: typeof opts) => { opts = o; o.waitForUpdate.onWaiting(); return cancel.promise; });
+        await confirm();
+        expect(text(byTestId('order-action-cancel-waiting')[0]!)).toBe('等待中說明');
+        expect(slide()!.props).toMatchObject({ disabled: true, disabledReason: ORDER_ACTION_TEXT.cancelWaiting });
+        expect(button('返回')!.props.disabled).toBe(true);
+        expect(sheet().props.dismissible).toBe(false);
+        await confirm();
+        expect(m.cancelOrder).toHaveBeenCalledTimes(1);
+        // 改價成功：不關閉面板、不重設刪單滑塊
+        const key = slide()!.props.resetKey;
+        await act(async () => { amend.resolve({}); });
+        expect(getMobileUi().orderAction).not.toBeNull();
+        expect(slide()!.props.resetKey).toBe(key);
+        await act(async () => { opts.beforeSend(); });
+        expect(byTestId('order-action-cancel-waiting')).toHaveLength(0);
+        expect(slide()!.props).toMatchObject({ disabled: true, disabledReason: ORDER_ACTION_TEXT.busy });
+        await act(async () => { cancel.resolve(cancelled()); });
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '刪單結果' }));
+        expect(getMobileUi().orderAction).toBeNull();
+        expect(m.cancelOrder).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ['成功', (d: ReturnType<typeof deferred>) => d.resolve({})],
+        ['未送出', (d: ReturnType<typeof deferred>) => d.reject(notStarted('價格不合'))],
+        ['結果未知', (d: ReturnType<typeof deferred>) => d.reject(new Error('timeout'))],
+    ])('還沒滑動刪單時改價有結果（%s）：面板留在刪單、滑塊不重設、不顯示成刪單未送出、也不會自動刪單', async (_n, settle) => {
+        const amend = await amendThenCancelView();
+        const key = slide()!.props.resetKey;
+        await act(async () => { settle(amend); });
+        expect(m.notify).toHaveBeenCalledTimes(1);
+        expect(getMobileUi().orderAction).not.toBeNull();
+        expect(byTestId('order-action-body')[0]!.props['data-view']).toBe('cancel');
+        expect(slide()!.props).toMatchObject({ disabled: false, resetKey: key });
+        expect(byTestId('order-action-feedback')).toHaveLength(0);
+        expect(byTestId('order-action-amend-pending')).toHaveLength(0);
+        expect(m.cancelOrder).not.toHaveBeenCalled();
+    });
+
+    it('lib 沒有送出（等太久、已成交）：顯示原因、解除等待，可以再滑一次', async () => {
+        const amend = await amendThenCancelView();
+        m.cancelOrder.mockImplementation(async (_id: string, o: { waitForUpdate: { onWaiting: () => void } }) => {
+            o.waitForUpdate.onWaiting();
+            throw notStarted('5 秒內沒有回覆，刪單沒有送出');
+        });
+        await confirm();
+        expect(m.notify).toHaveBeenCalledWith({ kind: 'err', title: '刪單未送出', body: '5 秒內沒有回覆，刪單沒有送出' });
+        expect(text(byTestId('order-action-feedback')[0]!)).toBe('未送出：5 秒內沒有回覆，刪單沒有送出');
+        expect(byTestId('order-action-cancel-waiting')).toHaveLength(0);
+        expect(slide()!.props.disabled).toBe(false);
+        await act(async () => { amend.resolve({}); });
+        expect(m.cancelOrder).toHaveBeenCalledTimes(1); // 晚到的改價結果不會再觸發刪單
+    });
+
+    it('前一筆是刪單（面板關閉後仍沒結果）：改價、減量、刪單全部停用', async () => {
+        vi.useFakeTimers();
+        const cancel = deferred();
+        try {
+            m.cancelOrder.mockReturnValue(cancel.promise);
+            await open('o1', 'cancel');
+            await confirm();
+            await act(async () => { vi.advanceTimersByTime(ORDER_ACTION_SLOW_MS); });
+            await act(async () => { sheet().props.onClose(); });
+            await open('o1', 'menu');
+            expect(text(byTestId('order-action-unsettled')[0]!)).toBe(ORDER_ACTION_TEXT.unsettled);
+            expect(root().findAll(n => n.type === ListRow).every(r => r.props.disabled === true)).toBe(true);
+            await open('o1', 'cancel');
+            expect(slide()!.props.disabled).toBe(true);
+            await confirm();
+            expect(m.cancelOrder).toHaveBeenCalledTimes(1);
+        } finally {
+            await act(async () => { cancel.resolve(cancelled()); });
+            vi.useRealTimers();
+        }
+    });
+});
+
 describe('OrderActionSheet — 刪單', () => {
     it('is not gated by ResumeGate or LIVE', async () => {
         m.cancelOrder.mockResolvedValue(trade('o1', { status: { status: 'Cancelled', cancel_quantity: 5 } }));
@@ -411,7 +515,7 @@ describe('OrderActionSheet — 刪單', () => {
         expect(slide()!.props.disabled).toBe(false);
         expect(slide()!.props.tone).toBe('danger');
         await confirm();
-        expect(m.cancelOrder).toHaveBeenCalledWith('o1', { beforeSend: expect.any(Function) });
+        expect(m.cancelOrder).toHaveBeenCalledWith('o1', { beforeSend: expect.any(Function), waitForUpdate: { onWaiting: expect.any(Function) } });
         expect(m.assertLive).not.toHaveBeenCalled();
     });
 

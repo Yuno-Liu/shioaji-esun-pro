@@ -284,7 +284,7 @@ describe('OrdersPage — 委託操作', () => {
         expect(m.cancelOrder).not.toHaveBeenCalled();
         await confirmSlide('order-action-slide');
         expect(m.cancelOrder).toHaveBeenCalledTimes(1);
-        expect(m.cancelOrder).toHaveBeenCalledWith('o1', { beforeSend: expect.any(Function) });
+        expect(m.cancelOrder).toHaveBeenCalledWith('o1', { beforeSend: expect.any(Function), waitForUpdate: { onWaiting: expect.any(Function) } });
         const notice = m.notify.mock.calls.at(-1)![0];
         expect(notice.kind).toBe('err');
         expect(notice.title).toBe('刪單失敗或結果未知');
@@ -320,7 +320,7 @@ describe('OrdersPage — 委託操作', () => {
         await press(rowButton('o1', 'order-cancel-button')!);
         expect(slide('order-action-slide')!.props.disabled).toBe(false);
         await confirmSlide('order-action-slide');
-        expect(m.cancelOrder).toHaveBeenCalledWith('o1', { beforeSend: expect.any(Function) });
+        expect(m.cancelOrder).toHaveBeenCalledWith('o1', { beforeSend: expect.any(Function), waitForUpdate: { onWaiting: expect.any(Function) } });
         expect(m.assertLive).not.toHaveBeenCalled();
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ title: '刪單結果', kind: 'ok' }));
         expect(getMobileUi().orderAction).toBeNull();

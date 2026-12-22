@@ -116,3 +116,6 @@ export const backButton = style({
         '&:disabled': { opacity: 0.45, cursor: 'default' },
     },
 });
+
+/** 「改為刪單」（改價／減量等結果時）：與「返回」同尺寸，danger 文字 */
+export const cancelInstead = style({ color: vars.color.danger });
