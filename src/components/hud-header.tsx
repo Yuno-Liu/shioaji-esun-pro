@@ -29,7 +29,10 @@ import { WebServerHint } from './server-env-notice';
 import { isTauri } from '../lib/runtime';
 import { ForeignServerChip } from './foreign-server-chip';
 import { externalServerLabel, useServerAttachment } from '../lib/server-adoption';
+import { useServerInfo } from '../lib/server-info-store';
 import { SettingsDialog } from './settings-dialog';
+import { useShortcutKeys } from '../hooks/use-shortcut-keys';
+import { onShortcutSettingsRequest, openAwayFromFocus } from '../lib/shortcuts/guards';
 import { flashPopoutParams, reseedPopoutFlashAccounts } from '../lib/flash-account';
 import { mainFlashSelection } from '../lib/order-account';
 import { HeaderEnvMenu } from './header-env-menu';
@@ -238,7 +241,8 @@ export function HudHeader({
     const streamStatus = useStreamStatus();
     const privMoney = usePrivacyMoney();
     const headerItems = useHeaderItems();
-    const [simulation, setSimulation] = useState<boolean | null>(null);
+    // 同一位址的伺服器換模式時跟著共用的伺服器資訊改變（上游 server-mode-badge.tsx 的做法）
+    const simulation = useServerInfo()?.simulation;
     const attachment = useServerAttachment();
     // #285: a server another program started is labelled as such
     const external = attachment.kind === 'external' ? attachment : null;
@@ -248,10 +252,15 @@ export function HudHeader({
     const [settingsOpen, setSettingsOpen] = useState(false);
     useEffect(() => { if (appearanceRequest) setSettingsOpen(true); }, [appearanceRequest]);
     const [layoutLibOpen, setLayoutLibOpen] = useState(false);
+    useEffect(() => onShortcutSettingsRequest(() => setSettingsOpen(true)), []);
+    useShortcutKeys({
+        'settings.open': openAwayFromFocus(() => setSettingsOpen(true)),
+        'layouts.open': openAwayFromFocus(() => setLayoutLibOpen(true)),
+    });
 
     useEffect(() => {
         let cleanup: (() => void) | undefined;
-        listenTrayEvents(() => setServerMgrOpen(true)).then((un) => {
+        listenTrayEvents(openAwayFromFocus(() => setServerMgrOpen(true))).then((un) => {
             cleanup = un;
         });
         const t = setTimeout(() => checkForUpdates(true), 8000);
@@ -267,14 +276,14 @@ export function HudHeader({
 
     useEffect(() => {
         // retry until the server answers — a one-shot fetch loses the race
-        // against a daemon that is still starting after an app update
+        // against a daemon that is still starting after an app update. The
+        // answer goes to the shared server-info store the badge reads.
         let done = false;
         const load = () =>
             fetchInfo()
-                .then((info) => {
+                .then(() => {
                     done = true;
                     clearInterval(retry);
-                    setSimulation(info.simulation);
                 })
                 .catch(() => undefined);
         const retry = setInterval(() => {
@@ -298,7 +307,7 @@ export function HudHeader({
 
             {/* fork：股票／期貨路由的券商、帳號與環境（header-env-menu.tsx） */}
             <HeaderEnvMenu
-                externalLabel={external ? externalServerLabel(external) : null}
+                externalLabel={external ? externalServerLabel(external, simulation) : null}
                 onOpenServerManager={() => setServerMgrOpen(true)}
             />
             <ForeignServerChip />

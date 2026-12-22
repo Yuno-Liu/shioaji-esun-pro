@@ -1,3 +1,4 @@
+import '../test/server-mode-confirmed';
 import '../test/mock-order-reconciliation';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';

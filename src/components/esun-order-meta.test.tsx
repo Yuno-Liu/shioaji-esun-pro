@@ -210,6 +210,7 @@ describe('改價／改量錯誤通知', () => {
 
     it('mutationErrorNotice 只在 mutationNotStarted === true 時改用未送出', () => {
         expect(mutationErrorNotice(Object.assign(new Error('x'), { mutationNotStarted: 'yes' }), '刪單').title).toBe('刪單失敗或結果未知');
+        expect(mutationErrorNotice(Object.assign(new Error('400 價格超出範圍'), { orderRefused: true }), '刪單')).toEqual({ title: '刪單被拒', body: '價格超出範圍；請看委託列' });
         expect(mutationErrorNotice('boom', '改量')).toEqual({ title: '改量失敗或結果未知', body: 'boom；請手動更新委託確認，勿自動重送' });
     });
 });

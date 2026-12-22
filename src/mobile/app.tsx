@@ -199,7 +199,7 @@ const TAB_META: Record<MobileTab, { label: string; icon: LucideIcon }> = {
 
 const TAB_ORDER: readonly MobileTab[] = ['watchlist', 'trade', 'market', 'orders', 'positions', 'account'];
 
-/** 未成交筆數（委託分頁徽章）：狀態屬 ACTIVE_ORDER_STATUSES 且剩餘量 > 0 */
+/** 未成交筆數（委託分頁徽章）：仍可能在場上且剩餘量 > 0（同 isWorkingTrade） */
 export function countWorkingOrders(trades: readonly Trade[]): number {
     return trades.reduce((n, t) => n + (remainingWorkingOrderQuantity(t) > 0 ? 1 : 0), 0);
 }

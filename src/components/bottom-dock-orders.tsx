@@ -1,12 +1,13 @@
 import { EsunOrderEditGate, EsunOrderMetaBadge } from './esun-order-meta';
+import { canReleaseOrder, releaseUnconfirmedOrder } from '../lib/trading-state';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { canUpdateOrderPrice, isOddLot, lotLabel } from '../lib/odd-lot';
 import { SharedOrderLock } from './shared-order-lock';
 import { isSharedOrder, isUnidentified, orderRowId, SHARED_ORDERS_PARTIAL } from '../lib/shared-order';
-import { CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
+import { CANCEL_ALL_WAITING_NOTICE, CANCEL_WAITING_NOTICE, cancelEligible, cancelErrorNotice, cancellationSummary } from '../lib/trade-mutations';
 import { noteOrderTraceEntry } from '../lib/order-trace';
 import { isNoTradePermissionError, noTradePermissionNotice } from '../lib/trade-permission';
-import { classifyOrderError } from '../lib/order-outcome';
+import { classifyOrderError, reconcileAfterUnknownOutcome, reportOrderError, UPDATE_UNKNOWN_GUIDANCE } from '../lib/order-outcome';
 // src/components/bottom-dock-orders.tsx — 委託 tab：成交進度圈、狀態篩選、
 // 分帳戶區段、批次刪單（arm-lock 防誤觸）；inline 改價/減量沿用
 
@@ -20,6 +21,7 @@ import {
     updateOrderPrice,
     updateOrderQty,
 } from '../lib/shioaji';
+import { changeResult, changeUnconfirmedNotice } from '../lib/change-confirm';
 import { maskAccountId, usePrivacyMode } from '../lib/privacy';
 import { notify } from '../lib/trade';
 import type { Trade } from '../lib/types/order';
@@ -48,7 +50,7 @@ import {
     usInScope,
     usScopeVisible,
 } from './bottom-dock-shared';
-import { orderStatusLabel } from '../lib/order-status-label';
+import { orderStatusLabel, tradeStatusLabel, unbookedKind } from '../lib/order-status-label';
 import { usLinkKey } from '../lib/contract-key';
 import type { AccountedUsTrade } from '../lib/types/us';
 import { fmtDec, fmtUsAvgPrice } from '../lib/us/decimal';
@@ -230,6 +232,7 @@ export function OrderEditor({
         }
         if (valid) {
             noteOrderTraceEntry([trade.order.id], 'orders tab');
+            const sentAt = Date.now();
             const req =
                 field === 'qty'
                     ? updateOrderQty(trade.order.id, remaining - n)
@@ -238,10 +241,21 @@ export function OrderEditor({
                 notify({
                     kind: 'info',
                     title: field === 'qty' ? '改量已送出' : '改價已送出',
-                    body: `${trade.contract.code} → ${n}；等待回報確認，請手動更新委託核對`,
+                    body: `${trade.contract.code} → ${n}；等待確認`,
                 });
                 onChanged();
-            }).catch((err) =>
+                void changeResult(trade, field === 'qty' ? { kind: 'qty', quantity: remaining - n } : { kind: 'price', price: n }, sentAt)
+                    .then(r => { if (r === 'unconfirmed') notify(changeUnconfirmedNotice(field === 'qty' ? '減量' : '改價', `${trade.contract.code} → ${n}`)); });
+            }).catch((err) => {
+                if (classifyOrderError(err) === 'unknown') {
+                    reportOrderError(field === 'qty' ? '改量' : '改價', err, notify, UPDATE_UNKNOWN_GUIDANCE);
+                    return;
+                }
+                if ((err as { orderRefused?: boolean } | null)?.orderRefused) {
+                    reconcileAfterUnknownOutcome(); // 清掉「改單結果待確認」
+                    notify({ kind: 'err', title: field === 'qty' ? '減量被拒' : '改價被拒', body: (err instanceof Error ? err.message : String(err)).replace(/^400\s+/, '') });
+                    return;
+                }
                 notify(isNoTradePermissionError(err) ? noTradePermissionNotice(field === 'qty' ? '改量' : '改價') : classifyOrderError(err) === 'not-sent' ? {
                     // 送出前就擋下（價格超出漲跌停、不在跳動點…）：確定沒送出，不寫「結果未知」
                     kind: 'err',
@@ -251,8 +265,8 @@ export function OrderEditor({
                     kind: 'err',
                     title: field === 'qty' ? '改量失敗或結果未知' : '改價失敗或結果未知',
                     body: `${err instanceof Error ? err.message : String(err)}；請手動更新委託確認，勿自動重送`,
-                }),
-            );
+                });
+            });
         }
         setEditing(false);
     };
@@ -270,6 +284,33 @@ export function OrderEditor({
                 if (e.key === 'Enter') submit();
             }}
         />
+    );
+}
+
+const RELEASE_CONFIRM_MS = 4_000;
+const RELEASE_GUARD_MS = 400;
+/** 結果未確認的委託：使用者到券商核對後放開它佔的股數。按兩次才生效（連點不算），
+ * 和刪單隔開，避免按錯。 */
+export function ReleaseOrderButton({ trade }: { trade: Trade }) {
+    const [armedAt, setArmedAt] = useState(0);
+    useEffect(() => {
+        if (!armedAt) return;
+        const timer = setTimeout(() => setArmedAt(0), RELEASE_CONFIRM_MS);
+        return () => clearTimeout(timer);
+    }, [armedAt]);
+    const sell = trade.order.action === 'Sell';
+    return (
+        <button
+            className={styles.releaseBtn}
+            title={`更新委託後仍沒有結果（${trade.status.msg}）。到券商確認這筆沒有成立後再按；只改這裡的計算，不會送出或刪除委託`}
+            onClick={(e) => {
+                e.stopPropagation();
+                if (!armedAt) setArmedAt(Date.now());
+                else if (Date.now() - armedAt >= RELEASE_GUARD_MS) { setArmedAt(0); releaseUnconfirmedOrder(trade); }
+            }}
+        >
+            {armedAt ? (sell ? '再按一次釋放' : '再按一次確認') : sell ? '我已核對，釋放股數' : '我已核對，不再計入'}
+        </button>
     );
 }
 
@@ -504,7 +545,8 @@ export function OrdersPane({
         setBusy({ done: 0, total: targets.length });
         const results = await cancelEligible(targets, ids => {
             noteOrderTraceEntry(ids, 'orders tab');
-            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b));
+            return cancelOrders(ids, () => setBusy(b => b ? { done: b.done + 1, total: ids.length } : b),
+                undefined, undefined, () => notify(CANCEL_ALL_WAITING_NOTICE));
         });
         setBusy(null);
         setSelected(new Set());
@@ -637,6 +679,7 @@ export function OrdersPane({
                 >
                     {cancelling === t.order.id ? '…' : 'CANCEL'}
                 </button>
+                {canReleaseOrder(t) && <ReleaseOrderButton trade={t} />}
             </>
         );
     };
@@ -673,7 +716,7 @@ export function OrdersPane({
                             <td className={styles.td}>{fillCell(t)}</td>
                             <td className={styles.td}>
                                 <span
-                                    title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                    title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                     className={
                                         styles.statusChip[statusKind(st)]
                                     }
@@ -814,7 +857,7 @@ export function OrdersPane({
                             </span>
                             <span className={styles.cardSpacer} />
                             <span
-                                title={`狀態 ${orderStatusLabel(st, t.order.ordno)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
+                                title={`${t.status.msg && unbookedKind(t) === 'unconfirmed' ? `${t.status.msg}；` : ''}狀態 ${tradeStatusLabel(t)}；原始量 ${t.order.quantity}；成交 ${t.status.deal_quantity}；取消 ${t.status.cancel_quantity}`}
                                 className={styles.statusChip[statusKind(st)]}
                             >
                                 {orderRowStatusLabel(t)}
@@ -829,6 +872,11 @@ export function OrdersPane({
                                 {actionsCell(t, false)}
                             </span>
                         </div>
+                        {unbookedKind(t) === 'unconfirmed' && (
+                            <div className={styles.cardLine}>
+                                <span className={styles.priceDualSub}>{t.status.msg}</span>
+                            </div>
+                        )}
                     </div>
                 );
     };

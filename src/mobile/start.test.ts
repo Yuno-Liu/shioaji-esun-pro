@@ -4,6 +4,7 @@ import { activityLog, trackActivity } from '../lib/activity';
 
 const m = vi.hoisted(() => ({ calls: [] as string[] }));
 vi.mock('../lib/boot', () => ({ bootstrap: () => m.calls.push('bootstrap') }));
+vi.mock('../lib/contract-refresh', () => ({ startContractRefresh: () => m.calls.push('contractRefresh') }));
 vi.mock('../lib/risk', () => ({
     getRiskSettings: () => ({ confirmManualOrders: true }),
     setRiskSettings: () => undefined,
@@ -26,7 +27,7 @@ describe('startMobile', () => {
 
     it('secure：字級預設在 initTheme 之後、bootstrap 之前', () => {
         startMobile(true);
-        expect(m.calls).toEqual(['initTheme', 'fontDefault', 'bootstrap']);
+        expect(m.calls).toEqual(['initTheme', 'fontDefault', 'contractRefresh', 'bootstrap']);
     });
 });
 
@@ -77,7 +78,7 @@ describe('startMobile — 清除桌面 Agent 活動紀錄', () => {
         const boom = () => { throw new Error('SecurityError'); };
         vi.stubGlobal('localStorage', { getItem: boom, setItem: boom, removeItem: boom });
         expect(() => startMobile(true)).not.toThrow();
-        expect(m.calls).toEqual(['initTheme', 'fontDefault', 'bootstrap']);
+        expect(m.calls).toEqual(['initTheme', 'fontDefault', 'contractRefresh', 'bootstrap']);
     });
 
     it('沒有 localStorage（非瀏覽器環境）時照常啟動', () => {

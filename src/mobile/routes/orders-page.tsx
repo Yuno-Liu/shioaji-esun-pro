@@ -1,7 +1,7 @@
 // src/mobile/routes/orders-page.tsx — 委託（規格 §6.5、§7.3）
 //
 // - 資料：useTradingState().trades（AccountedTrade，每列帶帳戶）；不自行輪詢（規格 §9.1）。
-// - 分頁：[未成交 N]（ACTIVE_ORDER_STATUSES 且剩餘量 > 0，部分成交仍有剩餘也在這裡）［已成交］（同桌面：status Filled）［全部］
+// - 分頁：[未成交 N]（仍可能在場上且剩餘量 > 0，部分成交仍有剩餘也在這裡）［已成交］（同桌面：status Filled）［全部］
 //   ［成交］（目前委託資料中的逐筆成交 status.deals，附合計）；帳戶篩選「全部」或單一帳戶。最新在前；「全部」時未成交置頂。
 // - 商品一律「名稱為主、代碼為次」（TradeInstrument／TradeName；名稱來源與查詢次數見 lib/contract-names.ts）。
 // - 委託列（OrderLines）：類別徽章、成交均價、成交進度條、已取消／原始委託量、券商訊息；點列開啟委託明細面板

@@ -1,6 +1,7 @@
 // fork：下單面板切回買進時不再把融券靜默改成現股 — 融券買進＝回補，送出
 // order_cond 'ShortSelling'，確認視窗寫「融券買進」；借券類買進明確擋下並說明。
 // 資料全為合成。
+import '../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';

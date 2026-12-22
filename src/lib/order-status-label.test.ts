@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
+import { hasOrderNo, orderStatusLabel, orderStatusWithNumber, tradeStatusLabel } from './order-status-label';
+import { bookNo, otherBookNo } from './shared-order';
 
 it('every broker status has a Chinese label', () => {
     const labels = (['Cancelled', 'Filled', 'PartFilled', 'Inactive', 'Failed', 'PendingSubmit', 'PreSubmitted', 'Submitted'] as const).map(s => orderStatusLabel(s));
@@ -10,8 +11,22 @@ it('every broker status has a Chinese label', () => {
 it('a reservation with a real order number is placed, without one still reserved', () => {
     expect(orderStatusLabel('PreSubmitted', 'v000F')).toBe('已委託');
     for (const ordno of [undefined, null, '', '     ', '00000']) expect(orderStatusLabel('PreSubmitted', ordno)).toBe('預約中');
+    // the order's own id in the ordno field is not a number yet
+    expect(orderStatusLabel('PreSubmitted', 'FF0001', 'FF0001')).toBe('預約中');
+    expect(tradeStatusLabel({ status: { status: 'PreSubmitted' }, order: { id: 'FF0001', ordno: 'FF0001' } })).toBe('預約中');
     expect(orderStatusLabel('PendingSubmit', 'v000F')).toBe('送出中');
     expect(orderStatusWithNumber({ status: { status: 'PreSubmitted' }, order: { seqno: '003627', ordno: 'v000F' } })).toBe('已委託 #003627');
+});
+
+it('fork: an E.SUN order uses its book number as the id, and that is a real number', () => {
+    expect(hasOrderNo('C0001', 'C0001')).toBe(true);
+    expect(orderStatusLabel('PreSubmitted', 'C0001', 'C0001')).toBe('已委託');
+    expect(bookNo({ id: 'C0001', ordno: 'C0001' })).toBe('C0001');
+    expect(otherBookNo({ id: 'C0001', ordno: 'C0001' }, 'C0002')).toBe(true);
+    // a SinoPac id in the ordno field still is not a number
+    expect(hasOrderNo('FF0001', 'FF0001')).toBe(false);
+    expect(bookNo({ id: 'FF0001', ordno: 'FF0001' })).toBe('');
+    expect(otherBookNo({ id: 'FF0001', ordno: 'FF0001' }, 'v000F')).toBe(false);
 });
 
 it('order feedback reads 「送出中 #003627」, not the raw broker status', () => {

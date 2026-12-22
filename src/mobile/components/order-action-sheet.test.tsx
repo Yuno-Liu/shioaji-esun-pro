@@ -60,6 +60,7 @@ import {
     ORDER_ACTION_TEXT,
     orderActionAvailability,
     OrderActionSheet,
+    isWorkingTrade,
     orderTimeText,
     priceProblem,
     qtyReduction,
@@ -135,6 +136,15 @@ describe('純函式', () => {
         expect(newRemainingProblem(5, 5)).toContain('全部取消請使用刪單');
         expect(newRemainingProblem(0, 5)).not.toBeNull();
         expect(newRemainingProblem(1.5, 5)).not.toBeNull();
+    });
+
+    it('送單結果不明但有編號的委託算未成交（可刪單）；真的被拒、空白佔位列不算', () => {
+        const unknown = trade('u1', { status: { status: 'Inactive', status_code: '74010', msg: '處理中, 請再確認委託狀態' } });
+        expect(isWorkingTrade(unknown)).toBe(true);
+        expect(isWorkingTrade(trade('u2', { status: { status: 'Inactive', status_code: '', msg: '' } }))).toBe(false);
+        expect(isWorkingTrade(trade('u3', { status: { status: 'Failed', status_code: '88', msg: '風控拒絕' } }))).toBe(false);
+        expect(isWorkingTrade(trade('u4', { status: { status: 'PartFilled', deal_quantity: 2 } }))).toBe(true);
+        expect(isWorkingTrade(trade('u5', { status: { status: 'Submitted', deal_quantity: 5 } }))).toBe(false);
     });
 
     it('checks price tick, stock limits, unchanged price and E.SUN ROD-limit rule', () => {

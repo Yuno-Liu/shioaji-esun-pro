@@ -274,6 +274,12 @@ export function selectAccount(account: Account) {
         next.selectedIntl = account;
     }
     state = { ...state, ...next };
+    // Chosen while the mode is unknown: it must not be undone by the choice
+    // remembered from before once the mode turns out to be simulation again.
+    if (simulationSelection && knownServerInfo()?.simulation === undefined) {
+        const type = account.account_type === 'S' ? 'stock' : account.account_type === 'F' ? 'futures' : 'intl';
+        simulationSelection = { ...simulationSelection, [type]: keyOf(account) };
+    }
     persistSelection();
     emit();
 }

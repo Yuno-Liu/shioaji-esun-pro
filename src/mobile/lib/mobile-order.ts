@@ -19,6 +19,7 @@ import { accountConfirmLabel, requestOrderConfirm } from '../../lib/order-confir
 import { captureDisplayedRoute, esunStockLegProblem, routeConfirmNote } from '../../lib/order-route';
 import { checkOrderAllowed } from '../../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../../lib/server-info-store';
+import { unknownOrderId } from '../../lib/order-refusal';
 import { placeFuturesOrder, placeStockOrder } from '../../lib/shioaji';
 import { assertTradingLive, OrderConfirmCancelled } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -206,8 +207,8 @@ async function submitGuarded(input: MobileOrderInput, guards: MobileOrderGuards)
         settle(trade?.order?.id);
         return trade;
     } catch (err) {
-        // 確定沒送出才放掉佔量；結果未知時保留一段時間
-        settle(isNotStarted(err) ? null : undefined);
+        // 確定沒送出才放掉佔量；結果未知時保留一段時間（有委託編號就交給那一列，不重複佔）
+        settle(isNotStarted(err) ? null : unknownOrderId(err));
         throw err;
     }
 }

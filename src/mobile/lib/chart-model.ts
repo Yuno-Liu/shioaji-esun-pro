@@ -5,7 +5,7 @@
 import { isUnidentified, orderRowId } from '../../lib/shared-order';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
-import { ACTIVE_ORDER_STATUSES, type AccountedTrade } from '../../lib/types/order';
+import type { AccountedTrade } from '../../lib/types/order';
 import type { AccountedPosition } from '../../lib/types/portfolio';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { formatNumber } from './num-format';
@@ -39,12 +39,11 @@ interface WorkingLimitOrder {
     remaining: number;
 }
 
-/** 目前商品、仍在工作中、有剩餘量的限價委託（市價單沒有價位可畫） */
+/** 目前商品、仍可能在場上（含結果不明但有編號的）、有剩餘量的限價委託（市價單沒有價位可畫） */
 function workingLimitOrders(orderableCode: string, trades: readonly AccountedTrade[]): WorkingLimitOrder[] {
     const out: WorkingLimitOrder[] = [];
     for (const t of trades) {
         if ((t.contract.target_code || t.contract.code) !== orderableCode) continue;
-        if (!ACTIVE_ORDER_STATUSES.has(t.status.status)) continue;
         if (t.order.price_type !== 'LMT') continue;
         const remaining = remainingWorkingOrderQuantity(t);
         if (remaining <= 0) continue;

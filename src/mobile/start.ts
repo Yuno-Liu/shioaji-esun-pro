@@ -7,6 +7,7 @@
 // 3) 清除桌面 Agent 的活動紀錄（localStorage 'sj-agent-activity-v1'）：手機平倉與全部刪單經 lib/trade.ts
 //    會把委託內容寫進去，手機沒有任何介面讀它。只清紀錄，不動 'sj-agent-observe'（與桌面共用的觀察開關）。
 // 4) 只有 secure context 才 bootstrap()：web 模式會檢查 /api/v1/health → 啟動交易狀態（含行情串流）→ 訂閱委託回報。
+//    在它之前先 startContractRefresh()：商品異動（期貨夜盤前換參考價與漲跌停）時重讀手機用到的商品。
 //    非 secure context 不建立任何連線，由 SecureContextGate 顯示 HTTPS 說明。
 //
 // 刻意不呼叫（規格 §12）：startTriggerEngine、startBracketRuntime、startOddSpreadService、
@@ -14,6 +15,7 @@
 
 import { clearActivity } from '../lib/activity';
 import { bootstrap } from '../lib/boot';
+import { startContractRefresh } from '../lib/contract-refresh';
 import { getRiskSettings, setRiskSettings, subscribeRiskSettings } from '../lib/risk';
 import { initTheme } from '../lib/theme-store';
 import { applyMobileFontDefault } from './lib/font-default';
@@ -56,5 +58,7 @@ export function startMobile(secure: boolean): void {
     applyMobileFontDefault();
     pinManualOrderConfirm();
     clearAgentActivityLog();
-    if (secure) bootstrap();
+    if (!secure) return;
+    startContractRefresh();
+    bootstrap();
 }

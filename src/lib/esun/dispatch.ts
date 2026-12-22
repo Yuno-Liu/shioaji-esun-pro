@@ -167,7 +167,7 @@ export function placeEsunStockOrder(
         },
     }).then(trade => {
         // 回報先到時，委託列沒有當沖先賣旗標：同永豐路徑記下條件（閃電的現沖回補量、日虧上限的平倉判斷用）
-        noteStockOrderConditions(account, { seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
+        noteStockOrderConditions(account, { id: trade.order?.id, seqno: trade.order?.seqno, ordno: trade.order?.ordno }, order);
         return observeTradeResponse(trade, account);
     });
 }

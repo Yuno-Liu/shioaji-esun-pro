@@ -37,7 +37,6 @@ import { useEsunOrderMeta, type EsunOrderMeta } from '../../lib/esun/account-det
 import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/order-mapping';
 import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
-import { orderStatusLabel } from '../../lib/order-status-label';
 import { usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
@@ -45,11 +44,11 @@ import { assertTradingLive, notify } from '../../lib/trade';
 import { CANCEL_WAIT_MS, CANCEL_WAITING_NOTICE, cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
 import { useTradingState } from '../../lib/trading-state';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
-import { ACTIVE_ORDER_STATUSES, type AccountedTrade, type FuturesPriceType, type Trade } from '../../lib/types/order';
+import { type AccountedTrade, type FuturesPriceType, type Trade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
 import { roundToTick, stepPrice } from '../../lib/utils/ticksize';
-import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
+import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { instrumentText, useContractName } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
@@ -139,9 +138,9 @@ export function findTradeRow<T extends Trade>(trades: readonly T[], rowId: strin
     return hits.length > 1 && isSharedOrder(hits[0]!) ? null : hits[0] ?? null;
 }
 
-/** 「未成交」＝ACTIVE_ORDER_STATUSES 且剩餘量 > 0（部分成交仍有剩餘的委託也算） */
+/** 「未成交」＝仍可能在場上且剩餘量 > 0（部分成交仍有剩餘的、送單結果不明但有編號的也算，都可以刪單）；與分頁徽章同一條規則 */
 export function isWorkingTrade(trade: Trade): boolean {
-    return ACTIVE_ORDER_STATUSES.has(trade.status.status) && remainingWorkingOrderQuantity(trade) > 0;
+    return remainingWorkingOrderQuantity(trade) > 0;
 }
 
 export function isFuturesTrade(trade: Pick<Trade, 'contract'>): boolean {
@@ -366,7 +365,7 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
                     成交 {fmtInt(trade.status.deal_quantity)} · 剩餘 {fmtInt(remaining)}
                 </span>
                 {avg && <span className={styles.sub} data-testid='order-avg'>均價 {avg}</span>}
-                <span className={styles.status}>{orderStatusLabel(trade.status.status, trade.order.ordno)}</span>
+                <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
             </span>
             {(progress.filled > 0 || progress.cancelled > 0) && (
                 <span className={styles.line}>
