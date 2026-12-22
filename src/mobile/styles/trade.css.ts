@@ -395,6 +395,8 @@ export const chartOverlay = style({
     alignItems: 'center',
     justifyContent: 'center',
     gap: SPACE.s2,
+    paddingInline: SPACE.s4,
+    textAlign: 'center',
     color: vars.color.mutedForeground,
     ...TEXT.callout,
     pointerEvents: 'none',
