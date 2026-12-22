@@ -139,7 +139,7 @@ import {
 import { reloadChartIntervalPrefsForTest, setChartBucketAnchor } from '../../lib/chart-interval';
 import type { ChartPeriod } from '../lib/chart-ranges';
 import { resetChartLogScaleForTest, setChartLogScale } from '../lib/chart-log-scale';
-import { getLimitRange, resetLimitRangeForTest } from '../lib/chart-limit-range';
+import { getLimitRange, resetLimitRangeForTest, setLimitRange } from '../lib/chart-limit-range';
 import { resetLineFlowForTest } from '../lib/line-flow';
 import { resetLineIndicatorSettingsForTest, setLineIndicatorSettings } from '../lib/line-indicators';
 import { getMobileDeviceSettings, MOBILE_DEVICE_SETTINGS_KEY, resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
@@ -1969,5 +1969,44 @@ describe('N 分 K 起算點、自訂週期、對數座標', () => {
         await act(async () => { byTestId('chart-period-input')[0]!.props.onChange({ target: { value: '3' } }); });
         await act(async () => { byTestId('chart-period-add')[0]!.props.onClick(); });
         expect(onPeriodChange).toHaveBeenCalledWith('3m');
+    });
+});
+
+describe('選擇權走勢的參考價與漲跌停跟著圖上的時段（上游 #659）', () => {
+    const REF_LINE: PriceLineSpec = { key: 'reference', price: 1070, kind: 'reference', label: '參考' };
+    const bars = (at: string) => ({ ...KBARS, datetime: [`${at}:01:00`, `${at}:02:00`] });
+    const show = async (security_type: 'OPT' | 'FUT') => {
+        const c = { ...contract, code: 'TXO1', security_type, exchange: 'TAIFEX', category: security_type === 'OPT' ? 'TXO' : 'TXF', underlying_kind: 'I', update_date: '2026/11/05' } as ContractInfo;
+        await act(async () => {
+            view = create(createElement(TradeChart, { code: 'TXO1', contract: c, period: 'line', lines: [REF_LINE] }), { createNodeMock: nodeMock });
+        });
+        await tick(50);
+    };
+    const drawn = () => mainSeries().priceLines.map(l => l.opts.price);
+    const styles = () => (mainSeries() as unknown as { applyOptions: ReturnType<typeof vi.fn> }).applyOptions.mock.calls.map(c => c[0] as { baseValue?: { price: number }; topLineColor?: string }).filter(o => o.baseValue).at(-1);
+
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] }); setLimitRange(true); });
+
+    it('日盤的圖：有參考線、漲跌停範圍與漲跌色基準', async () => {
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 2));
+        m.fetchChartHistory.mockResolvedValue(bars('2026-11-05 09'));
+        await show('OPT');
+        expect(drawn()).toEqual(expect.arrayContaining([1070, 1175, 963]));
+        expect(byTestId('chart-range-badge')).toHaveLength(1);
+        expect(styles()).toMatchObject({ baseValue: { price: 1070 }, topLineColor: '#f00' });
+    });
+
+    it('夜盤的圖：都沒有，線為中性色；期貨照舊', async () => {
+        vi.setSystemTime(Date.UTC(2026, 10, 5, 8));
+        m.fetchChartHistory.mockResolvedValue(bars('2026-11-05 15'));
+        await show('OPT');
+        expect(byTestId('chart-range-badge')).toHaveLength(0);
+        expect(styles()).toMatchObject({ baseValue: { price: 0 }, topLineColor: '#888' });
+        for (const p of [1070, 1175, 963]) expect(drawn()).not.toContain(p); // 只剩當日最高、最低
+        await unmount();
+        m.allSeries.length = 0;
+        await show('FUT');
+        expect(drawn()).toEqual(expect.arrayContaining([1070, 1175, 963]));
+        expect(byTestId('chart-range-badge')).toHaveLength(1);
     });
 });

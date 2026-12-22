@@ -21,6 +21,7 @@ import { useBookLock } from '../../hooks/use-book-lock';
 import { useQuote } from '../../hooks/use-stream';
 import { hasMarketLevel } from '../../lib/contract-market';
 import { displayBook } from '../../lib/display-book';
+import { sessionReference } from '../../lib/limit-state';
 import { LOCK_LABEL, TRIAL_WORD } from '../../lib/market-order-text';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { SseTick } from '../../lib/types/market';
@@ -200,8 +201,8 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
     if (tick && !tick.simtrade) lastReal.current = { code, oddLot, tick };
     const realTick = lastReal.current?.code === code && lastReal.current.oddLot === oddLot ? lastReal.current.tick : undefined;
     // 價位著色的基準：同一串流的參考價（現價 − 漲跌；試撮 tick 也帶同一個參考），與五檔同一個交易日；
-    // 盤前或跨夜時合約已換成新交易日的參考價，不拿它比前一日的五檔。推不出時才用合約參考價
-    const reference = tickQuoteRef(tick) ?? tickQuoteRef(realTick) ?? contract?.reference;
+    // 盤前或跨夜時合約已換成新交易日的參考價，不拿它比前一日的五檔。推不出時才用合約參考價（選擇權夜盤沒有，不著色）
+    const reference = tickQuoteRef(tick) ?? tickQuoteRef(realTick) ?? (contract && sessionReference(contract));
     // 下單面板內嵌也顯示（設計規格 §7.3、§7.4-11）
     const innerOuter = innerOuterRatio(realTick);
     const bidAsk = splitPercent(book.bidTotal, book.askTotal);

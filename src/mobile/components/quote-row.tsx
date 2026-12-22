@@ -23,6 +23,7 @@
 import { ArrowLeftRight } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import type { PriceQuoteState } from '../../hooks/use-stream';
+import { sessionReference } from '../../lib/limit-state';
 import { useThemeSettings } from '../../lib/theme-store';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
@@ -95,6 +96,7 @@ function derivedRef(close: number | undefined, chg: number | undefined): number 
  * 不使用 tick.pct_chg（股票與期權串流的單位不同），一律由漲跌與參考價推算。
  * 參考價跟著報價自己推（同桌面 quote-board、watch-sort）：盤前或跨夜時合約已換成新交易日的參考價，
  * 成交與快照卻還是前一日的——tick 的漲跌幅分母用 現價 − price_chg；只有快照的列直接用快照的 change_price／change_rate。
+ * 選擇權夜盤的合約參考價是日盤的（lib/limit-state sessionReference），推不出來時就不算漲跌。
  * 試撮時價格維持試撮價（列上有徽章），總量改用上一筆真實成交（lastRealTick）或快照的 total_volume（試撮 tick 的量不是成交）。
  */
 export function rowQuoteView(
@@ -111,7 +113,7 @@ export function rowQuoteView(
     let pct: number | undefined;
     if (tick?.price_chg) {
         chg = Number(tick.price_chg);
-        ref = derivedRef(close, chg) ?? pos(contract.reference);
+        ref = derivedRef(close, chg) ?? pos(sessionReference(contract) ?? undefined);
     } else if (index) {
         ref = Number(index.reference);
         chg = Number(index.close) - ref;
@@ -121,7 +123,7 @@ export function rowQuoteView(
         ref = derivedRef(close, chg);
         pct = Number.isFinite(snapshot.change_rate) ? snapshot.change_rate : undefined;
     } else {
-        ref = pos(contract.reference);
+        ref = pos(sessionReference(contract) ?? undefined);
         chg = close !== undefined && ref ? close - ref : undefined;
     }
     if (pct === undefined) pct = chg !== undefined && ref ? (chg / ref) * 100 : snapshot?.change_rate;

@@ -85,6 +85,7 @@ import {
     type UTCTimestamp,
 } from 'lightweight-charts';
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { resumeLinked } from '../lib/resume-gate';
@@ -110,7 +111,7 @@ import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
 import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
-import { dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
+import { contractForWindow, dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
 import { capBars, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
     indicatorLabel,
@@ -334,7 +335,28 @@ function ReadoutLine({ store, onClose }: { store: ReadoutStore; onClose: () => v
     );
 }
 
-export function TradeChart({ code, contract, period, lines, onPeriodChange, usExtended = false }: TradeChartProps) {
+/** 走勢基準線的樣式：沒有參考價時線為中性色、不填色 */
+function baselineOptions(price: number, c: ChartColors) {
+    const has = price > 0;
+    return {
+        baseValue: { type: 'price' as const, price: has ? price : 0 },
+        topLineColor: has ? c.up : c.text,
+        topFillColor1: has ? c.upVol : 'transparent',
+        bottomLineColor: has ? c.down : c.text,
+        bottomFillColor2: has ? c.downVol : 'transparent',
+    };
+}
+
+export function TradeChart({ code, contract: listed, period, lines: givenLines, onPeriodChange, usExtended = false }: TradeChartProps) {
+    /** 選擇權走勢目前畫的時段（台北牆鐘秒數）：漲跌停與參考價跟著圖上的時段，不是現在幾點 */
+    const [optionWindow, setOptionWindow] = useState<number | null>(null);
+    const { known: valuesKnown } = useSessionValues(listed);
+    const contract = useMemo(
+        () => contractForWindow(listed, period === 'line' ? optionWindow : null),
+        [listed, period, optionWindow, valuesKnown], // eslint-disable-line react-hooks/exhaustive-deps
+    );
+    const hideReference = contract.security_type === 'OPT' && !(contract.reference > 0);
+    const lines = useMemo(() => (hideReference ? givenLines.filter(l => l.kind !== 'reference') : givenLines), [givenLines, hideReference]);
     const theme = useThemeSettings();
     const themeK = themeKey(theme);
     const colors = useMemo(() => getChartColors(theme), [themeK]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -458,7 +480,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         const minutes = periodDef(period).minutes;
         const isIndex = ct.security_type === 'IND';
         // 指數沒有跳動單位：價格軸固定兩位、minMove 0.01（tickSizeFor 對 IND 會套股票級距，23,456.78 會變成整數）
-        const precision = isIndex ? 2 : tickDecimals(tickSizeFor(ct, ct.reference > 0 ? ct.reference : 1));
+        const precision = isIndex ? 2 : tickDecimals(tickSizeFor(ct, listed.reference > 0 ? listed.reference : 1));
         const priceFormat = { type: 'price' as const, precision, minMove: Number((10 ** -precision).toFixed(precision)) };
         /** 走勢且開啟漲跌停範圍、商品有正數漲跌停 */
         const limitActive = () => isLine && limitOnRef.current && hasLimitRange(contractRef.current);
@@ -632,15 +654,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             const next = live > 0 ? live : usLineReference(code, contractRef.current, day) ?? NaN;
             if (next === usRef || (Number.isNaN(next) && Number.isNaN(usRef))) return;
             usRef = next;
-            const has = next > 0;
             try {
-                main.applyOptions({
-                    baseValue: { type: 'price', price: has ? next : 0 },
-                    topLineColor: has ? c.up : c.text,
-                    topFillColor1: has ? c.upVol : 'transparent',
-                    bottomLineColor: has ? c.down : c.text,
-                    bottomFillColor2: has ? c.downVol : 'transparent',
-                });
+                main.applyOptions(baselineOptions(next, c));
             } catch { /* 舊版選項 */ }
             if (vol) vol.setData(bars.map(volPoint));
         };
@@ -1202,6 +1217,8 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             axisSeries.setData(pts);
             axisStart = win.start;
         };
+        const noteWindow = () => { if (ct.security_type === 'OPT') setOptionWindow(win?.start ?? null); };
+        noteWindow();
         /** 走勢：可見範圍＝整個時段（含右側未到的空白） */
         const fitSession = () => {
             if (axisStart === null) return;
@@ -1218,6 +1235,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 const nextWin = pickIntradayWindow(mk.kind, raw.map(b => b.time), 'auto', mk.now());
                 if (!win || win.start !== nextWin.start) live = []; // 換時段：舊時段的即時點不帶過去
                 win = nextWin;
+                noteWindow();
                 next = intradayBars(raw, nextWin, CLOSE_GRACE);
             } else {
                 next = aggregate(raw, minutes, 0, label => mk.labelTime(label, minutes));
@@ -1278,6 +1296,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                         if (cancelled || mode === 'refresh') return false;
                         // 走勢載入失敗時仍以目前時段接即時成交
                         if (isLine && !win) win = sessionWindowFor(mk.kind, mk.now());
+                        noteWindow();
                         applySessionAxis();
                         syncUsBase();
                         fitSession();
@@ -1600,9 +1619,15 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
 
     // 走勢的參考價基準線：合約資訊晚到或更新時套用，不必重建圖表（美股的基準線在圖表 effect 內依時段交易日決定）
     useEffect(() => {
-        if (!isLine || us || !mainRef.current || !(reference > 0)) return;
+        if (!isLine || us || !mainRef.current) return;
+        // 選擇權換到夜盤的圖：沒有參考價，改中性色；換回日盤再上色
+        if (secType === 'OPT') {
+            mainRef.current.applyOptions(baselineOptions(reference, colorsRef.current));
+            return;
+        }
+        if (!(reference > 0)) return;
         mainRef.current.applyOptions({ baseValue: { type: 'price', price: reference } });
-    }, [isLine, reference, chartGen]);
+    }, [isLine, reference, chartGen]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 指數沒有 tick 串流：用 quote_idx 更新最後一根
     const index = useQuote(secType === 'IND' ? code : null, { narrow: true })?.index;
