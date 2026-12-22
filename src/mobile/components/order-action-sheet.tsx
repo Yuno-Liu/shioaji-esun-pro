@@ -24,7 +24,8 @@
 // - 改價／減量 HTTP 成功只代表有收到：先通知「已送出，等待確認」，再由 notifyAmendResult 在背景看委託列與回報
 //   （lib/change-confirm.ts），通知已生效／委託已無未成交量／結果未知。不綁元件生命週期（面板關閉、換頁後仍通知），
 //   也不影響 runner 的鎖。減量等待結果期間同一筆不能再減量（'qtyConfirm'：減少量由剩餘量換算，委託列還沒更新時
-//   會重複減），改價與刪單照常；有結果、出錯或超過 AMEND_RESULT_MAX_MS 都解除。被拒的原因由回報通知（toast-host 的 onOrderEvent），這裡不重複發。
+//   會重複減），改價與刪單照常。有結果（已生效、被拒、委託已結束）就解除；結果未知時保留到看到取消量改變、
+//   委託已無未成交量，或送出成功後 AMEND_RESULT_MAX_MS（untilQtyChanged）。被拒的原因由回報通知（toast-host 的 onOrderEvent），這裡不重複發。
 // - 面板開啟期間該委託已不在未成交（成交或已刪）時，顯示「此委託已不在未成交」並停用所有動作。
 // - OrderLines（委託頁列、本面板摘要共用）：商品（TradeInstrument：名稱為主、代碼為次；名稱來源見 lib/contract-names.ts）、
 //   類別徽章、成交均價、成交進度條、已取消／原始委託量、券商訊息（遮蔽身分證號）。
@@ -36,7 +37,7 @@ import { Minus, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { mutationErrorNotice, isEsunReservationTrade } from '../../components/esun-order-meta';
 import { useTradingLive } from '../../hooks/use-stream';
-import { changeResult } from '../../lib/change-confirm';
+import { changeResult, type ChangeResult } from '../../lib/change-confirm';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { useEsunOrderMeta, type EsunOrderMeta } from '../../lib/esun/account-details';
 import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/order-mapping';
@@ -48,7 +49,7 @@ import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
 import { CANCEL_WAIT_MS, CANCEL_WAITING_NOTICE, cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
-import { getTradingState, useTradingState } from '../../lib/trading-state';
+import { getTradingState, subscribeTradingState, useTradingState } from '../../lib/trading-state';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import { type AccountedTrade, type FuturesPriceType, type Trade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
@@ -93,7 +94,7 @@ export const ORDER_ACTION_TEXT = {
     slow: '處理超過 20 秒仍未完成：結果未確認，請到委託頁核對，勿重送（可關閉此面板）',
     unsettled: '這筆委託上一次的改價／減量／刪單仍在處理，結果未確認，請到委託頁核對，勿重送',
     amendUnsettled: '這筆委託上一次的改價／減量還沒有結果，請勿重送；仍可刪單',
-    qtyConfirming: '上一次減量還在確認結果，請稍候；刪單不受影響',
+    qtyConfirming: '上一次減量的結果還沒確認，請先按「更新」核對剩餘量（最久停用約 1 分鐘）；刪單不受影響',
     cancelWaiting: '正在等改價／減量的結果，刪單尚未送出',
 } as const;
 
@@ -102,10 +103,10 @@ export const ORDER_ACTION_SLOW_MS = 20_000;
 
 /** 改價與減量同一類；刪單另計（改單還沒結果時仍可刪單，刪單還沒結果時什麼都不能送） */
 type MutationKind = 'amend' | 'cancel';
-/** qtyConfirm：減量 HTTP 已成功、還在確認結果（只擋下一次減量，不影響改單與刪單的判斷） */
+/** qtyConfirm：減量 HTTP 已成功、結果還沒確認（只擋下一次減量，不影響改單與刪單的判斷） */
 type UnsettledKind = MutationKind | 'qtyConfirm';
 
-/** 等待改價／減量結果的上限：更新委託的查詢可能卡住沒有逾時，超過就當結果未知，不讓減量一直停用 */
+/** 等待改價／減量結果的上限：更新委託的查詢可能卡住沒有逾時，超過就當結果未知。結果未知時，減量也停用到這個時間為止 */
 export const AMEND_RESULT_MAX_MS = 60_000;
 
 // 已送出但尚未結束的操作（依類別＋委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，避免重送。
@@ -524,7 +525,7 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
  * 改價／減量送出後確認真的有改到，並通知結果。模組層函式：面板關閉、換頁後仍會通知；絕不 reject。
  * before＝送出前的委託列；since＝送出前的時間；change.quantity 是減少量。
  */
-async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<void> {
+async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<ChangeResult> {
     const label = change.kind === 'price' ? '改價' : '減量';
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 確認過程出錯或卡住＝不知道有沒有改到
@@ -533,21 +534,47 @@ async function notifyAmendResult(before: Trade, change: MutationIntent, since: n
         new Promise<'unconfirmed'>(resolve => { timer = setTimeout(() => resolve('unconfirmed'), AMEND_RESULT_MAX_MS); }),
     ]);
     clearTimeout(timer);
-    if (result === 'refused') return; // 被拒的回報已由 toast-host 通知（帶原因）
+    if (result === 'refused') return result; // 被拒的回報已由 toast-host 通知（帶原因）
     if (result === 'unconfirmed') {
         notify({ kind: 'err', title: `${label}結果未知`, body: `${what}：沒有看到${label}結果，請到委託頁按「更新」核對，勿重送` });
-        return;
+        return result;
     }
     // confirmed 也包含委託已結束（全部成交、已刪單）：不能說成已生效
     const row = findTradeRow(getTradingState().trades, orderRowId(before));
     if (row && isWorkingTrade(row)) {
         notify({ kind: 'ok', title: `${label}已生效`, body: what });
-        return;
+        return result;
     }
     notify({
         kind: 'info',
         title: `${label}結果：委託已無未成交量`,
         body: `${what}：${row ? `委託目前為「${orderRowStatusLabel(row)}」，` : ''}無法判斷${label}是否生效，請看委託列`,
+    });
+    return result;
+}
+
+/** 減量結果未知之後：等到委託列的取消量改變、已無未成交量，或到了 deadline。看交易狀態的發布，不輪詢；一定會 resolve */
+function untilQtyChanged(before: Trade, deadline: number): Promise<void> {
+    const rowId = orderRowId(before);
+    const changed = () => {
+        try {
+            const row = findTradeRow(getTradingState().trades, rowId);
+            return !!row && (!isWorkingTrade(row) || row.status.cancel_quantity !== before.status.cancel_quantity);
+        } catch {
+            return false; // 在交易狀態的發布流程內執行：不可拋錯影響其他訂閱者
+        }
+    };
+    const wait = Math.min(AMEND_RESULT_MAX_MS, deadline - Date.now());
+    if (wait <= 0 || changed()) return Promise.resolve();
+    return new Promise(resolve => {
+        let off = () => {};
+        const done = () => {
+            clearTimeout(timer);
+            off();
+            resolve();
+        };
+        const timer = setTimeout(done, wait);
+        off = subscribeTradingState(() => { if (changed()) done(); });
     });
 }
 
@@ -853,7 +880,7 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                         const what = `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}`;
                         const sentAt = Date.now();
                         void runner.run('改量', () => {
-                            // 上一次減量還在確認：剩餘量可能是舊的，再送會重複減
+                            // 上一次減量的結果還沒確認：剩餘量可能是舊的，再送會重複減
                             if (isUnsettled('qtyConfirm', rowId)) return Promise.reject(notStarted(ORDER_ACTION_TEXT.qtyConfirming));
                             const p = newRemainingProblem(n, now);
                             if (p) return Promise.reject(notStarted(p));
@@ -861,7 +888,10 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                         }, () => {
                             // 同步接手：runner 的 amend 鎖在這之後才解除，中間沒有空窗
                             const confirmed = trackUnsettled('qtyConfirm', rowId);
-                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what).finally(confirmed);
+                            const deadline = Date.now() + AMEND_RESULT_MAX_MS;
+                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what)
+                                .then(result => (result === 'unconfirmed' ? untilQtyChanged(before, deadline) : undefined))
+                                .finally(confirmed);
                             notify({ kind: 'info', title: '減量已送出', body: `${what}；等待確認` });
                         }, { gated: true });
                     }}

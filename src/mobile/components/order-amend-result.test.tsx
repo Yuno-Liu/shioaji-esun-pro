@@ -12,12 +12,14 @@ const m = vi.hoisted(() => ({
     updateQty: vi.fn(),
     cancelOrder: vi.fn(),
     reconcile: vi.fn(async (): Promise<void> => undefined),
+    listeners: new Set<() => void>(),
     report: null as ((r: unknown) => void) | null,
 }));
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => ({ trades: m.trades }),
     getTradingState: () => ({ trades: m.trades }),
     reconcileOrdersOnce: m.reconcile,
+    subscribeTradingState: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; },
 }));
 vi.mock('../../lib/stream', async original => ({
     ...await original<object>(),
@@ -251,22 +253,86 @@ describe.each([['永豐', sinopac], ['玉山', esun]])('%s：減量等待確認�
         expect(slide().props.disabled).toBe(false);
     });
 
-    it.each<[string, () => void, number]>([
-        ['未確認', () => undefined, 30_000],
-        ['確認過程拋錯', () => { m.trades = [{ get order(): never { throw new Error('壞資料'); } }]; }, 1_000],
-        ['更新委託卡住沒有回應', () => { m.reconcile.mockReturnValue(new Promise(() => undefined)); }, AMEND_RESULT_MAX_MS],
-    ])('%s：通知結果未知並恢復減量', async (_name, setup, ms) => {
-        const { trades } = m;
-        await send('qty');
-        await act(async () => { closeOrderAction(); });
-        await act(async () => { view!.unmount(); }); // 壞資料只給確認流程看，不讓畫面渲染
-        setup();
-        await vi.advanceTimersByTimeAsync(ms);
-        m.trades = trades;
-        expect(titles()).toEqual(['減量已送出', '減量結果未知']);
+    // 最後一次減量之後還有沒有鎖：重新掛載面板看滑動鈕，並實際滑一次
+    const qtyLocked = async () => {
+        await act(async () => { view?.unmount(); });
         await act(async () => { view = create(createElement(OrderActionSheet)); });
         await open('qty');
-        await type('order-action-qty', '2');
+        await type('order-action-qty', '1');
+        const { disabled, disabledReason } = slide().props;
+        if (disabled) expect(disabledReason).toBe(ORDER_ACTION_TEXT.qtyConfirming);
+        return disabled as boolean;
+    };
+    const publish = (trades: unknown[]) => act(async () => { m.trades = trades; [...m.listeners].forEach(l => l()); });
+    const badRow = { get order(): never { throw new Error('壞資料'); } };
+
+    it.each<[string, () => void, number]>([
+        ['未確認', () => undefined, 30_000],
+        ['確認過程拋錯', () => { m.trades = [badRow]; }, 1_000],
+    ])('%s：立刻通知，但減量停用到送出後 60 秒', async (_name, setup, ms) => {
+        const { trades } = m;
+        await send('qty');
+        await act(async () => { view!.unmount(); }); // 壞資料只給確認流程看，不讓畫面渲染
+        view = undefined;
+        setup();
+        await vi.advanceTimersByTimeAsync(ms);
+        expect(titles()).toEqual(['減量已送出', '減量結果未知']);
+        expect(() => m.listeners.forEach(l => l())).not.toThrow(); // 壞資料時的發布不受影響
+        m.trades = trades;
+        expect(await qtyLocked()).toBe(true);
+        await confirm();
+        expect(m.updateQty).toHaveBeenCalledTimes(1);
+        await publish([...trades]); // 更新後取消量沒變：仍停用
+        await tick(AMEND_RESULT_MAX_MS - ms - 1);
+        expect(await qtyLocked()).toBe(true);
+        await tick(1);
+        expect(await qtyLocked()).toBe(false);
+        expect(m.listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('更新委託卡住沒有回應：60 秒時通知結果未知並恢復', async () => {
+        m.reconcile.mockReturnValue(new Promise(() => undefined));
+        await send('qty');
+        await tick(AMEND_RESULT_MAX_MS - 1);
+        expect(await qtyLocked()).toBe(true);
+        await tick(1);
+        expect(titles()).toEqual(['減量已送出', '減量結果未知']);
+        expect(await qtyLocked()).toBe(false);
+        expect(m.listeners.size).toBe(0);
+    });
+
+    it.each<[string, Record<string, unknown>, boolean]>([
+        ['取消量改變', { cancel_quantity: 3 }, true],
+        ['取消量只改變一部分', { cancel_quantity: 2 }, true],
+        ['已無未成交量', { status: 'Filled', deal_quantity: 4 }, false],
+    ])('未確認後看到%s：提早解除並清掉計時器與訂閱', async (_name, status, sendable) => {
+        await send('qty');
+        await tick(30_000);
+        expect(await qtyLocked()).toBe(true);
+        expect(m.listeners.size).toBe(1);
+        await publish([row(account, status)]);
+        expect(m.listeners.size).toBe(0);
+        expect(vi.getTimerCount()).toBe(0);
+        if (sendable) expect(await qtyLocked()).toBe(false);
+        expect(titles()).toEqual(['減量已送出', '減量結果未知']); // 不再另發通知
+    });
+
+    it('未確認後鎖住期間，改價與刪單照常', async () => {
+        await send('qty');
+        await tick(30_000);
+        await open('price');
+        await type('order-action-price', '1085');
         expect(slide().props.disabled).toBe(false);
+        await open('cancel');
+        expect(slide().props.disabled).toBe(false);
+    });
+
+    it('被拒：立即解除', async () => {
+        await send('qty');
+        await act(async () => { m.report!({ kind: 'order', market: 'stock', opType: 'UpdateQty', opCode: '99', opMsg: '數量錯誤', failed: true, id: 'o1' }); });
+        await tick(1_000);
+        expect(titles()).toEqual(['減量已送出']);
+        expect(await qtyLocked()).toBe(false);
     });
 });
