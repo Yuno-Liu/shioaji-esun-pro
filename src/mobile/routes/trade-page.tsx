@@ -2,9 +2,10 @@
 //
 // ┌ 標頭：名稱・市場・［可當沖］／大字成交價・漲跌・漲跌%・［漲停／跌停］［參考價］［試撮］
 // │       統計格（股票）開 高 均 總／參 低 單 額（期權無「額」；顏色相對參考價）
-// │       漲跌停價・非「可當沖」的當沖狀態（股票）或到期月份・時段（期權）
+// │       漲跌停價・非「可當沖」的當沖狀態（股票）或到期月份（選擇權）・時段（期權）
+// │       期貨：名稱後接實際交割月份與到期日「202612 · 12/16 到期」（lib/futures-title；連續月看實際合約），資訊列不再重複到期月份
 // │       當沖資訊列（components/trade-info）：可當沖／先賣・漲跌停狀態・振幅小條・量比・處置 → 唯讀「籌碼與當沖」面板（延遲載入）
-// ├ 週期 Segmented（toggle）［走勢］［1分］［5分］［15分］［60分］［日］＋交易圖表（委託線、成本線、漲跌停、參考價）
+// ├ 週期列（components/chart-period-row；預設［走勢］［1分］［5分］［15分］［60分］［日］，圖表工具列「週期」可改）＋交易圖表（委託線、成本線、漲跌停、參考價）
 // ├ 五檔／明細／公司 Segmented（tabs）＋同列右側［整股｜盤中零股］（股票；明細、公司分頁時隱藏但保留狀態、窄螢幕換行）
 // │   （五檔買賣同列：委買量｜買價｜賣價｜委賣量、量條、五檔總量、買賣比與內外盤比）
 // │   （公司：components/company/company-tab，切到該分頁才延遲載入並讀 shioaji-data；只導覽與開外部連結，不下單）
@@ -29,6 +30,7 @@ import { flushSync } from 'react-dom';
 import { useQuote } from '../../hooks/use-stream';
 import { contractMarket } from '../../lib/contract-market';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
+import { useFuturesTitleTag } from '../../lib/futures-title';
 import { sessionWindowFor } from '../../lib/intraday-session';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
 import { fetchSnapshots } from '../../lib/shioaji';
@@ -42,6 +44,7 @@ import { nowWallClockUtc } from '../../lib/utils/kbars';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { loadCompanyTab } from '../components/company/load-company-tab';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
+import { ChartPeriodRow } from '../components/chart-period-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { TickList } from '../components/tick-list';
@@ -51,7 +54,7 @@ import { TradeInfoStrip } from '../components/trade-info/trade-info-strip';
 import { useDocumentVisible } from '../components/trade-info/use-document-visible';
 import { TradeSwitchSheet } from '../components/trade-switch-sheet';
 import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
-import { CHART_PERIODS, DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
+import { DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
 import { formatRoute, navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket, setCurrentCode } from '../lib/mobile-store';
@@ -183,7 +186,6 @@ function savePeriod(p: ChartPeriod) {
 
 // ---- 元件 ----
 
-const PERIOD_ITEMS = CHART_PERIODS.map(p => ({ value: p.key, label: p.label }));
 type PanelKey = 'depth' | 'ticks' | 'company';
 const PANEL_ITEMS = [
     { value: 'depth', label: '五檔' },
@@ -412,7 +414,9 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
     const arrow = chg?.dir === 'up' ? '▲' : chg?.dir === 'down' ? '▼' : '';
     // 「可當沖」放徽章；其他狀態（僅先買後賣、不可當沖）以文字放資訊列
     const dayTrade = contract && isStock && contract.day_trade !== 'Yes' ? dayTradeText(contract.day_trade) : null;
-    const delivery = contract && isFop ? deliveryMonthText(contract.delivery_month) : null;
+    // 期貨標題的實際月份與到期日；寬度不夠時從到期日那一端開始省略
+    const futuresTag = useFuturesTitleTag(contract, { month: true })?.join(' · ');
+    const delivery = contract && isFop && !futuresTag ? deliveryMonthText(contract.delivery_month) : null;
     // 只有成交或快照的價格才判斷漲跌停（參考價不算）；傳整個合約：指數、選擇權、興櫃不判（lib/limit-hit）
     const limit = contract && (q.source === 'tick' || q.source === 'snapshot') ? quoteLimit(contract, price) : null;
     const priceText = price !== null ? fmt(price) : '—';
@@ -453,6 +457,7 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
                                 )
                                 : title}
                         </h1>
+                        {futuresTag && <span className={styles.titleTag} data-testid='trade-futures-tag'>{futuresTag}</span>}
                         {contract && <span className={styles.subtle}>{exchangeText(contract.exchange)}</span>}
                         {contract && isStock && contract.day_trade === 'Yes' && <span className={styles.badge} data-testid='trade-daytrade'>可當沖</span>}
                     </div>
@@ -488,7 +493,7 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
                 <ShellSlot slot='top'>
                     {/* 視覺輔助（與標頭重複）：不進無障礙樹；隱藏時不攔點擊 */}
                     <div className={styles.compactBar} data-visible={compact.visible ? 'true' : 'false'} aria-hidden='true' data-testid='trade-compact'>
-                        <span className={styles.compactTitle}>{title}</span>
+                        <span className={styles.compactTitle}>{title}{futuresTag && ` ${futuresTag}`}</span>
                         {onOpenSwitch && <ChevronDown className={styles.compactIcon} aria-hidden='true' focusable='false' />}
                         <span className={`${styles.compactPrice} ${styles.dirText[chg?.dir ?? 'flat']}`}>{priceText}</span>
                         {changeText !== null && chg && (
@@ -681,7 +686,7 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
 
             <div className={styles.controlRow}>
                 <div className={styles.controlGrow}>
-                    <Segmented items={PERIOD_ITEMS} value={period} onChange={setPeriod} semantics='toggle' ariaLabel='圖表週期' size='compact' />
+                    <ChartPeriodRow period={period} onChange={setPeriod} />
                 </div>
             </div>
 

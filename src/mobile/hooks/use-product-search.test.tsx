@@ -7,11 +7,19 @@ const m = vi.hoisted(() => ({
     searchProducts: vi.fn(),
     loadStockCatalog: vi.fn(),
     ensureUsContracts: vi.fn(async () => undefined),
+    ensureUsIndices: vi.fn(async () => undefined),
+    indexStatus: 'idle',
+    indexListeners: new Set<() => void>(),
 }));
 
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
 vi.mock('../../lib/stock-index', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/stock-index')>()), loadStockCatalog: m.loadStockCatalog }));
 vi.mock('../../lib/us/us-contracts', () => ({ ensureUsContracts: m.ensureUsContracts, subscribeUsContracts: () => () => undefined, usCatalogStatus: () => 'idle' }));
+vi.mock('../../lib/us/us-indices', () => ({
+    ensureUsIndices: m.ensureUsIndices,
+    subscribeUsIndices: (l: () => void) => { m.indexListeners.add(l); return () => { m.indexListeners.delete(l); }; },
+    usIndexCatalogStatus: () => m.indexStatus,
+}));
 
 import { setUsNamesSourceForTest } from '../../lib/us/us-names';
 import { invalidateProductCatalog } from '../../lib/product-catalog-version';
@@ -30,6 +38,7 @@ beforeEach(() => {
     vi.useFakeTimers();
     m.searchProducts.mockResolvedValue([{ code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', detail: '股票' }]);
     m.loadStockCatalog.mockResolvedValue([]);
+    m.indexStatus = 'idle';
 });
 
 afterEach(async () => {
@@ -65,6 +74,18 @@ describe('useProductSearch', () => {
         expect(m.searchProducts.mock.calls[1]![0]).toBe('台積');
         expect(latest?.status).toBe('done');
         expect(latest?.results[0]?.code).toBe('2330');
+    });
+
+    it('美股指數清單：輸入含非數字才載入；就緒後以同一查詢重查', async () => {
+        await act(async () => { view = create(createElement(Probe, { query: '2330', active: true })); });
+        expect(m.ensureUsIndices).not.toHaveBeenCalled();
+        await act(async () => { view!.update(createElement(Probe, { query: 'comp', active: true })); });
+        expect(m.ensureUsIndices).toHaveBeenCalledTimes(1);
+        await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 5); });
+        const before = m.searchProducts.mock.calls.length;
+        await act(async () => { m.indexStatus = 'ready'; m.indexListeners.forEach(l => l()); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS + 5); });
+        expect(m.searchProducts.mock.calls.slice(before).map(c => c[0])).toEqual(['comp']);
     });
 
     it('美股公司名稱：輸入中文才讀名稱資料；命中才載入美股清單，讀到後以同一查詢重查', async () => {

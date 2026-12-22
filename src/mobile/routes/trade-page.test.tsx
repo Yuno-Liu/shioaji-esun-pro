@@ -57,6 +57,8 @@ vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState }
 vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: m.usePrivacyMoney, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderAction: m.openOrderAction, setCurrentCode: m.setCurrentCode }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 美股指數清單：不發請求
+vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 vi.mock('../components/trade-chart', () => ({ TradeChart: (props: unknown) => { m.chartProps.push(props); return null; } }));
 vi.mock('../components/tick-list', () => ({ TickList: (props: { code: string; active?: boolean }) => { m.tickListProps.push(props); return null; } }));
 // 「公司」分頁（延遲載入）：以替身取代，不讀 shioaji-data（內容與 S1 另見 components/company/company-tab.test.tsx）
@@ -105,11 +107,13 @@ vi.mock('../../lib/market-snapshot-store', () => ({
 }));
 vi.mock('../lib/hash-router', async importOriginal => ({ ...(await importOriginal<typeof import('../lib/hash-router')>()), navigate: m.navigate }));
 
+import { DEFAULT_CHART_FAVORITES, setChartFavorites } from '../../lib/chart-interval';
 import { SEARCH_DEBOUNCE_MS } from '../hooks/use-product-search';
 import { setMotionClockForTest } from '../motion/spring';
 import { fill, pressable, pressableRow } from '../styles/primitives.css';
 import { SIZE } from '../styles/tokens';
 import * as tradeStyles from '../styles/trade.css';
+import * as segmentedStyles from '../ui/segmented.css';
 import * as tradeInfoStyles from '../styles/trade-info.css';
 import { card as groupedCard } from '../ui/grouped.css';
 import { ShellSlot, ShellSlotsContext } from '../ui/shell-slots';
@@ -276,7 +280,7 @@ describe('TradePage', () => {
         expect(tone('trade-stat-reference')).toContain('flat');
     });
 
-    it('統計格：沒有 tick 時用快照；期貨無「額」、量以口計，資訊列顯示到期與時段', async () => {
+    it('統計格：沒有 tick 時用快照；期貨無「額」、量以口計，到期月份在標題、時段在資訊列', async () => {
         m.useQuote.mockReturnValue(undefined);
         m.snapshot = {
             code: '2330', datetime: '2026-11-05 13:30:00', open: 1075, high: 1095, low: 1065, close: 1085, average_price: 1080.5,
@@ -297,7 +301,8 @@ describe('TradePage', () => {
         const keys = byId('trade-stats').findAll(n => typeof n.props['data-testid'] === 'string' && n.props['data-testid'].startsWith('trade-stat-')).map(c => c.props['data-testid']);
         expect(keys).not.toContain('trade-stat-amount');
         expect(text(byId('trade-stat-total'))).toBe('總8.0萬口');
-        expect(text(byId('trade-info'))).toContain('到期 2026/06');
+        expect(text(byId('trade-futures-tag'))).toBe('202606');
+        expect(text(byId('trade-info'))).toMatch(/^(日盤|夜盤) /);
         expect(view!.root.findAllByProps({ 'data-testid': 'trade-daytrade' })).toHaveLength(0);
     });
 
@@ -478,6 +483,33 @@ describe('TradePage B3b', () => {
         }
         for (const [name, fn] of Object.entries(m.send)) {
             expect(fn, name).not.toHaveBeenCalled();
+        }
+    });
+
+    it('期貨標題：連續月顯示實際合約的月份與到期日；切換鍵文字不變；股票沒有', async () => {
+        await render();
+        expect(view!.root.findAllByProps({ 'data-testid': 'trade-futures-tag' })).toHaveLength(0);
+        await act(async () => view?.unmount());
+        const alias = { ...stock, code: 'TXFR1', target_code: 'TXFL9', security_type: 'FUT', exchange: 'TAIFEX', name: '臺股期貨近月', delivery_month: '209912' } as ContractInfo;
+        const real = { ...alias, code: 'TXFL9', target_code: null, name: '臺股期貨 12', last_trading_date: '2099/12/16' } as ContractInfo;
+        m.useContract.mockImplementation((c: string | null) => (c === 'TXFR1' ? alias : c === 'TXFL9' ? real : undefined));
+        await render('TXFR1');
+        expect(text(byId('trade-futures-tag'))).toBe('209912 · 12/16 到期');
+        expect(byId('trade-futures-tag').props.className).toContain(tradeStyles.titleTag);
+        expect(text(view!.root.findByType('h1'))).toBe('TXFR1 臺股期貨近月');
+    });
+
+    it('週期列：加了自訂週期後改成可捲動的膠囊，照分鐘數排', async () => {
+        setChartFavorites(['1m', '3m', '5m', '15m', '30m', '60m', '1D']);
+        try {
+            await render();
+            const group = view!.root.find(n => n.type === 'div' && n.props.role === 'group' && n.props['aria-label'] === '圖表週期');
+            expect(group.props.className).toContain(segmentedStyles.scroller);
+            expect(group.findAllByType('button').map(b => text(b))).toEqual(['走勢', '1分', '3分', '5分', '15分', '30分', '60分', '日']);
+            await act(async () => { btn('3分').props.onClick(); });
+            expect((m.chartProps.at(-1) as { period: string }).period).toBe('3m');
+        } finally {
+            await act(async () => { setChartFavorites(DEFAULT_CHART_FAVORITES); });
         }
     });
 

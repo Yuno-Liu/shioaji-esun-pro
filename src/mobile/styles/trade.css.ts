@@ -118,6 +118,15 @@ export const subtle = style({
     color: vars.color.mutedForeground,
 });
 
+/** 期貨標題的「202612 · 12/16 到期」：放不下時整段換到下一行，一行也放不下才省略（不斷在字中間、不撐寬頁面） */
+export const titleTag = style({
+    maxWidth: '100%',
+    ...ellipsis,
+    ...TEXT.footnote,
+    ...NUMERIC,
+    color: vars.color.mutedForeground,
+});
+
 export const priceRow = style({
     display: 'flex',
     alignItems: 'baseline',

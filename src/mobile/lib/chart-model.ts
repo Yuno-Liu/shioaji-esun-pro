@@ -273,13 +273,3 @@ export function intradayBars(candles: readonly Candle[], win: { start: number; e
     }
     return out;
 }
-
-/**
- * 即時成交時間（牆鐘編碼秒）→ K 棒的 label。與 aggregate()／1 分 K 歷史同慣例（close-label-right）：
- * N 分 K 為 floor(t / N 分) × N 分 + N 分；日 K 為日曆日 00:00。
- */
-export function liveBarTime(minutes: number, tickTime: number): number {
-    if (minutes >= 1440) return Math.floor(tickTime / 86400) * 86400;
-    const sec = minutes * 60;
-    return Math.floor(tickTime / sec) * sec + sec;
-}

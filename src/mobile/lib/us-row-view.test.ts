@@ -118,6 +118,30 @@ describe('usWatchRowView：美股指數（US:IND:COMP）', () => {
     });
 });
 
+describe('usWatchRowView：美股指數的舊報價與快照取較新的', () => {
+    const comp = { security_type: 'IND', reference: 24_000, trading_suspended: false } as const;
+    // quote_idx 的日期是斜線；14:00:00 美東＝19:00:00Z
+    const index: SseIndexQuote = { code: 'US:IND:COMP', exchange: 'NASDAQ', date: '2026/11/24', time: '14:00:00.115000', reference: '24000', open: '24010', high: '24100', low: '23990', close: '24050' };
+    const view = (over: Partial<UsSnapshot>, idx: Partial<SseIndexQuote> = {}) =>
+        usWatchRowView(comp, { tick: undefined, index: { ...index, ...idx } }, snapshot({ close: 24_200, changePrice: 200, high: 24_250, low: 23_950, ...over }), clock('post'));
+
+    it('同一天較新、或交易日較新的快照蓋過舊報價：價格、漲跌、高低一起換', () => {
+        const official = { close: 24_200, chg: 200, high: 24_250, low: 23_950, source: 'snapshot' };
+        expect(view({ ts: Date.UTC(2026, 10, 24, 21, 0, 5) })).toMatchObject(official);
+        expect(view({ tradeDate: '2026-11-25', ts: null })).toMatchObject(official);
+    });
+
+    it('快照較舊、同一秒、前一天、沒有價格或沒有時間：照用即時報價', () => {
+        const live = { close: 24_050, chg: 50, source: 'tick' };
+        expect(view({ ts: Date.UTC(2026, 10, 24, 18, 59, 59) })).toMatchObject(live);
+        expect(view({ ts: Date.UTC(2026, 10, 24, 19, 0, 0, 900) })).toMatchObject(live);
+        expect(view({ tradeDate: PREV, ts: Date.UTC(2026, 10, 23, 21, 0, 5) })).toMatchObject(live);
+        expect(view({ tradeDate: '2026-11-25', close: 0 })).toMatchObject(live);
+        expect(view({ ts: null })).toMatchObject(live);
+        expect(view({ ts: Date.UTC(2026, 10, 24, 21, 0, 5) }, { date: '' })).toMatchObject(live);
+    });
+});
+
 describe('usWatchRowView：徽章', () => {
     it('暫停交易徽章進入 meta 與 ariaNote；一般商品不顯示', () => {
         const row = usWatchRowView({ ...contract, trading_suspended: true }, undefined, undefined, clock('regular'));

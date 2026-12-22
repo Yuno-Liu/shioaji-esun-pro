@@ -21,6 +21,8 @@ const m = vi.hoisted(() => {
     };
 });
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 美股指數清單：不發請求
+vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 vi.mock('../../lib/us/us-contracts', () => ({
     ensureUsContracts: m.ensureUsContracts,
     subscribeUsContracts: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; },

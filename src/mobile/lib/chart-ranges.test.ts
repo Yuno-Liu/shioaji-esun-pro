@@ -1,6 +1,8 @@
 // 手機圖表區間（規格 §9.3）：週期列、股票／期權查詢天數、起訖日、5,000 根上限
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CHART_INTERVAL_MAX_MINUTES } from '../../lib/chart-interval';
 import {
+    addFavorite,
     capBars,
     CHART_PERIODS,
     chartQueryRange,
@@ -9,6 +11,7 @@ import {
     MAX_CHART_BARS,
     mobileRangeDays,
     periodDef,
+    periodRow,
     type ChartPeriod,
 } from './chart-ranges';
 
@@ -19,10 +22,19 @@ describe('CHART_PERIODS', () => {
         expect(periodDef('15m').minutes).toBe(15);
     });
 
-    it('isChartPeriod 只接受已知值', () => {
+    it('週期列：目前選的週期不在常用裡時列在最後；加入時照分鐘數插入、其他順序不動', () => {
+        expect(periodRow(['5m', '1D'], '5m').map(p => p.label)).toEqual(['走勢', '5分', '日']);
+        expect(periodRow(['5m', '1D'], '45m').map(p => p.label)).toEqual(['走勢', '5分', '日', '45分']);
+        expect(addFavorite(['1m', '5m', '1D'], '30m')).toEqual(['1m', '5m', '30m', '1D']);
+        expect(addFavorite(['60m', '1m'], '240m')).toEqual(['60m', '1m', '240m']);
+        expect(addFavorite(['1m'], '1m')).toEqual(['1m']);
+    });
+
+    it('isChartPeriod：走勢、1–240 分、日', () => {
         expect(isChartPeriod('1D')).toBe(true);
         expect(isChartPeriod('line')).toBe(true);
-        expect(isChartPeriod('3m')).toBe(false);
+        expect(isChartPeriod('3m')).toBe(true);
+        for (const bad of ['0m', '241m', '03m', '1.5m', '1W', '', 5]) expect(isChartPeriod(bad)).toBe(false);
         expect(isChartPeriod(null)).toBe(false);
     });
 });
@@ -33,13 +45,28 @@ describe('mobileRangeDays（§9.3 區間表）', () => {
         ['1m', 1, 1],
         ['5m', 5, 3],
         ['15m', 10, 5],
+        ['2m', 5, 3],
+        ['30m', 15, 8],
         ['60m', 20, 10],
+        ['90m', 40, 15],
+        ['240m', 60, 20],
         ['1D', 120, 20],
     ];
     it.each(table)('%s：股票 %i 天、期權 %i 天', (period, stock, fop) => {
         expect(mobileRangeDays(period, 'STK')).toBe(stock);
         expect(mobileRangeDays(period, 'FUT')).toBe(fop);
         expect(mobileRangeDays(period, 'OPT')).toBe(fop);
+    });
+
+    it('任何自訂分鐘數的天數都有上限，且聚合後不會超過 MAX_CHART_BARS', () => {
+        for (let n = 1; n <= CHART_INTERVAL_MAX_MINUTES; n++) {
+            const stock = mobileRangeDays(`${n}m`, 'STK');
+            const futures = mobileRangeDays(`${n}m`, 'FUT');
+            expect(stock).toBeLessThanOrEqual(60);
+            expect(futures).toBeLessThanOrEqual(20);
+            expect(((stock + 1) * 270) / n).toBeLessThan(MAX_CHART_BARS);
+            expect(((futures + 1) * 1140) / n).toBeLessThan(MAX_CHART_BARS);
+        }
     });
 
     it('指數、權證比照股票', () => {

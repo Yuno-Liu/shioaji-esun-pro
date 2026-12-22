@@ -14,7 +14,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isNewerSnapshot, usSnapshotHasData } from '../../hooks/use-us-snapshot';
 import { useUsMarketClock } from '../../hooks/use-us-market-clock';
-import { usLinkKey } from '../../lib/contract-key';
+import { contractLinkKey } from '../../lib/contract-key';
 import type { ContractInfo } from '../../lib/types/contract';
 import { fetchUsSnapshotShared, isUsHistoryUnavailable, type UsSnapshot } from '../../lib/us/us-history';
 import { noteUsReference } from '../../lib/us/us-quotes';
@@ -36,8 +36,10 @@ interface State {
     status: MobileUsSnapshotStatus;
 }
 
-export function useMobileUsSnapshot(contract: Pick<ContractInfo, 'code' | 'exchange'> | undefined, enabled: boolean, refreshKey: number): MobileUsSnapshot {
-    const key = contract ? `${contract.exchange}:${contract.code}` : '';
+export function useMobileUsSnapshot(contract: (Pick<ContractInfo, 'code' | 'exchange'> & Partial<Pick<ContractInfo, 'security_type'>>) | undefined, enabled: boolean, refreshKey: number): MobileUsSnapshot {
+    // 指數和同代碼個股（COMP）是兩檔：商品鍵帶型別段
+    const linkKey = contract ? contractLinkKey({ ...contract, region: 'US' }) : '';
+    const key = contract ? `${contract.exchange}:${linkKey}` : '';
     const clock = useUsMarketClock();
     const phase = `${clock.date}:${clock.phase}`;
     const [nonce, setNonce] = useState(0);
@@ -60,7 +62,7 @@ export function useMobileUsSnapshot(contract: Pick<ContractInfo, 'code' | 'excha
         let cancelled = false;
         const load = (force: boolean) => fetchUsSnapshotShared(c, Date.now(), { force })
             .then(row => {
-                if (row?.tradeDate) noteUsReference(usLinkKey(c.code), row.tradeDate, row.reference);
+                if (row?.tradeDate) noteUsReference(linkKey, row.tradeDate, row.reference);
                 if (cancelled) return;
                 const ok = !!row && usSnapshotHasData(row);
                 setState(cur => {

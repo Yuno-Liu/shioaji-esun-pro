@@ -152,6 +152,30 @@ describe('美股交易頁', () => {
         expect(all('us-trade-panel-slot')).toHaveLength(1);
     });
 
+    it('美股指數（US:IND:COMP）：唯讀頁標「美股指數」；沒有最佳一檔／明細；最近查看記 IND，和個股 US:COMP 分開', async () => {
+        const comp = { ...apple, code: 'COMP', name: 'NASDAQ Composite', security_type: 'IND', reference: 24000, us_reference: undefined } as unknown as ContractInfo;
+        m.useContract.mockImplementation((code: string | null) => (code === 'US:IND:COMP' ? comp : undefined));
+        m.useQuote.mockReturnValue({ index: { code: 'US:IND:COMP', date: '2026-11-24', time: '10:00:00', reference: '24000', open: '24010', high: '24100', low: '23990', close: '24063.38' } });
+        await render('US:IND:COMP');
+        const page = all('page-trade')[0]!;
+        expect(textOf(page)).toContain('美股指數');
+        expect(textOf(all('trade-switch')[0]!)).toContain('COMP NASDAQ Composite');
+        expect(textOf(all('us-trade-last')[0]!)).toBe('24,063.38');
+        expect(all('us-trade-panel-slot')[0]!.children).toHaveLength(0);
+        for (const id of ['trade-buy', 'trade-sell', 'trade-summary']) expect(all(id), id).toHaveLength(0);
+        expect(textOf(all('us-trade-notice')[0]!)).toContain(US_TRADE_NOTICE);
+        expect(m.setCurrentCode).toHaveBeenCalledWith('US:IND:COMP');
+        expect(m.navigate).not.toHaveBeenCalled();
+        expect(JSON.parse(data.get(RECENT_CODES_KEY)!)).toEqual([{ code: 'US:IND:COMP', name: 'NASDAQ Composite', securityType: 'IND' }]);
+    });
+
+    it('指數合約不在快取：以 US:IND:COMP 查指數，不查同代碼個股', async () => {
+        m.useContract.mockReturnValue(undefined);
+        await render('US:IND:COMP');
+        expect(m.ensureContract).toHaveBeenCalledWith('US:IND:COMP');
+        expect(m.loadUsInfo).not.toHaveBeenCalled();
+    });
+
     it('主價取一般盤 us.regular（不取 tick.close）；美股快照以合約抓', async () => {
         await render('US:AAPL');
         expect(textOf(all('us-trade-last')[0]!)).toBe('191.25');
