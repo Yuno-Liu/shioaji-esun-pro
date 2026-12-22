@@ -31,7 +31,7 @@ import { getNoticeLog, isFuturesContract, subscribeNoticeLog } from '../../lib/t
 import { usePrivacyMode } from '../../lib/privacy';
 import { useStreamStatus } from '../../hooks/use-stream';
 import { useResumeGate } from '../hooks/use-resume-gate';
-import type { ResumeGateState } from '../lib/resume-gate';
+import { resumeLinked, type ResumeGateState } from '../lib/resume-gate';
 import type { ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { loadNoticeCenterSheet } from '../lib/deferred-modules';
 import { trackServerLost } from '../lib/server-down-hint';
@@ -71,9 +71,12 @@ export interface ConnectionLight {
     label: string;
 }
 
-/** 連線燈號（純函式）：ResumeGate 非 ready 優先，其次是串流狀態 */
-export function connectionLight(stream: StreamStatus, resume: ResumeGateState): ConnectionLight {
-    if (resume === 'resyncing') return { tone: 'syncing', label: '同步中' };
+/**
+ * 連線燈號（純函式）：ResumeGate 非 ready 優先，其次是串流狀態。
+ * 回前景後連線已確認恢復（linked）就顯示 LIVE：委託、持倉可能還要幾秒才讀完，這段期間仍擋下新單，由下單面板說明原因。
+ */
+export function connectionLight(stream: StreamStatus, resume: ResumeGateState, linked = false): ConnectionLight {
+    if (resume === 'resyncing' && !(linked && stream === 'live')) return { tone: 'syncing', label: '同步中' };
     if (resume === 'stale-data') return { tone: 'connecting', label: '資料過期' };
     if (resume === 'failed') return { tone: 'down', label: '未恢復' };
     if (stream === 'live') return { tone: 'live', label: 'LIVE' };
@@ -216,9 +219,11 @@ export function StatusBar() {
     const { account, emptyText } = statusBarAccount(contract ? (isFuturesContract(contract) ? 'futures' : 'stock') : null, accounts);
     const route = useOrderRoute(account);
     const tone = routeTone(route);
-    const light = connectionLight(stream, resume.state);
+    const light = connectionLight(stream, resume.state, resumeLinked(resume));
+    // 燈號已是 LIVE、委託與持倉還在讀：報讀器要聽得出來
+    const spoken = light.tone === 'live' && resume.state === 'resyncing' ? `${light.label}，委託與持倉同步中` : light.label;
     const serverLost = trackServerLost(stream);
-    const announce = useStatusAnnouncements(risk.locked, light.label);
+    const announce = useStatusAnnouncements(risk.locked, spoken);
     const close = () => {
         if (sheet === 'notice') setSeenAt(Date.now());
         setSheet(null);
@@ -237,7 +242,7 @@ export function StatusBar() {
                     type='button'
                     className={styles.connection}
                     onClick={() => setSheet('connection')}
-                    aria-label={`連線狀態：${light.label}`}
+                    aria-label={`連線狀態：${spoken}`}
                     data-testid='status-connection'
                     data-tone={light.tone}
                 >

@@ -69,6 +69,11 @@ export interface ResumeChecks {
     snapshotSettled: ReadSettled;
 }
 
+/** 回前景後連線已確認恢復（①②成立）；委託、持倉可能還在讀，仍不能下新單 */
+export function resumeLinked(gate: { checks: ResumeChecks | null }): boolean {
+    return gate.checks !== null && readsMayStart(gate.checks);
+}
+
 /** 剛進入 resyncing 時的檢查狀態 */
 export const INITIAL_RESUME_CHECKS: ResumeChecks = {
     streamLive: false,

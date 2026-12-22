@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
     stream: 'live' as 'live' | 'connecting' | 'down' | 'stale',
     simulation: true as boolean | undefined,
     accounts: { loaded: true, selectedStock: null, selectedFutures: null } as { loaded: boolean; selectedStock: unknown; selectedFutures: unknown },
+    checks: null as unknown,
     gateState: 'ready' as 'ready' | 'resyncing' | 'stale-data' | 'failed',
 }));
 
@@ -26,7 +27,7 @@ vi.mock('../../lib/trade', () => ({ isFuturesContract: () => false, getNoticeLog
 vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
 vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => m.stream }));
 vi.mock('../hooks/use-resume-gate', () => ({
-    useResumeGate: () => ({ state: m.gateState, since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null }),
+    useResumeGate: () => ({ state: m.gateState, since: 0, checks: m.checks, staleAcknowledged: false, resumeSeq: 0, message: null }),
 }));
 vi.mock('../lib/resume-gate-runtime', () => ({ acknowledgeStaleData: vi.fn(), retryResume: vi.fn() }));
 vi.mock('../lib/mobile-store', () => ({ useMobileUi: () => ({ currentCode: null }) }));
@@ -42,7 +43,7 @@ vi.mock('./route-badge', () => ({
 vi.mock('./bottom-sheet', () => ({ BottomSheet: () => null }));
 vi.mock('./slide-to-confirm', () => ({ SlideToConfirm: () => null }));
 
-import { CONNECTION_ANNOUNCE_DELAY_MS, LOCK_ANNOUNCE_DELAY_MS, LOCK_ANNOUNCE_TEXT, StatusBar } from './status-bar';
+import { CONNECTION_ANNOUNCE_DELAY_MS, connectionLight, LOCK_ANNOUNCE_DELAY_MS, LOCK_ANNOUNCE_TEXT, StatusBar } from './status-bar';
 
 const stockAcc: Acc = { account_type: 'S', broker_id: '9A95', account_id: '1234567' };
 
@@ -62,6 +63,7 @@ beforeEach(() => {
     m.stream = 'live';
     m.simulation = true;
     m.gateState = 'ready';
+    m.checks = null;
     m.accounts = { loaded: true, selectedStock: stockAcc, selectedFutures: null };
 });
 afterEach(async () => {
@@ -118,6 +120,19 @@ describe('狀態列外觀狀態', () => {
             expect(one('status-connection').props['aria-label']).toBe(`連線狀態：${label}`);
             expect(textOf(one('status-connection'))).toBe(label);
         }
+    });
+
+    it('回前景後連線已恢復、委託與持倉還在讀：顯示 LIVE；連線又斷則回到同步中', async () => {
+        m.gateState = 'resyncing';
+        m.checks = { streamLive: true, activitySinceResume: true, tradingReadSettled: 'pending', snapshotSettled: 'pending' };
+        await render();
+        expect(textOf(one('status-connection'))).toBe('LIVE');
+        expect(one('status-connection').props['aria-label']).toBe('連線狀態：LIVE，委託與持倉同步中');
+        expect(connectionLight('live', 'resyncing', true)).toEqual({ tone: 'live', label: 'LIVE' });
+        expect(connectionLight('live', 'resyncing', false).label).toBe('同步中');
+        expect(connectionLight('down', 'resyncing', true).label).toBe('同步中');
+        expect(connectionLight('live', 'stale-data', true).label).toBe('資料過期');
+        expect(connectionLight('live', 'failed', true).label).toBe('未恢復');
     });
 
     it('鎖單：文字「已鎖單」＋lucide 鎖頭（不用 emoji）；未鎖：「風控」', async () => {

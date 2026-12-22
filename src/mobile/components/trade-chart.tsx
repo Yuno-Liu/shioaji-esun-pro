@@ -87,6 +87,7 @@ import {
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
 import { useResumeGate } from '../hooks/use-resume-gate';
+import { resumeLinked } from '../lib/resume-gate';
 import { nextChartHistoryRevision } from '../../lib/chart-history';
 import { useChartBucketAnchor } from '../../lib/chart-interval';
 import { DEF_BY_TYPE, type IndicatorDef, type OutputDef } from '../../lib/indicator-defs';
@@ -2039,8 +2040,9 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
  */
 function FullscreenStatusPill() {
     const stream = useStreamStatus();
-    const resume = useResumeGate().state;
-    const label = resume === 'resyncing' ? '同步中'
+    const gate = useResumeGate();
+    const resume = gate.state;
+    const label = resume === 'resyncing' && !(stream === 'live' && resumeLinked(gate)) ? '同步中'
         : resume === 'stale-data' ? '資料過期'
             : resume === 'failed' ? '未恢復'
                 : stream === 'live' ? null

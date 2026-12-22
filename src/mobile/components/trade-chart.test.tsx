@@ -85,7 +85,7 @@ const m = vi.hoisted(() => {
         tickListeners: new Set<(tk: unknown) => void>(),
         usResets: new Set<() => void>(),
         epoch: 1,
-        gate: { resumeSeq: 0 } as { resumeSeq: number; state?: string },
+        gate: { resumeSeq: 0 } as { resumeSeq: number; state?: string; checks?: unknown },
         /** useStreamStatus()（全螢幕狀態膠囊） */
         stream: 'live' as string,
         haptic: vi.fn(),
@@ -770,7 +770,9 @@ describe('TradeChart 全螢幕（W2）', () => {
         expect(byTestId('chart-fs-status')).toHaveLength(0); // 非全螢幕：狀態列看得到，不重複顯示
         await act(async () => { byTestId('chart-fs-enter')[0]!.props.onClick(); });
         const pill = () => byTestId('chart-fs-bar')[0]!.findAll(n => n.props['data-testid'] === 'chart-fs-status' && typeof n.type === 'string');
-        const cases: [string, string | undefined, string | null][] = [
+        const linked = { streamLive: true, activitySinceResume: true, tradingReadSettled: 'pending', snapshotSettled: 'pending' };
+        const cases: [string, string | undefined, string | null, unknown?][] = [
+            ['live', 'resyncing', null, linked], // 連線已恢復，委託與持倉還在讀
             ['connecting', 'ready', '連線中'],
             ['down', 'ready', '中斷'],
             ['stale', undefined, '中斷'],
@@ -779,9 +781,9 @@ describe('TradeChart 全螢幕（W2）', () => {
             ['live', 'failed', '未恢復'],
             ['live', 'ready', null],
         ];
-        for (const [stream, state, want] of cases) {
+        for (const [stream, state, want, checks = null] of cases) {
             m.stream = stream;
-            m.gate = { resumeSeq: 0, state };
+            m.gate = { resumeSeq: 0, state, checks };
             await act(async () => { view!.update(el()); });
             const p = pill();
             if (want === null) {
