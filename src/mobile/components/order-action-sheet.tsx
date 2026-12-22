@@ -23,7 +23,8 @@
 //   「未送出」（mutationNotStarted）面板保留可修改後重試；其餘＝結果未知，關閉面板，不自動重送、不提供重送鍵。
 // - 改價／減量 HTTP 成功只代表有收到：先通知「已送出，等待確認」，再由 notifyAmendResult 在背景看委託列與回報
 //   （lib/change-confirm.ts），通知已生效／委託已無未成交量／結果未知。不綁元件生命週期（面板關閉、換頁後仍通知），
-//   也不影響 runner 的鎖。被拒的原因由回報通知（toast-host 的 onOrderEvent），這裡不重複發。
+//   也不影響 runner 的鎖。減量等待結果期間同一筆不能再減量（'qtyConfirm'：減少量由剩餘量換算，委託列還沒更新時
+//   會重複減），改價與刪單照常；有結果、出錯或超過 AMEND_RESULT_MAX_MS 都解除。被拒的原因由回報通知（toast-host 的 onOrderEvent），這裡不重複發。
 // - 面板開啟期間該委託已不在未成交（成交或已刪）時，顯示「此委託已不在未成交」並停用所有動作。
 // - OrderLines（委託頁列、本面板摘要共用）：商品（TradeInstrument：名稱為主、代碼為次；名稱來源見 lib/contract-names.ts）、
 //   類別徽章、成交均價、成交進度條、已取消／原始委託量、券商訊息（遮蔽身分證號）。
@@ -92,6 +93,7 @@ export const ORDER_ACTION_TEXT = {
     slow: '處理超過 20 秒仍未完成：結果未確認，請到委託頁核對，勿重送（可關閉此面板）',
     unsettled: '這筆委託上一次的改價／減量／刪單仍在處理，結果未確認，請到委託頁核對，勿重送',
     amendUnsettled: '這筆委託上一次的改價／減量還沒有結果，請勿重送；仍可刪單',
+    qtyConfirming: '上一次減量還在確認結果，請稍候；刪單不受影響',
     cancelWaiting: '正在等改價／減量的結果，刪單尚未送出',
 } as const;
 
@@ -100,16 +102,21 @@ export const ORDER_ACTION_SLOW_MS = 20_000;
 
 /** 改價與減量同一類；刪單另計（改單還沒結果時仍可刪單，刪單還沒結果時什麼都不能送） */
 type MutationKind = 'amend' | 'cancel';
+/** qtyConfirm：減量 HTTP 已成功、還在確認結果（只擋下一次減量，不影響改單與刪單的判斷） */
+type UnsettledKind = MutationKind | 'qtyConfirm';
+
+/** 等待改價／減量結果的上限：更新委託的查詢可能卡住沒有逾時，超過就當結果未知，不讓減量一直停用 */
+export const AMEND_RESULT_MAX_MS = 60_000;
 
 // 已送出但尚未結束的操作（依類別＋委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，避免重送。
 // promise 結束（成功、失敗或結果未知）時在 finally 歸零；重新整理頁面會清空
 const unsettled = new Map<string, number>();
 const unsettledListeners = new Set<() => void>();
 const unsettledChanged = () => unsettledListeners.forEach(l => l());
-const unsettledKey = (kind: MutationKind, rowId: string) => `${kind}:${rowId}`;
-const isUnsettled = (kind: MutationKind, rowId: string) => unsettled.has(unsettledKey(kind, rowId));
+const unsettledKey = (kind: UnsettledKind, rowId: string) => `${kind}:${rowId}`;
+const isUnsettled = (kind: UnsettledKind, rowId: string) => unsettled.has(unsettledKey(kind, rowId));
 
-function trackUnsettled(kind: MutationKind, rowId: string): () => void {
+function trackUnsettled(kind: UnsettledKind, rowId: string): () => void {
     const key = unsettledKey(kind, rowId);
     unsettled.set(key, (unsettled.get(key) ?? 0) + 1);
     unsettledChanged();
@@ -129,7 +136,7 @@ function subscribeUnsettled(listener: () => void): () => void {
     return () => { unsettledListeners.delete(listener); };
 }
 
-function useUnsettled(kind: MutationKind, rowId: string): boolean {
+function useUnsettled(kind: UnsettledKind, rowId: string): boolean {
     const read = () => isUnsettled(kind, rowId);
     return useSyncExternalStore(subscribeUnsettled, read, read);
 }
@@ -519,8 +526,13 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
  */
 async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<void> {
     const label = change.kind === 'price' ? '改價' : '減量';
-    // 確認過程出錯＝不知道有沒有改到
-    const result = await changeResult(before, change, since).catch(() => 'unconfirmed' as const);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // 確認過程出錯或卡住＝不知道有沒有改到
+    const result = await Promise.race([
+        changeResult(before, change, since).catch(() => 'unconfirmed' as const),
+        new Promise<'unconfirmed'>(resolve => { timer = setTimeout(() => resolve('unconfirmed'), AMEND_RESULT_MAX_MS); }),
+    ]);
+    clearTimeout(timer);
     if (result === 'refused') return; // 被拒的回報已由 toast-host 通知（帶原因）
     if (result === 'unconfirmed') {
         notify({ kind: 'err', title: `${label}結果未知`, body: `${what}：沒有看到${label}結果，請到委託頁按「更新」核對，勿重送` });
@@ -791,7 +803,10 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
         const next = Math.min(remaining - 1, Math.max(1, base + delta));
         setText(String(next));
     };
-    const disabledReason = !working ? ORDER_ACTION_TEXT.gone : busy ? ORDER_ACTION_TEXT.busy : gateReason ?? problem;
+    const rowId = orderRowId(trade);
+    const confirming = useUnsettled('qtyConfirm', rowId);
+    const disabledReason = !working ? ORDER_ACTION_TEXT.gone : busy ? ORDER_ACTION_TEXT.busy
+        : confirming ? ORDER_ACTION_TEXT.qtyConfirming : gateReason ?? problem;
     const tradeId = trade.order.id;
     const odd = isOddLot(trade.order.order_lot);
 
@@ -838,12 +853,16 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                         const what = `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}`;
                         const sentAt = Date.now();
                         void runner.run('改量', () => {
+                            // 上一次減量還在確認：剩餘量可能是舊的，再送會重複減
+                            if (isUnsettled('qtyConfirm', rowId)) return Promise.reject(notStarted(ORDER_ACTION_TEXT.qtyConfirming));
                             const p = newRemainingProblem(n, now);
                             if (p) return Promise.reject(notStarted(p));
                             return updateOrderQty(tradeId, qtyReduction(now, n));
                         }, () => {
+                            // 同步接手：runner 的 amend 鎖在這之後才解除，中間沒有空窗
+                            const confirmed = trackUnsettled('qtyConfirm', rowId);
+                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what).finally(confirmed);
                             notify({ kind: 'info', title: '減量已送出', body: `${what}；等待確認` });
-                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what);
                         }, { gated: true });
                     }}
                 />

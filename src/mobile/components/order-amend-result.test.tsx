@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
     notify: vi.fn(),
     updatePrice: vi.fn(),
     updateQty: vi.fn(),
+    cancelOrder: vi.fn(),
     reconcile: vi.fn(async (): Promise<void> => undefined),
     report: null as ((r: unknown) => void) | null,
 }));
@@ -23,7 +24,7 @@ vi.mock('../../lib/stream', async original => ({
     onOrderEvent: (l: (r: unknown) => void) => { m.report = l; return () => undefined; },
 }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
-vi.mock('../../lib/shioaji', () => ({ cancelOrder: vi.fn(), updateOrderPrice: m.updatePrice, updateOrderQty: m.updateQty }));
+vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPrice: m.updatePrice, updateOrderQty: m.updateQty }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => undefined, ensureContract: () => Promise.resolve(undefined) }));
 vi.mock('../../lib/esun/account-details', () => ({ useEsunOrderMeta: () => null }));
@@ -34,7 +35,7 @@ vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'acct' }));
 import type { AppNotice } from '../../lib/trade';
 import { closeOrderAction, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
-import { OrderActionSheet } from './order-action-sheet';
+import { AMEND_RESULT_MAX_MS, ORDER_ACTION_TEXT, OrderActionSheet } from './order-action-sheet';
 import { SlideToConfirm } from './slide-to-confirm';
 import { noticeToastKind } from './toast-host';
 
@@ -73,6 +74,7 @@ beforeEach(async () => {
     m.notify.mockReset();
     m.updatePrice.mockReset().mockResolvedValue({});
     m.updateQty.mockReset().mockResolvedValue({});
+    m.cancelOrder.mockReset();
     m.reconcile.mockReset().mockResolvedValue(undefined);
     m.trades = [];
     resetMobileUiForTest();
@@ -80,6 +82,7 @@ beforeEach(async () => {
     await act(async () => { view = create(createElement(OrderActionSheet)); });
 });
 afterEach(async () => {
+    await tick(AMEND_RESULT_MAX_MS); // 結束還在等的確認，不留到下一個測試
     await act(async () => view?.unmount());
     view = undefined;
     vi.useRealTimers();
@@ -177,4 +180,93 @@ it('等待確認時不占用送出的鎖：重新開啟面板可以再操作', a
     await send('price');
     await act(async () => { openOrderAction('o1', 'menu'); });
     expect(view!.root.findAll(n => n.props?.['data-testid'] === 'order-action-unsettled')).toHaveLength(0);
+});
+
+describe.each([['永豐', sinopac], ['玉山', esun]])('%s：減量等待確認期間停用減量', (_broker, account) => {
+    const open = (kind: 'price' | 'qty' | 'cancel', id = 'o1') => act(async () => { openOrderAction(id, kind); });
+    const type = (id: string, value: string) => act(async () => {
+        view!.root.findAll(n => n.props?.['data-testid'] === id && typeof n.type === 'string')[0]!.props.onChange({ target: { value } });
+    });
+    const confirm = () => act(async () => { slide().props.onConfirm(); await vi.advanceTimersByTimeAsync(0); });
+    const locked = { disabled: true, disabledReason: ORDER_ACTION_TEXT.qtyConfirming };
+    beforeEach(() => { m.trades = [row(account), row(account, { id: 'o2' }, { id: 'o2', seqno: 'S2', ordno: 'A0002' })]; });
+
+    it('重開面板仍停用，送出當下再擋一次（未送出）；確認後恢復，以新的剩餘量換算', async () => {
+        await send('qty');
+        await act(async () => view!.unmount()); // 整個元件卸載再掛載也一樣
+        await act(async () => { view = create(createElement(OrderActionSheet)); });
+        await open('qty');
+        await type('order-action-qty', '2');
+        expect(slide().props).toMatchObject(locked);
+        await confirm();
+        expect(m.updateQty).toHaveBeenCalledTimes(1);
+        expect(notices().at(-1)).toEqual({ kind: 'err', title: '改量未送出', body: ORDER_ACTION_TEXT.qtyConfirming });
+
+        m.trades = [row(account, { cancel_quantity: 3 })]; // 剩餘 4 → 2
+        await tick(1_000);
+        expect(titles().at(-1)).toBe('減量已生效');
+        await open('qty');
+        await type('order-action-qty', '1');
+        expect(slide().props.disabled).toBe(false);
+        await confirm();
+        expect(m.updateQty.mock.calls).toEqual([['o1', 2], ['o1', 1]]);
+    });
+
+    it('改單鎖解除時已經接手：送出成功的通知發出當下就擋住', async () => {
+        const seen: unknown[] = [];
+        let finish!: () => void;
+        m.updateQty.mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
+        await send('qty');
+        await act(async () => { closeOrderAction(); });
+        await open('qty');
+        expect(slide().props).toMatchObject({ disabled: true, disabledReason: ORDER_ACTION_TEXT.busy });
+        const late = slide().props.onConfirm as () => void; // 停用前就拿到的滑動回呼
+        m.notify.mockImplementation((n: AppNotice) => { if (n.title === '減量已送出') { late(); queueMicrotask(late); setTimeout(late, 0); } seen.push(n.title); });
+        await act(async () => { finish(); await vi.advanceTimersByTimeAsync(1); });
+        expect(m.updateQty).toHaveBeenCalledTimes(1);
+        expect(seen[0]).toBe('減量已送出');
+        expect(seen).toContain('改量未送出');
+    });
+
+    it('改價、刪單與其他委託不受影響；改價等待確認也不停用減量', async () => {
+        await send('qty');
+        await open('qty', 'o2');
+        await type('order-action-qty', '2');
+        expect(slide().props.disabled).toBe(false);
+        await open('price');
+        await type('order-action-price', '1085');
+        expect(slide().props.disabled).toBe(false);
+        await confirm();
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('o1', 1085);
+        await open('cancel');
+        expect(slide().props.disabled).toBe(false);
+        m.cancelOrder.mockResolvedValue(row(account, { status: 'Cancelled', cancel_quantity: 5 }));
+        await confirm();
+        expect(m.cancelOrder).toHaveBeenCalledTimes(1);
+        await tick(AMEND_RESULT_MAX_MS);
+
+        await send('price');
+        await open('qty');
+        await type('order-action-qty', '2');
+        expect(slide().props.disabled).toBe(false);
+    });
+
+    it.each<[string, () => void, number]>([
+        ['未確認', () => undefined, 30_000],
+        ['確認過程拋錯', () => { m.trades = [{ get order(): never { throw new Error('壞資料'); } }]; }, 1_000],
+        ['更新委託卡住沒有回應', () => { m.reconcile.mockReturnValue(new Promise(() => undefined)); }, AMEND_RESULT_MAX_MS],
+    ])('%s：通知結果未知並恢復減量', async (_name, setup, ms) => {
+        const { trades } = m;
+        await send('qty');
+        await act(async () => { closeOrderAction(); });
+        await act(async () => { view!.unmount(); }); // 壞資料只給確認流程看，不讓畫面渲染
+        setup();
+        await vi.advanceTimersByTimeAsync(ms);
+        m.trades = trades;
+        expect(titles()).toEqual(['減量已送出', '減量結果未知']);
+        await act(async () => { view = create(createElement(OrderActionSheet)); });
+        await open('qty');
+        await type('order-action-qty', '2');
+        expect(slide().props.disabled).toBe(false);
+    });
 });
