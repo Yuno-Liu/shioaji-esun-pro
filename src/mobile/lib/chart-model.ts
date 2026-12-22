@@ -2,6 +2,7 @@
 //
 // 全部是純函式，不碰圖表 API，方便測試。圖表元件（trade-chart.tsx）只負責把 PriceLineSpec 畫出來。
 
+import { sessionLimits, sessionReference, windowValues } from '../../lib/limit-state';
 import { isUnidentified, orderRowId } from '../../lib/shared-order';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
@@ -113,6 +114,18 @@ export function limitLines(contract: LimitContract): PriceLineSpec[] {
     if (contract.limit_up > 0) out.push({ key: 'limit-up', price: contract.limit_up, kind: 'limit-up', label: '漲停' });
     if (contract.limit_down > 0) out.push({ key: 'limit-down', price: contract.limit_down, kind: 'limit-down', label: '跌停' });
     return out;
+}
+
+/**
+ * 圖上那個時段的合約：選擇權的漲跌停與參考價只屬於日盤（上游 #659），看日盤的圖照用、看夜盤的圖沒有（0）。
+ * start 是走勢時段的開始（台北牆鐘秒數）；null（K 線、時段還沒定）時看現在。其他商品原樣回傳。
+ */
+export function contractForWindow(contract: ContractInfo, start: number | null): ContractInfo {
+    if (contract.security_type !== 'OPT') return contract;
+    const v = start === null
+        ? { ...sessionLimits(contract), reference: sessionReference(contract) }
+        : windowValues(contract, { start });
+    return { ...contract, limit_up: v.up, limit_down: v.down, reference: v.reference ?? 0 };
 }
 
 /** 參考價（平盤）線 */

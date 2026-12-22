@@ -333,3 +333,19 @@ describe('QuoteRow：選擇權與興櫃不標漲停／跌停', () => {
         expect(all('ranking-row-button')[0]!.props['aria-label']).not.toContain('漲停');
     });
 });
+
+describe('選擇權夜盤的參考價（上游 #659）', () => {
+    it('推不出參考價時：日盤用合約參考價算漲跌，夜盤不算；期貨照舊', () => {
+        const opt = { reference: 200, security_type: 'OPT' as const, update_date: '2026/12/23' };
+        const quote = { tick: { close: '210' }, index: undefined } as unknown as Parameters<typeof rowQuoteView>[2];
+        try {
+            vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 23, 2) });
+            expect(rowQuoteView(opt, undefined, quote)).toMatchObject({ chg: 10, ref: 200 });
+            vi.setSystemTime(Date.UTC(2026, 11, 23, 12));
+            expect(rowQuoteView(opt, undefined, quote)).toMatchObject({ chg: undefined, dir: 'flat', ref: undefined });
+            expect(rowQuoteView({ ...opt, security_type: 'FUT' }, undefined, quote)).toMatchObject({ chg: 10, ref: 200 });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+});

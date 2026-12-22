@@ -27,6 +27,7 @@
 import { ChevronDown, Star } from 'lucide-react';
 import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { flushSync } from 'react-dom';
+import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote } from '../../hooks/use-stream';
 import { contractMarket } from '../../lib/contract-market';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
@@ -394,6 +395,9 @@ function WatchStar({ contract }: { contract: ContractInfo | undefined }) {
     );
 }
 
+/** 商品資料還沒到：沒有參考價與漲跌停 */
+const NO_CONTRACT: Parameters<typeof useSessionValues>[0] = { security_type: 'IND', update_date: '', limit_up: 0, limit_down: 0, reference: 0 };
+
 function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, info }: { code: string; contract: ContractInfo | undefined; info?: InfoEntry } & SwitchEntry) {
     const quote = useQuote(code, { narrow: true });
     const tick = quote?.tick;
@@ -401,7 +405,9 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
     const lastReal = useRef<HeaderTick | undefined>(undefined);
     if (tick && !tick.simtrade) lastReal.current = tick;
     const snapshot = useSyncExternalStore(subscribeMarketSnapshots, () => (contract ? getMarketSnapshot(contract) : undefined));
-    const input = { reference: contract?.reference, tick, index: quote?.index, lastRealTick: lastReal.current, snapshot };
+    // 選擇權夜盤的合約參考價是日盤的，不拿來當現在的參考價
+    const { reference } = useSessionValues(contract ?? NO_CONTRACT);
+    const input = { reference: reference ?? undefined, tick, index: quote?.index, lastRealTick: lastReal.current, snapshot };
     const q = headerQuote(input);
     const stats = headerStats(input);
     const price = q.price;

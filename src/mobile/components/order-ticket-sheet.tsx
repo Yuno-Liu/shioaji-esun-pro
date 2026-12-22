@@ -22,8 +22,10 @@
 
 import { CircleX, Lock } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useSessionValues } from '../../hooks/use-session-values';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { isEsunAccount } from '../../lib/esun';
+import { sessionLimits, sessionReference } from '../../lib/limit-state';
 import { ODD_LOT_MAX_SHARES, ODD_LOT_WAITING, orderQtyUnit, SHARES_PER_LOT } from '../../lib/odd-lot';
 import { FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason, PRICE_TYPE_LABEL, priceTypeDisabledReason, priceTypesFor } from '../../lib/order-conditions';
 import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
@@ -76,6 +78,11 @@ export function dayTradeTag(dayTrade: ContractInfo['day_trade'] | undefined): st
 
 /** 鎖說明（取代常駐兩行）：面板開啟期間帳戶固定 */
 export const ACCOUNT_LOCK_NOTE = '面板開啟期間不能切換帳戶；要換帳戶請關閉面板後到「帳戶」頁。';
+
+/** 這個時段已開盤、還沒有成交：「成交」沒有價格可帶入 */
+export const WAITING_TRADE = '等待成交';
+/** 選擇權夜盤：漲停、跌停、平盤快捷價停用的原因 */
+export const NO_SESSION_VALUES_NOTE = '漲跌停與參考價是日盤的，選擇權夜盤沒有提供';
 
 /** 限價偏離提醒門檻：|限價 − 成交| ÷ 成交 超過此比例才提醒（股票 3%、期權 1.5%；只提醒、不阻擋） */
 export const PRICE_DEVIATION_WARN = Object.freeze({ stock: 0.03, derivative: 0.015 });
@@ -216,14 +223,17 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
     const market = fields.priceType !== 'LMT';
     const priceNum = parsePrice(fields.priceText);
     const tickWarn = !market && priceBlurred && priceNum > 0 && !isOnTick(contract, priceNum);
-    const reference = positivePrice(contract.reference);
-    const limitUp = positivePrice(contract.limit_up);
-    const limitDown = positivePrice(contract.limit_down);
+    // 這個時段的漲跌停與參考價：選擇權夜盤沒有（15:00、07:45 自動重算），其他商品同合約
+    const session = useSessionValues(contract);
+    const reference = positivePrice(session.reference);
+    const limitUp = positivePrice(session.up);
+    const limitDown = positivePrice(session.down);
+    const valueNote = session.known ? undefined : NO_SESSION_VALUES_NOTE;
     const last = t.quote.last;
     const lastDir = last === null || reference === null ? 'flat' : last > reference ? 'up' : last < reference ? 'down' : 'flat';
     const lastSign = lastDir === 'up' ? '▲' : lastDir === 'down' ? '▼' : '';
     // 盤中零股：「成交」只用零股行情（#204）；沒有零股成交時用零股委買賣（標示「零股價」），都沒有就停用並顯示等待零股行情
-    const oddWaiting = t.intradayOdd && last === null;
+    const waitText = last !== null ? null : t.intradayOdd ? ODD_LOT_WAITING : t.quote.waiting ? WAITING_TRADE : null;
     const lastSource = t.quote.lastSource;
     const liveLabel = lastSource === 'oddQuote'
         ? PRICE_SOURCE_LABEL.oddQuote
@@ -231,11 +241,18 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
     const quick: { label: string; price: number | null; note?: string }[] = [
         { label: '買一', price: t.quote.bid1 },
         { label: '賣一', price: t.quote.ask1 },
-        { label: lastSource === 'oddQuote' ? '零股價' : '成交', price: last, note: oddWaiting ? ODD_LOT_WAITING : undefined },
-        { label: '漲停', price: limitUp },
-        { label: '跌停', price: limitDown },
-        { label: '平盤', price: reference },
+        { label: lastSource === 'oddQuote' ? '零股價' : '成交', price: last, note: waitText ?? undefined },
+        { label: '漲停', price: limitUp, note: valueNote },
+        { label: '跌停', price: limitDown, note: valueNote },
+        { label: '平盤', price: reference, note: valueNote },
     ];
+    /** 按下快捷價當下的價：漲停、跌停、平盤以按下的時間重算（畫面可能還沒跟上 15:00 換時段） */
+    const quickPrice = (label: string): number | null => {
+        if (label === '漲停') return positivePrice(sessionLimits(contract).up);
+        if (label === '跌停') return positivePrice(sessionLimits(contract).down);
+        if (label === '平盤') return positivePrice(sessionReference(contract));
+        return quick.find(q => q.label === label)?.price ?? null;
+    };
     const presets = odd ? ODD_QTY_PRESETS : QTY_PRESETS;
     const qtyMax = isFutures ? Number.MAX_SAFE_INTEGER : odd ? ODD_LOT_MAX_SHARES : COMMON_LOT_INPUT_MAX;
     const account = t.account;
@@ -287,7 +304,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
             {account && lockNoteOpen && <InlineNote tone='info' testId='ticket-account-note'>{ACCOUNT_LOCK_NOTE}</InlineNote>}
             {isFutures && account && isEsunAccount(account) && <InlineNote tone='warn'>{TICKET_TEXT.esunFutures}</InlineNote>}
 
-            <TicketQuoteRow contract={contract} snapshot={t.snapshot} />
+            <TicketQuoteRow contract={contract} snapshot={t.snapshot} opened={t.opened} />
 
             <DirectionToggle value={fields.action} disabled={busy} onChange={v => t.setAction(v)} />
 
@@ -329,7 +346,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                         <span className={styles.livePrice} data-testid='ticket-live-price'>
                             {liveLabel}{' '}
                             {last === null
-                                ? (oddWaiting ? `— ${ODD_LOT_WAITING}` : '—')
+                                ? (waitText ? `— ${waitText}` : '—')
                                 : <><span className={styles.liveArrow[lastDir]}>{lastSign}</span>{formatToTick(contract, last)}</>}
                         </span>
                     </span>
@@ -401,8 +418,9 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                     ariaLabel: q.price === null ? `${q.label}（${q.note ?? '無資料'}）` : `${q.label} ${formatToTick(contract, q.price)}`,
                     disabled: q.price === null,
                 }))}
-                onPick={key => pick(quick.find(q => q.label === key)?.price ?? null)}
+                onPick={key => pick(quickPrice(key))}
             />
+            {valueNote && <p className={styles.footnote} data-testid='ticket-no-session-values'>{valueNote}</p>}
 
             <div className={styles.fieldBlock}>
                 <div className={styles.labelRow}>
