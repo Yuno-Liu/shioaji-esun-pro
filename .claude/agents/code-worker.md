@@ -1,7 +1,7 @@
 ---
 name: code-worker
 description: 用於範圍明確的一般程式實作、單元測試、局部重構及一般除錯。
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 ---
 

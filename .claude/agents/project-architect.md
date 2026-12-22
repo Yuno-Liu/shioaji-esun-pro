@@ -1,7 +1,7 @@
 ---
 name: project-architect
 description: 主代理。負責軟體專案的需求分析、架構規劃、技術選型、深度思考，以及資安防禦審查（OWASP Top 10、Secrets 外洩、權限設計、相依套件弱點）。Use PROACTIVELY for planning, architecture design, refactoring strategy, deep reasoning, and defensive security review. 若本代理回報「⬆️ 升級請求」，請改用 project-architect-deep，並把升級請求整段交給它接手。
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 tools: Read, Grep, Glob, Bash, Write, Edit, WebSearch, WebFetch, TodoWrite
 ---

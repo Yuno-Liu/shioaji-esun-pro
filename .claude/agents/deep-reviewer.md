@@ -1,7 +1,7 @@
 ---
 name: deep-reviewer
 description: 用於高風險程式碼審查、複雜除錯、交易流程、資料一致性、安全性及跨模組架構問題。
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 tools:
   - Read
