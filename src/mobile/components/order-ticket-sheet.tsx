@@ -81,6 +81,8 @@ export const ACCOUNT_LOCK_NOTE = '面板開啟期間不能切換帳戶；要換�
 
 /** 這個時段已開盤、還沒有成交：「成交」沒有價格可帶入 */
 export const WAITING_TRADE = '等待成交';
+/** 還沒收到這個時段的行情，不知道開盤了沒（最多 SESSION_PROOF_WAIT_MS） */
+export const WAITING_QUOTE = '等待行情';
 /** 選擇權夜盤：漲停、跌停、平盤快捷價停用的原因 */
 export const NO_SESSION_VALUES_NOTE = '漲跌停與參考價是日盤的，選擇權夜盤沒有提供';
 
@@ -233,11 +235,11 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
     const lastDir = last === null || reference === null ? 'flat' : last > reference ? 'up' : last < reference ? 'down' : 'flat';
     const lastSign = lastDir === 'up' ? '▲' : lastDir === 'down' ? '▼' : '';
     // 盤中零股：「成交」只用零股行情（#204）；沒有零股成交時用零股委買賣（標示「零股價」），都沒有就停用並顯示等待零股行情
-    const waitText = last !== null ? null : t.intradayOdd ? ODD_LOT_WAITING : t.quote.waiting ? WAITING_TRADE : null;
+    const waitText = last !== null ? null : t.intradayOdd ? ODD_LOT_WAITING : t.quote.waiting ? WAITING_TRADE : t.quote.pending ? WAITING_QUOTE : null;
     const lastSource = t.quote.lastSource;
     const liveLabel = lastSource === 'oddQuote'
         ? PRICE_SOURCE_LABEL.oddQuote
-        : `${t.intradayOdd ? '零股' : ''}${lastSource === 'snapshot' ? PRICE_SOURCE_LABEL.snapshot : PRICE_SOURCE_LABEL.trade}`;
+        : `${t.intradayOdd ? '零股' : ''}${t.quote.previous ? PRICE_SOURCE_LABEL.previous : lastSource === 'snapshot' ? PRICE_SOURCE_LABEL.snapshot : PRICE_SOURCE_LABEL.trade}`;
     const quick: { label: string; price: number | null; note?: string }[] = [
         { label: '買一', price: t.quote.bid1 },
         { label: '賣一', price: t.quote.ask1 },
@@ -304,7 +306,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
             {account && lockNoteOpen && <InlineNote tone='info' testId='ticket-account-note'>{ACCOUNT_LOCK_NOTE}</InlineNote>}
             {isFutures && account && isEsunAccount(account) && <InlineNote tone='warn'>{TICKET_TEXT.esunFutures}</InlineNote>}
 
-            <TicketQuoteRow contract={contract} snapshot={t.snapshot} opened={t.opened} />
+            <TicketQuoteRow contract={contract} snapshot={t.snapshot} opened={t.opened} pending={t.lotPending} />
 
             <DirectionToggle value={fields.action} disabled={busy} onChange={v => t.setAction(v)} />
 
@@ -384,6 +386,11 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                     flashKey={flashKey}
                 />
             </div>
+            {!market && t.priceSource === 'previous' && (
+                <InlineNote tone='warn' testId='ticket-price-source'>
+                    {`帶入價為${PRICE_SOURCE_LABEL.previous}（還沒有收到這個時段的行情），請確認價格`}
+                </InlineNote>
+            )}
             {!market && (t.priceSource === 'snapshot' || t.priceSource === 'reference') && (
                 <InlineNote tone='info' testId='ticket-price-source'>
                     {t.priceSource === 'reference'

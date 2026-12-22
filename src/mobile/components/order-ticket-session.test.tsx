@@ -50,11 +50,12 @@ vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: []
 vi.mock('./ticket/ticket-info', () => ({ TicketInfo: () => null }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 
+import { OrderConfirmCancelled } from '../../lib/trade';
 import { ODD_LOT_WAITING } from '../../lib/odd-lot';
 import { SESSION_PROOF_WAIT_MS, TICKET_TEXT } from '../hooks/use-mobile-ticket';
 import { closeTicket, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
-import { NO_SESSION_VALUES_NOTE, OrderTicketSheet, WAITING_TRADE } from './order-ticket-sheet';
+import { NO_SESSION_VALUES_NOTE, OrderTicketSheet, WAITING_QUOTE, WAITING_TRADE } from './order-ticket-sheet';
 
 /** 台北時間 → 毫秒（2026-12-23 是星期三，12-25 國定假日） */
 const tpe = (d: number, hh: number, mi: number, s = 0) => Date.UTC(2026, 11, d, hh - 8, mi, s);
@@ -206,11 +207,94 @@ describe('上一個時段的成交價不當現價（#674）', () => {
     it('國定假日沒開盤：確認沒有行情後帶入最近一個時段的價', async () => {
         h.snapshot = { datetime: '2026-12-24 13:30:00', close: 105 } as never;
         await open(stock, tpe(25, 10, 0));
-        expect(chipOff('成交')).toBe(false);
+        expect(chipOff('成交')).toBe(true);
+        expect(textAt('ticket-live-price')).toContain(WAITING_QUOTE);
+        expect(textAt('ticket-quote-price')).toBe('100.0'); // 參考價，不是 105
         expect(price()).toBe('100');
         await advance(SESSION_PROOF_WAIT_MS);
         expect(price()).toBe('105');
-        expect(textAt('ticket-price-source')).toContain('快照收盤');
+        expect(textAt('ticket-price-source')).toContain('上一時段的價');
+        expect(textAt('ticket-live-price')).toContain('上一時段的價');
+        expect(textAt('ticket-quote-price')).toContain('105');
+        await pick('成交');
+        expect(price()).toBe('105');
+        expect(byTestId('ticket-price-source')).toHaveLength(0);
+    });
+
+    describe('行情比 SESSION_PROOF_WAIT_MS 慢：先帶入上一時段的價', () => {
+        const OLD = deal('23', '13:24:00', '105');
+        const slow = async (contract: { code: string } = stock, at = tpe(24, 9, 0, 5), old = OLD) => {
+            h.quote = { tick: old };
+            await open(contract, at);
+            await advance(SESSION_PROOF_WAIT_MS);
+            expect(price()).toBe(String(Number(old.close)));
+        };
+        const depth = async () => { h.quote = { tick: OLD, bidask: book('24', '09:00:08', '99.5', '100.5') }; await rerender(); };
+        const trade = async (p: string) => { h.quote = { tick: deal('24', '09:01:00', p) }; await rerender(); };
+        const preview = () => act(async () => { byTestId('ticket-preview')[0]!.props.onClick(); });
+
+        it('來源是舊成交也有提示；五檔到達改回參考價；第一筆成交補帶一次，之後不跟價', async () => {
+            await slow();
+            expect(textAt('ticket-price-source')).toContain('上一時段的價');
+            await depth();
+            expect(price()).toBe('100');
+            expect(textAt('ticket-price-source')).toContain('參考價');
+            expect(chipOff('成交')).toBe(true);
+            await trade('101');
+            expect(price()).toBe('101');
+            expect(byTestId('ticket-price-source')).toHaveLength(0);
+            await trade('102');
+            expect(price()).toBe('101');
+        });
+
+        it('五檔沒到、成交先到：直接補帶本時段的成交', async () => {
+            await slow();
+            await trade('101');
+            expect(price()).toBe('101');
+        });
+
+        it.each([
+            ['輸入', () => type('98'), '98'],
+            ['點選舊價', () => pick('成交'), '105'],
+            ['步進', () => act(async () => { view!.root.findAllByType('button').find(b => b.props['aria-label'] === '價格加一檔')!.props.onClick(); }), '105.5'],
+        ] as const)('使用者%s過：都不變', async (_n, act1, kept) => {
+            await slow();
+            await act1();
+            expect(price()).toBe(kept);
+            await depth();
+            expect(price()).toBe(kept);
+            await trade('101');
+            expect(price()).toBe(kept);
+        });
+
+        it('確認面板開著時不變；取消之後也不變，提示保留', async () => {
+            let cancel!: (e: Error) => void;
+            h.submit.mockReturnValue(new Promise((_r, reject) => { cancel = reject; }));
+            await slow();
+            await preview();
+            expect(h.submit).toHaveBeenCalledTimes(1);
+            expect(h.submit.mock.calls[0]![0]).toMatchObject({ price: 105 });
+            await depth();
+            await trade('101');
+            expect(price()).toBe('105');
+            await act(async () => { cancel(new OrderConfirmCancelled()); });
+            await depth();
+            await trade('102');
+            expect(price()).toBe('105');
+            expect(textAt('ticket-price-source')).toContain('上一時段的價');
+        });
+
+        it('選擇權夜盤：五檔到達後清空，第一筆成交再帶入', async () => {
+            const old = deal('23', '13:44:00', '210');
+            await slow(option, tpe(23, 15, 0, 5), old);
+            h.quote = { tick: old, bidask: book('23', '15:00:08', '180', '190') };
+            await rerender();
+            expect(price()).toBe('');
+            expect(byTestId('ticket-price-source')).toHaveLength(0);
+            h.quote = { tick: deal('23', '15:01:00', '185') };
+            await rerender();
+            expect(price()).toBe('185');
+        });
     });
 
     it.each([['自動帶入', null, '105'], ['使用者輸入', '98', '98']] as const)('開著面板跨過 09:00：%s的價格不變，成交改為等待成交', async (_n, typed, kept) => {
@@ -245,5 +329,12 @@ describe('上一個時段的成交價不當現價（#674）', () => {
         h.oddQuote = { tick: deal('23', '13:20:00', '105') };
         await rerender();
         expect(textAt('ticket-live-price')).toContain('105');
+        // 假日：先等零股行情，確定沒有才顯示上一時段的
+        vi.setSystemTime(tpe(25, 10, 0));
+        await rerender();
+        expect(chipOff('成交')).toBe(true);
+        await advance(SESSION_PROOF_WAIT_MS);
+        expect(chipOff('成交')).toBe(false);
+        expect(textAt('ticket-live-price')).toContain('零股上一時段的價');
     });
 });

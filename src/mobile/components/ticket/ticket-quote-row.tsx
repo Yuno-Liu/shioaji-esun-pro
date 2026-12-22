@@ -31,11 +31,13 @@ export function ticketChangeText(contract: ContractInfo, price: number | null, c
     return `${change > 0 ? '+' : change < 0 ? '-' : ''}${abs}`;
 }
 
-export function TicketQuoteRow({ contract, snapshot, opened }: {
+export function TicketQuoteRow({ contract, snapshot, opened, pending = false }: {
     contract: ContractInfo;
     snapshot: Snapshot | null | undefined;
     /** 這個商品最近一次開盤（useLastOpen；由面板傳入，跨過開盤時刻時面板會重繪） */
     opened: number;
+    /** 只有上一時段的價、還在等本時段的行情：先不顯示舊價 */
+    pending?: boolean;
 }) {
     const quote = useQuote(contract.code);
     const tick = quote?.tick as (HeaderTick & { volume?: number }) | undefined;
@@ -43,7 +45,7 @@ export function TicketQuoteRow({ contract, snapshot, opened }: {
     if (tick && tick.simtrade !== true && Number(tick.close) > 0) lastReal.current = tick;
     const reference = sessionReference(contract) ?? undefined;
     const market = sessionMarket(quote, lastReal.current, snapshot, opened);
-    const q = headerQuote({ reference, lastRealTick: market.trade, snapshot: market.snapshot });
+    const q = headerQuote({ reference, ...(pending ? {} : { lastRealTick: market.trade, snapshot: market.snapshot }) });
     const sign = q.dir === 'up' ? '▲' : q.dir === 'down' ? '▼' : '';
     const plus = (v: number) => (v > 0 ? '+' : '');
     const single = q.source === 'tick' ? Number(market.trade?.volume) : NaN;
