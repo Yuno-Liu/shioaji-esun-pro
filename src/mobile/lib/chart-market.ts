@@ -9,16 +9,17 @@
 // | K 棒標籤       | liveBarTime（[m, m+60) → m+60）                | candleBarTime：09:30:00 歸 09:31、收盤競價歸 16:00             |
 // | 走勢分桶       | tickBucket                                     | 同 K 棒標籤（1 分），夾在時段內                                |
 // | 即時成交       | onAnyTick（行情 store 的 tick）                | subscribeUsSessionTicks＋usChartTrade（逐筆；零股只加量）      |
+// | 成交量         | liveTradeVolume（累計量前後兩筆的差，#555）    | 同左；差只在同一個盤別內算                                    |
 // | 可下單         | 非指數、非組合                                 | 否（手機規格 S1：沒有選價列、沒有全螢幕買賣鍵）               |
 // 美股時間全部是紐約牆鐘當 UTC 編碼（與歷史 usCandlesToKbars 相同），與台股的台北牆鐘同一套圖表時間軸。
 
+import { emptyCumulativeVolume, liveTradeVolume, type CumulativeVolume } from '../../lib/chart-live-bars';
 import { candleBarTime, usChartTrade } from '../../lib/chart-trade';
 import { sessionKindOf, sessionNow, tickBucket, type SessionKind, type SessionWindow } from '../../lib/intraday-session';
-import { onAnyTick } from '../../lib/stream';
+import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../../lib/stream';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { Candle, KBars } from '../../lib/types/market';
-import { contractReferenceApplies, getUsExtendedBars, getUsTickMeta, isUsRegularLabel, knownUsReference, nyDateTime, subscribeUsSessionTicks } from '../../lib/us/us-quotes';
-import { kbarsToCandles, wallClockToUtc } from '../../lib/utils/kbars';
+import { contractReferenceApplies, getUsTickMeta, isUsRegularLabel, isUsRegularTrade, knownUsReference, nyDateTime, nyWallClockSec, subscribeUsSessionTicks } from '../../lib/us/us-quotes';
+import { wallClockToUtc } from '../../lib/utils/kbars';
 import { liveBarTime } from './chart-model';
 import { chartQueryRange, type ChartPeriod } from './chart-ranges';
 
@@ -32,7 +33,10 @@ export const US_CHART_DAYS: Readonly<Record<ChartPeriod, number>> = { line: 5, '
 export interface ChartTradeEvent {
     price: number;
     time: number;
+    /** 要算進 K 棒的量：累計量與上一筆的差，補回中間漏收的成交（liveTradeVolume）；重複送的是 0 */
     volume: number;
+    /** 這一筆自己的量（漏量判斷用；volume 比它多的部分是補回的） */
+    own: number;
     /** 累計量（漏量判斷）；不知道為 null */
     total: number | null;
     /** 試撮揭示（不入圖） */
@@ -58,8 +62,11 @@ export interface ChartMarket {
     lineBucket(win: SessionWindow, t: number): number;
     /** 這根 1 分 K 標籤只屬於延長時段（延長時段成交稀疏，斷層不補抓） */
     extendedOnly(label: number): boolean;
-    /** 即時成交（只取 key 這一檔）；回傳取消訂閱 */
-    subscribeTrades(key: string, cb: (trade: ChartTradeEvent) => void): () => void;
+    /**
+     * 即時成交（只取 key 這一檔）；亂序晚到的（量已含在之前的差裡）不送。回傳取消訂閱。
+     * cum：累計量基準，由呼叫端持有，載入歷史後以 resetCumulativeVolume 重新記；換日、換實際合約、重新連線、美股換盤別這裡自己處理
+     */
+    subscribeTrades(key: string, cb: (trade: ChartTradeEvent) => void, cum?: CumulativeVolume): () => void;
     /** 圖上可不可以選價下單、全螢幕有沒有買賣鍵 */
     tradable: boolean;
 }
@@ -83,7 +90,13 @@ export function usExtendedFor(period: ChartPeriod, wantExtended: boolean): boole
 
 type MarketContract = Pick<ContractInfo, 'security_type' | 'region' | 'combo'>;
 
-export function chartMarketFor(contract: MarketContract, opts: { usExtended?: boolean } = {}): ChartMarket {
+/** 累計量重新記基準：下一筆只算自己的量，不把累計整包算進一根 */
+export function resetCumulativeVolume(cum: CumulativeVolume): void {
+    Object.assign(cum, emptyCumulativeVolume());
+}
+
+/** targetCode：連續月目前的實際合約（換約時累計量不能接著相減） */
+export function chartMarketFor(contract: MarketContract, opts: { usExtended?: boolean; targetCode?: () => string | null | undefined } = {}): ChartMarket {
     const secType = contract.security_type;
     if (contract.region !== 'US') {
         // 台股：原本 trade-chart 內的函式，行為不變
@@ -96,11 +109,18 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
             barTime: (t, minutes) => liveBarTime(minutes, t),
             lineBucket: tickBucket,
             extendedOnly: () => false,
-            subscribeTrades: (key, cb) => onAnyTick(tk => {
+            subscribeTrades: (key, cb, cum = emptyCumulativeVolume()) => onAnyTick(tk => {
                 if (tk.code !== key || tk.intraday_odd) return;
                 const total = Number(tk.total_volume);
                 const avg = tk.avg_price === undefined ? undefined : Number(tk.avg_price);
-                cb({ price: Number(tk.close), time: wallClockToUtc(`${tk.date}T${tk.time}`), volume: tk.volume, total: Number.isFinite(total) ? total : null, sim: tk.simtrade === true, avg });
+                const price = Number(tk.close);
+                const time = wallClockToUtc(`${tk.date}T${tk.time}`);
+                if (!Number.isFinite(price) || !Number.isFinite(time)) return;
+                const sim = tk.simtrade === true;
+                // 試撮的量不是成交，不動基準
+                const volume = sim ? tk.volume : liveTradeVolume(cum, total, tk.volume, time, `${streamConnectionEpoch()}|${tk.date}|${opts.targetCode?.() ?? ''}`);
+                if (volume === null) return;
+                cb({ price, time, volume, own: tk.volume, total: Number.isFinite(total) ? total : null, sim, avg });
             }),
             tradable: secType !== 'IND' && !contract.combo,
         };
@@ -117,43 +137,40 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
         lineBucket: (win, t) => Math.min(Math.max(candleBarTime(kind, t, 1), win.start + 60), win.end),
         extendedOnly: label => extended && !isUsRegularLabel(label),
         // 美股不走行情 store（相近的多筆會合併成最後一筆、量會漏）：逐筆通知帶 session 與單筆量
-        subscribeTrades: (key, cb) => subscribeUsSessionTicks(key, () => {
-            const meta = getUsTickMeta(key);
-            const trade = meta ? usChartTrade(meta, extended ? 'all' : 'regular') : null;
-            if (!trade) return;
-            const total = meta!.totalVolume;
-            cb({
-                price: trade.price,
-                time: trade.time,
-                volume: trade.volume,
-                total: total !== undefined && Number.isFinite(total) ? total : null,
-                sim: false,
-                ...(trade.volumeOnly ? { volumeOnly: true } : {}),
+        subscribeTrades: (key, cb, cum = emptyCumulativeVolume()) => {
+            // 美股成交串流斷線重連：中間的量不知道屬於哪一根，重新記基準
+            const offReset = onUsTickStreamReset(() => resetCumulativeVolume(cum));
+            const offTicks = subscribeUsSessionTicks(key, () => {
+                const meta = getUsTickMeta(key);
+                if (!meta) return;
+                // 每一筆都記累計（不論畫不畫），差只在同一個盤別內算；收盤競價（session 是盤後）算一般盤
+                const auction = meta.session === 'AfterHours' && isUsRegularTrade(meta.session, nyWallClockSec(meta.tsUs !== undefined ? meta.tsUs / 1000 : meta.ts));
+                const total = meta.totalVolume;
+                const volume = liveTradeVolume(cum, total, meta.volume, meta.tsUs !== undefined ? meta.tsUs / 1e6 : meta.ts / 1000, auction ? 'Regular' : meta.session);
+                const trade = usChartTrade(meta, extended ? 'all' : 'regular');
+                // 只加量的成交沒有量可加（重複送的）就不用動 K 棒
+                if (!trade || volume === null || (trade.volumeOnly && !(volume > 0))) return;
+                cb({
+                    price: trade.price,
+                    time: trade.time,
+                    volume,
+                    own: trade.volume,
+                    total: total !== undefined && Number.isFinite(total) ? total : null,
+                    sim: false,
+                    ...(trade.volumeOnly ? { volumeOnly: true } : {}),
+                });
             });
-        }),
+            return () => {
+                offReset();
+                offTicks();
+            };
+        },
         tradable: false,
     };
 }
 
-/** 美股全時段的歷史只有一般盤時（舊 sidecar）的說明 */
-export const US_EXT_LIVE_ONLY_NOTE = '這個伺服器版本沒有延長時段歷史，只畫 App 開著時收到的成交';
 /** 美股歷史端點不支援（UsHistoryUnavailable） */
 export const US_HISTORY_UNAVAILABLE_TEXT = '這個伺服器版本沒有美股歷史行情';
-
-/**
- * 歷史回應 → 1 分 K。美股要了含盤前盤後、伺服器卻沒給（usExtendedHistory === false）時，
- * 併入記憶體裡 App 開著時收到的盤前盤後 K 棒（分鐘標籤不與一般盤重疊；同一時間以記憶體為準），extLiveOnly＝true。
- */
-export function historyCandles(market: Pick<ChartMarket, 'us' | 'usExtended'>, key: string, k: KBars & { usExtendedHistory?: boolean }): { candles: Candle[]; extLiveOnly: boolean } {
-    const candles = kbarsToCandles(k);
-    if (!market.us || !market.usExtended || k.usExtendedHistory !== false) return { candles, extLiveOnly: false };
-    const ext = getUsExtendedBars(key);
-    if (ext.length === 0) return { candles, extLiveOnly: true };
-    const byTime = new Map<number, Candle>();
-    for (const c of candles) byTime.set(c.time, c);
-    for (const c of ext) byTime.set(c.time, c);
-    return { candles: [...byTime.values()].sort((a, b) => a.time - b.time), extLiveOnly: true };
-}
 
 /**
  * 美股走勢的基準線（參考價）：該時段交易日已知的參考價（快照記下的 knownUsReference），

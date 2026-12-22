@@ -9,6 +9,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useTradingLive } from '../hooks/use-stream';
 import { contractMarket } from '../lib/contract-market';
+import { ORDER_CONTRACT_WAIT_MS, readWithin } from '../lib/cancel-verification';
 import { ensureContract } from '../lib/contracts-cache';
 import { maskAccountId, maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../lib/server-info-store';
@@ -310,7 +311,7 @@ export function PositionsPane({
         // 商品資料讀取（快取未命中時走網路）在任何送單之前：失敗即確定未送出，不觸發對帳
         let contract: Awaited<ReturnType<typeof ensureContract>>;
         try {
-            contract = await ensureContract(p.code);
+            contract = await readWithin(ensureContract(p.code), ORDER_CONTRACT_WAIT_MS);
         } catch (e) {
             throw refused(`商品資料讀取失敗，未送出委託：${e instanceof Error ? e.message : String(e)}`);
         }

@@ -2,6 +2,7 @@
 //
 // 全部是純函式，不碰圖表 API，方便測試。圖表元件（trade-chart.tsx）只負責把 PriceLineSpec 畫出來。
 
+import { isUnidentified, orderRowId } from '../../lib/shared-order';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
 import { ACTIVE_ORDER_STATUSES, type AccountedTrade } from '../../lib/types/order';
@@ -18,7 +19,7 @@ export interface PriceLineSpec {
     kind: PriceLineKind;
     /** 價格軸上的標籤文字 */
     label: string;
-    /** 委託線才有：點擊時開啟委託操作面板 */
+    /** 委託線才有：委託列識別 orderRowId(trade)，點擊時開啟委託操作面板 */
     tradeId?: string;
 }
 
@@ -61,15 +62,17 @@ function workingLimitOrders(orderableCode: string, trades: readonly AccountedTra
  * （src/lib/shioaji.ts 的 orderableKey），所以呼叫端傳入 contract.target_code || contract.code。
  */
 export function workingOrderLines(orderableCode: string, trades: readonly AccountedTrade[]): PriceLineSpec[] {
-    return workingLimitOrders(orderableCode, trades).map(({ trade: t, price, remaining }) => {
+    return workingLimitOrders(orderableCode, trades).map(({ trade: t, price, remaining }, index) => {
+        const rowId = orderRowId(t);
         const buy = t.order.action === 'Buy';
         const unit = isOddLotOrder(t) ? '股' : '';
         return {
-            key: `order:${t.order.id}`,
+            // 沒有可分辨的編號時加索引：不讓兩筆委託共用同一條線
+            key: isUnidentified(t) ? `order:${rowId}#${index}` : `order:${rowId}`,
             price,
             kind: buy ? 'order-buy' : 'order-sell',
             label: `${buy ? '買' : '賣'} ${remaining}${unit} @${formatLinePrice(price)}`,
-            tradeId: t.order.id,
+            tradeId: rowId,
         };
     });
 }

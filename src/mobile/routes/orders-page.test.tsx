@@ -79,6 +79,7 @@ vi.mock('../components/account-switch-sheet', () => ({
     },
 }));
 
+import { SHARED_ORDER_REASON } from '../../lib/shared-order';
 import type { AccountedTrade } from '../../lib/types/order';
 import { BottomSheet } from '../components/bottom-sheet';
 import { OrderActionSheet } from '../components/order-action-sheet';
@@ -902,5 +903,105 @@ describe('OrdersPage — 重繪範圍（效能）', () => {
         // mobileAccountLabel 2 次＝換新的那一列 1 次＋帳戶篩選選項 1 次（accounts 依 trades 重算）；其他兩列不重繪
         expect(h.renders.dealItem - before).toBe(2);
         expect(byTestId('deal-row')).toHaveLength(3);
+    });
+});
+
+describe('OrdersPage — 其他通路委託共用 order.id', () => {
+    const futures = { ...sinopac, account_type: 'F', broker_id: 'F002000' };
+    /** 其他通路的期貨委託：id 與 seqno 相同，只有書號不同 */
+    const shared = (ordno: string, over: Over = {}) => trade('same', {
+        account: futures,
+        contract: { code: 'TXFL6', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX' },
+        ...over,
+        order: { seqno: '000000', ordno, price: 22800, ...over.order },
+    });
+    const rowIdOf = (ordno: string) => `F002000:0123456:same:${ordno}`;
+
+    it('同 id 不同書號各自一列；點第二筆開到第二筆的明細，明細只顯示原因', async () => {
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        setState([shared('A0001'), shared('A0002', { order: { price: 22900 } })]);
+        await render();
+        // 最新在前
+        expect(rows().map(r => r.props['data-trade-id'])).toEqual([rowIdOf('A0002'), rowIdOf('A0001')]);
+        expect(text(rows()[0]!)).toContain('書號 A0002');
+        expect(text(rows()[1]!)).toContain('書號 A0001');
+
+        await press(testIdIn(rows()[1]!, 'order-row-main')[0]!);
+        expect(text(byTestId('detail-ordno')[0]!)).toBe('A0001');
+        await press(testIdIn(rows()[0]!, 'order-row-main')[0]!);
+        expect(text(byTestId('detail-ordno')[0]!)).toBe('A0002');
+        expect(text(byTestId('detail-price')[0]!)).toBe('22,900');
+        expect(text(byTestId('detail-locked')[0]!)).toBe(SHARED_ORDER_REASON);
+        expect(byTestId('detail-cancel-button')).toHaveLength(0);
+        // 沒有重複的 React key
+        expect(errors.mock.calls.filter(c => String(c[0]).includes('same key'))).toEqual([]);
+        errors.mockRestore();
+    });
+
+    it('都沒有書號時仍各自一列（key 加索引），且不拿別筆的內容當明細', async () => {
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        setState([shared(''), shared('', { order: { price: 22900 } })]);
+        await render();
+        expect(rows()).toHaveLength(2);
+        expect(errors.mock.calls.filter(c => String(c[0]).includes('same key'))).toEqual([]);
+        errors.mockRestore();
+        await press(testIdIn(rows()[0]!, 'order-row-main')[0]!);
+        expect(byTestId('detail-ordno')).toHaveLength(0);
+        expect(text(byTestId('order-detail-sheet')[0]!)).toContain('找不到這筆委託');
+    });
+
+    it('列上刪單停用且無障礙名稱含原因，沒有改價與減量', async () => {
+        setState([shared('A0001')]);
+        await render();
+        expect(text(byTestId('orders-partial')[0]!)).toContain('可能不完整');
+        const cancel = rowButton(rowIdOf('A0001'), 'order-cancel-button')!;
+        expect(cancel.props.disabled).toBe(true);
+        expect(cancel.props['aria-label']).toBe(`刪單（${SHARED_ORDER_REASON}）`);
+        expect(rowButton(rowIdOf('A0001'), 'order-price-button')).toBeUndefined();
+        expect(rowButton(rowIdOf('A0001'), 'order-qty-button')).toBeUndefined();
+    });
+
+    it('不可勾選；全選與批次刪單只含一般委託，送出的是 order.id', async () => {
+        m.cancelOrders.mockResolvedValue([{ status: 'fulfilled', value: trade('o1', { status: { status: 'Cancelled', cancel_quantity: 5 } }) }]);
+        setState([trade('o1'), shared('A0001'), shared('A0002')]);
+        await render();
+        await press(byTestId('orders-select')[0]!);
+        for (const ordno of ['A0001', 'A0002']) {
+            const r = row(rowIdOf(ordno))!;
+            const box = testIdIn(r, 'order-select')[0]!;
+            expect(box.props.disabled).toBe(true);
+            expect(box.props['aria-label']).toContain(SHARED_ORDER_REASON);
+            expect(testIdIn(r, 'order-row-main')[0]!.props.disabled).toBe(true);
+        }
+        await press(byTestId('orders-select-all')[0]!);
+        expect(text(byTestId('orders-selected-count')[0]!)).toBe('已選 1 筆');
+        expect(text(byTestId('orders-select-all')[0]!)).toBe('全不選');
+        expect(rows().map(r => r.props['data-selected'])).toEqual(['false', 'false', 'true']);
+
+        await press(byTestId('orders-cancel-selected')[0]!);
+        await confirmSlide('batch-cancel-slide');
+        expect(m.cancelOrders.mock.calls.map(c => c[0])).toEqual([['o1']]);
+    });
+
+    it('沒有可選的列時全選停用；全部刪單面板說明不會刪除的筆數', async () => {
+        setState([shared('A0001'), shared('A0002')]);
+        await render();
+        await press(byTestId('orders-cancel-all')[0]!);
+        expect(text(byTestId('cancel-all-locked')[0]!)).toBe(`其中 2 筆不會刪除：${SHARED_ORDER_REASON}`);
+        await press(byTestId('orders-select')[0]!);
+        expect(byTestId('orders-select-all')[0]!.props.disabled).toBe(true);
+        expect(text(byTestId('orders-select-all')[0]!)).toBe('全選');
+        expect(byTestId('orders-cancel-selected')[0]!.props.disabled).toBe(true);
+    });
+
+    it('預約單已有書號顯示「已委託」，還沒有書號顯示「預約中」', async () => {
+        setState([
+            trade('o1', { status: { status: 'PreSubmitted' } }),
+            trade('o2', { order: { ordno: '00000' }, status: { status: 'PreSubmitted' } }),
+        ]);
+        await render();
+        expect(text(row('o1')!)).toContain('已委託');
+        expect(text(row('o1')!)).not.toContain('預約中');
+        expect(text(row('o2')!)).toContain('預約中');
     });
 });

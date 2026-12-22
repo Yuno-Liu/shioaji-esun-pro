@@ -201,6 +201,14 @@ const TEXT_RULES: { id: string; what: string; pattern: RegExp; allowed: Record<s
         allowed: {},
         fix: '圓角只用一般圓弧：連續曲率往內縮時兩條線在轉角處不等距，Mac 版的 WebKit 也不支援（docs/design/ui-design-system.md〈圓角〉）',
     },
+    {
+        id: 'UI-KIT-1',
+        what: '直接呼叫 toLocaleString 或 new Intl.NumberFormat 格式化數字',
+        pattern: /\.toLocaleString\(|\bIntl\.NumberFormat\b/g,
+        // 唯一讀設定「數字千分位」的地方（格式器快取的型別與建立）
+        allowed: { 'src/lib/utils/format.ts': 3 },
+        fix: '數字一律用 src/lib/utils/format.ts 的函式（fmtPrice、fmtInt、fmtNum…），千分位跟著設定「數字千分位」；輸入框、圖表軸、語音用 fmtNum(v, { grouping: false }) 等明確不分組的寫法（docs/design/ui-design-system.md〈數字格式〉）',
+    },
 ];
 
 // 連線正常色 ok：只用於連線／運作正常狀態，不用於行情漲跌與損益（docs/design/ui-design-system.md〈色彩〉）。
@@ -629,8 +637,13 @@ const RANGE_INPUT_ALLOWED: Record<string, number> = {
     'src/components/replay-panel.tsx': 1,
 };
 
+// 引用 @base-ui（UI-KIT-1）：import ... from、import()、require() 都算
+const importsBaseUi = (text: string) => /(?:\bfrom\s+|\bimport\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]@base-ui\//.test(text);
+// 引用 @dnd-kit（UI-KIT-1）：分頁拖曳只在 src/ui（TabGroupSplitLayout、EditorTabs）裡用
+const importsDndKit = (text: string) => /(?:\bfrom\s+|\bimport\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]@dnd-kit\//.test(text);
+
 // 框架的樣式檔：動態效果的兩項檢查只看這些（UI-KIT-1 動態）
-const isFrameworkStyle = (f: string) => f === 'src/components/controls.css.ts' || /^src\/ui\/[^/]+\.css\.ts$/.test(f);
+const isFrameworkStyle = (f: string) => f === 'src/components/controls.css.ts' || /^src\/ui\/(?:[^/]+\/)*[^/]+\.css\.ts$/.test(f);
 
 // 有位移、縮放、改變大小的動畫（transition 的屬性，或任何 animation）：同一條宣告裡要有 REDUCED_MOTION。
 // 以檔案最上層的每一條宣告為單位，同檔其他宣告有 REDUCED_MOTION 不算。判斷不了 REDUCED_MOTION 裡有沒有真的關掉
@@ -778,6 +791,10 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         expect(count(outline, "outline: '0px', outline: 'none !important', outlineStyle: 'none', outlineWidth: 0, 'outline': 'none'")).toBe(5);
         expect(count(outline, "outline: '2px solid Highlight', outlineWidth: '2px', outlineOffset: '-2px'")).toBe(0);
         expect(count('CSS corner-shape（連續曲率）', "cornerShape: 'squircle', 'corner-shape': 'round'")).toBe(2);
+        const locale = '直接呼叫 toLocaleString 或 new Intl.NumberFormat 格式化數字';
+        expect(count(locale, "v.toLocaleString(), n.toLocaleString('en-US', { maximumFractionDigits: 0 })")).toBe(2);
+        expect(count(locale, "new Intl.NumberFormat('en-US'), const f: Intl.NumberFormat = x")).toBe(2);
+        expect(count(locale, 'd.toLocaleDateString(), d.toLocaleTimeString(), fmtNum(v)')).toBe(0);
     });
 
     it('UI-KIT-1 的判斷：::before、::after 用負的位置往外擴才算', () => {
@@ -809,15 +826,48 @@ describe('介面規範的自動檢查（docs/design/README.md）', () => {
         ).toEqual([]);
     });
 
+    it('UI-KIT-1 的判斷：import、import()、require() 引用 @base-ui 才算', () => {
+        // 私有模組（modules/）自己寫元件時常見的寫法：合成建置時要被擋下
+        expect(importsBaseUi("import { Menu } from '@base-ui/react/menu';")).toBe(true);
+        expect(importsBaseUi('import { Tabs as T } from "@base-ui/react/tabs";')).toBe(true);
+        expect(importsBaseUi("const m = await import('@base-ui/react/popover');")).toBe(true);
+        expect(importsBaseUi("const { Dialog } = require('@base-ui/react/dialog');")).toBe(true);
+        expect(importsBaseUi("export { Menu } from '@base-ui/react/menu';")).toBe(true);
+        expect(importsBaseUi("import '@base-ui/react/menu';")).toBe(true);
+        expect(importsBaseUi("import { EditorTabs, Menu } from '../../src/ui';")).toBe(false);
+        expect(importsBaseUi("const note = 'base-ui 只在 src/ui 用';")).toBe(false);
+    });
+
     it('UI-KIT-1：只有 src/ui 可以引用 @base-ui，版本鎖定 1.9.0', () => {
-        // import ... from、import()、require() 都算；樣式檔不看
-        const direct = [...sources]
-            .filter(([file]) => !file.startsWith('src/ui/') && !file.endsWith('.css.ts'))
-            .filter(([, text]) => /(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*)['"]@base-ui\//.test(text))
+        // 樣式檔不看；私有模組（modules/，合成建置時才有）也檢查，自己寫的元件（例：輸入時的候選清單）不得直接引用
+        const direct = [...sources, ...moduleSources]
+            .filter(([file]) => !file.startsWith('src/ui/'))
+            .filter(([, text]) => importsBaseUi(text))
             .map(([file]) => file);
         expect(direct, 'UI-KIT-1：以下檔案直接引用了 @base-ui，請改從 src/ui 取用：\n' + direct.join('\n')).toEqual([]);
         const { dependencies } = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
         expect(dependencies['@base-ui/react'], 'UI-KIT-1：@base-ui/react 版本鎖定 1.9.0，不加 ^ 或 ~').toBe('1.9.0');
+    });
+
+    it('UI-KIT-1 的判斷：import、import()、require() 引用 @dnd-kit 才算；框架樣式檔含 src/ui 的子目錄', () => {
+        expect(importsDndKit("import { DndContext } from '@dnd-kit/core';")).toBe(true);
+        expect(importsDndKit("import { useSortable } from \"@dnd-kit/sortable\";")).toBe(true);
+        expect(importsDndKit("const m = await import('@dnd-kit/core');")).toBe(true);
+        expect(importsDndKit("const note = 'dnd-kit 只在 src/ui 用';")).toBe(false);
+        expect(isFrameworkStyle('src/ui/ui.css.ts')).toBe(true);
+        expect(isFrameworkStyle('src/ui/tab-group/tab-group.css.ts')).toBe(true);
+        expect(isFrameworkStyle('src/components/panel.css.ts')).toBe(false);
+    });
+
+    it('UI-KIT-1：只有 src/ui 可以引用 @dnd-kit，版本鎖定 core 6.3.1、sortable 10.0.0', () => {
+        const direct = [...sources, ...moduleSources]
+            .filter(([file]) => !file.startsWith('src/ui/'))
+            .filter(([, text]) => importsDndKit(text))
+            .map(([file]) => file);
+        expect(direct, 'UI-KIT-1：以下檔案直接引用了 @dnd-kit，分頁拖曳請改用 src/ui 的 TabGroupSplitLayout：\n' + direct.join('\n')).toEqual([]);
+        const { dependencies } = JSON.parse(readFileSync(resolve(ROOT, 'package.json'), 'utf8'));
+        expect(dependencies['@dnd-kit/core'], 'UI-KIT-1：@dnd-kit/core 版本鎖定 6.3.1，不加 ^ 或 ~').toBe('6.3.1');
+        expect(dependencies['@dnd-kit/sortable'], 'UI-KIT-1：@dnd-kit/sortable 版本鎖定 10.0.0，不加 ^ 或 ~').toBe('10.0.0');
     });
 
     it('UX-PERF-1：App 的面板經過 PanelErrorBoundary', () => {

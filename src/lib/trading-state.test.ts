@@ -85,6 +85,79 @@ beforeEach(async () => {
 });
 afterEach(async () => { await act(async () => { root?.unmount(); }); root = undefined; vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+describe('#561 ordinary futures reports', () => {
+    function report(op = 'New', ts = epoch + 3, msg = '', cancelled = 3) {
+        mocks.account.account_type = 'F';
+        return normalizeOrderEvent({ state: 'FuturesOrder', data: { FuturesOrder: {
+            operation: { op_type: op, op_code: '00', op_msg: msg },
+            order: { account: mocks.account, id: 't', ordno: 'v000F', seqno: '123456', action: 'Buy', oc_type: 'New',
+                quantity: op === 'Reject' ? 0 : 3, price: op === 'Reject' ? 120 : 100 },
+            status: { exchange_ts: ts, order_quantity: 3, cancel_quantity: op === 'Cancel' ? cancelled : 0 },
+            contract: { code: 'TXF', full_code: 'TXFI6', security_type: 'FUT', exchange: 'TAIFEX' },
+        } } })!;
+    }
+    const row = () => store.getTradingState().trades[0]!;
+    it('applies a late suffixed fill locally and settles the pending cancellation once', async () => {
+        const accepted = report();
+        mocks.positions.mockResolvedValue([]);
+        mocks.cached.mockReturnValue({ code: 'TXFI6', multiplier: 200 });
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('positions'); });
+        mocks.positions.mockClear();
+        await emit(accepted);
+        await emit(report('Reject'));
+        const removed = report('Cancel', epoch + 3, '', 2);
+        await emit(removed);
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+        await emit(normalizeOrderEvent({ state: 'FuturesDeal', data: { FuturesDeal: {
+            trade_id: 't', seqno: '123456', ordno: 'v000FK1Y', exchange_seq: 'f1', broker_id: 'fixture', account_id: 'a',
+            code: 'TXF', full_code: 'TXFI6', action: 'Buy', price: 100, quantity: 1, ts: epoch + 3,
+        } } })!);
+        await emit(removed);
+        await recovery();
+        expect(row().status).toMatchObject({ status: 'Cancelled', deal_quantity: 1, cancel_quantity: 2 });
+        expect(store.getTradingState().positions[0]?.quantity).toBe(1);
+        expect(mocks.positions).not.toHaveBeenCalled();
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+    });
+    it('applies a return to the matching placement reply even before the reply has a book number', async () => {
+        await emit(report('Reject'));
+        const { projectOrderReport } = await import('./order-projection');
+        const [trade] = projectOrderReport([], report(), [mocks.account as Account])!;
+        await act(async () => { mocks.response!({ account: mocks.account, trade: { ...trade!,
+            order: { ...trade!.order, ordno: '' }, status: { ...trade!.status, status: 'PendingSubmit' } } }); });
+        expect(row().status.status).toBe('Cancelled');
+        await emit(report());
+        expect(row().status.status).toBe('Cancelled');
+    });
+    it('releases even when reservation has a later timestamp', async () => {
+        await emit(report('New', epoch + 600, '預約完成'));
+        await emit(report());
+        expect(row().status).toMatchObject({ status: 'Submitted', msg: '' });
+    });
+    it('keeps a settled query row when the reservation repeats', async () => {
+        const reserved = report('New', epoch + 600, '預約完成');
+        await emit(reserved);
+        mocks.trades.mockResolvedValue([{ ...row(), status: { ...row().status, status: 'Submitted', msg: '' } }]);
+        vi.advanceTimersByTime(1500);
+        await act(async () => { await store.refreshTradingState('orders'); });
+        await emit(reserved);
+        expect(row().status).toMatchObject({ status: 'Submitted', msg: '' });
+    });
+    it.each([['Reject', 'New', 'Cancel'], ['Reject', 'Cancel', 'New'], ['Cancel', 'Reject', 'New'], ['New', 'Reject', 'Cancel']])(
+        'does not revive the order on %s → %s → %s', async (...ops) => {
+            for (const op of ops) await emit(report(op, op === 'Reject' ? epoch + 4 : epoch + 3));
+            expect(row()).toMatchObject({ order: { price: 100, quantity: 3 }, status: { status: 'Cancelled', cancel_quantity: 3 } });
+            expect(store.getTradingState().queries.orders.needsReconcile).toBe(false);
+        });
+    it('leaves a Reject without a Cancel closed and pending confirmation', async () => {
+        await emit(report('Reject'));
+        await emit(report());
+        expect(row().status).toMatchObject({ status: 'Cancelled', cancel_quantity: 0 });
+        expect(store.getTradingState().queries.orders.needsReconcile).toBe(true);
+    });
+});
+
 describe('#401 real-time position books', () => {
     it('does not reuse fills or their identities across a simulation/production mode change', async () => {
         const info = await import('./server-info-store');
@@ -376,6 +449,12 @@ it('resolving one futures metadata report retains another pending report in the 
     } } })!);
     expect(store.getTradingState().positions[0]!.quantity).toBe(1);
     expect(store.getTradingState().queries.positions.reasons).toContain('metadata-missing');
+    // what the position rows count of the recent deals
+    const lacking = () => store.recentFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'a' }, 5000);
+    expect(lacking()).toEqual([
+        expect.objectContaining({ tradeId: 'first', rows: 'counted' }),
+        expect.objectContaining({ tradeId: 'second', code: 'TXFI6', action: 'Buy', quantity: 1, rows: 'missing' })]);
+    expect(store.recentFuturesDeals({ account_type: 'F', broker_id: 'fixture', account_id: 'other' }, 5000)).toEqual([]);
     expect(store.getTradingState().positionIssues).toHaveLength(1);
     await recovery();
     expect(mocks.positions).toHaveBeenCalledTimes(3);
@@ -2426,6 +2505,122 @@ describe('持倉／期貨保證金的券商暫時性失敗（TKAP01 6044、503�
         expect(state.queries.positions.error).toContain('此金鑰沒有交易權限，無法訂閱委託回報');
         expect(state.queries.positions.error).not.toContain('重試');
     });
+    // #507：模擬回報訂閱 503 在背景自動重試；401 或重試用完才算未接上
+    const paperKey = 'S:fixture:a';
+    const sessionInvalid = () => Object.assign(new Error('401 PAPER_SESSION_INVALID: Paper 登入已失效，請重新登入。'), { status: 401 });
+    const simulation = async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: true } as import('./shioaji').ServerInfo);
+    };
+    afterEach(async () => { (await import('./server-info-store')).forgetServerInfo('http://fixture.invalid'); });
+    const retrying = async () => {
+        await simulation();
+        const paper = await import('./paper-report-subscription');
+        paper.startPaperReportRetry(paperKey, () => new Promise(() => {}), vi.fn());
+        mocks.subscribe.mockRejectedValueOnce(paper.paperReportPendingError());
+        return paper;
+    };
+    it('模擬回報訂閱 503 重試中：狀態寫正在重試，不寫原文 (#507)', async () => {
+        await retrying();
+        const state = await read('positions');
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toBe('回報訂閱暫時失敗，正在重試');
+    });
+    it('模擬回報 401 登入失效：狀態寫未接上，不叫使用者重啟伺服器 (#507)', async () => {
+        await simulation();
+        mocks.subscribe.mockRejectedValueOnce(sessionInvalid());
+        const state = await read('positions');
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toBe('模擬環境委託回報未接上：下單仍會送出，但收不到即時回報。每日 08:30 維護後會自動恢復；急用可重新登入取得新的登入憑證。');
+        expect(state.queries.positions.error).not.toContain('PAPER_SESSION_INVALID');
+        expect(state.queries.positions.error).not.toContain('重新啟動');
+    });
+    it('重試用完：委託與持倉的狀態從正在重試改成未接上 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await act(async () => { await store.refreshTradingState('all'); });
+        expect(store.getTradingState().queries.orders.error).toBe('回報訂閱暫時失敗，正在重試');
+        paper.cancelPaperReportRetries();
+        paper.markPaperReportDown(paperKey);
+        const state = store.getTradingState();
+        expect(state.queries.orders.error).toContain('模擬環境委託回報未接上');
+        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上');
+        expect(state.queries.positions.error).not.toContain('正在重試');
+    });
+    it('重試成功：清掉狀態並重讀委託與持倉，不受冷卻時間擋下 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        expect((await read('positions')).queries.positions.reasons).toContain('not-subscribed');
+        mocks.positions.mockClear(); mocks.trades.mockClear();
+        // 第一次重試在 1 秒成功：還在讀取冷卻時間內
+        await act(async () => { paper.markPaperReportUp(paperKey); await vi.advanceTimersByTimeAsync(100); });
+        const state = store.getTradingState();
+        expect(state.queries.positions.reasons).not.toContain('not-subscribed');
+        expect(state.queries.positions.error).toBeNull();
+        expect(mocks.positions).toHaveBeenCalled();
+        expect(mocks.trades).toHaveBeenCalled();
+    });
+    it('重試成功後、對帳讀取完成前：仍標待對帳，不把舊資料當成已確認 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await read('positions');
+        const pending = deferred<ReturnType<typeof baseline>[]>();
+        mocks.positions.mockReturnValueOnce(pending.promise);
+        await act(async () => { paper.markPaperReportUp(paperKey); await vi.advanceTimersByTimeAsync(100); });
+        const state = store.getTradingState();
+        expect(state.queries.positions.reasons).toContain('not-subscribed');
+        expect(state.queries.positions.error).toBe('回報訂閱已恢復，正在重新對帳');
+        await act(async () => { pending.resolve([baseline()]); await vi.advanceTimersByTimeAsync(100); });
+        expect(store.getTradingState().queries.positions.error).toBeNull();
+    });
+    it('重試遇到 403 而放棄：狀態改寫沒有交易權限 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await act(async () => { await store.refreshTradingState('orders'); });
+        paper.cancelPaperReportRetries();
+        // 模擬放棄時帶出的錯誤
+        paper.startPaperReportRetry(paperKey, async () => ({ error: Object.assign(new Error("403 Token doesn't have permission"), { status: 403 }) }), vi.fn());
+        await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+        expect(store.getTradingState().queries.orders.error).toBe('此金鑰沒有交易權限，無法訂閱委託回報');
+    });
+    it('只讀委託時遇到重試，持倉也顯示同一個狀態 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        await retrying();
+        await act(async () => { await store.refreshTradingState('orders'); });
+        expect(store.getTradingState().queries.positions.error).toContain('回報訂閱暫時失敗，正在重試');
+    });
+    it('重試取消：不再寫正在重試，改回一般的訂閱失敗提示 (#507)', async () => {
+        store.startTradingState();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+        const paper = await retrying();
+        await act(async () => { await store.refreshTradingState('orders'); });
+        paper.cancelPaperReportRetries();
+        const state = store.getTradingState();
+        expect(state.queries.orders.error).toBe('委託回報訂閱失敗；請使用更新圖示重試');
+        expect(state.queries.positions.error).toBe('委託回報訂閱失敗；請使用更新圖示重試');
+    });
+    it('正式環境的同一段 503 文字照一般訂閱失敗顯示 (#507)', async () => {
+        const info = await import('./server-info-store');
+        info.observeServerInfo(info.beginServerInfoRequest(), { simulation: false } as import('./shioaji').ServerInfo);
+        mocks.subscribe.mockRejectedValueOnce(Object.assign(new Error('503 Paper report subscription was not confirmed'), { status: 503 }));
+        const state = await read('positions');
+        expect(state.queries.positions.error).toContain('503 Paper report subscription was not confirmed');
+        expect(state.queries.positions.error).not.toContain('正在重試');
+    });
+    it('先一般訂閱失敗、再模擬 401：較新的原因取代舊的 (#507)', async () => {
+        await simulation();
+        mocks.subscribe.mockRejectedValueOnce(Object.assign(new Error('503 Service Unavailable'), { status: 503 }));
+        expect((await read('positions')).queries.positions.error).toContain('503 Service Unavailable');
+        mocks.subscribe.mockRejectedValueOnce(sessionInvalid());
+        const state = await read('positions');
+        expect(state.queries.positions.error).toContain('模擬環境委託回報未接上');
+        expect(state.queries.positions.error).not.toContain('Service Unavailable');
+    });
 });
 
 // A deal that beat its order is parked in pendingDeals. A later read-back row
@@ -2636,4 +2831,133 @@ describe('parked deal-before-order replayed onto a read-back row', () => {
             expect(remainingWorkingOrderQuantity(row())).toBe(2);
         } finally { hints.setOrderCodeHint(null); }
     });
+});
+
+it('distinguishes an empty stock account from a failed futures read and keeps its last positions', async () => {
+    mocks.extraAccounts = [{ ...mocks.account, account_type: 'F' }];
+    mocks.positions.mockImplementation(async (type: string) => type === 'F' ? [{ ...baseline(), code: 'TXFA7' }] : []);
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    mocks.positions.mockImplementation(async (type: string) => {
+        if (type === 'F') throw new Error('offline');
+        return [];
+    });
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready', 'F:fixture:a': 'error' });
+    expect(store.getTradingState().positions.map(p => p.code)).toEqual(['TXFA7']);
+});
+
+it('honours an immediate manual positions retry once the shared cooldown ends', async () => {
+    vi.advanceTimersByTime(1500);
+    mocks.positions.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { await store.refreshTradingState('positions'); });
+    mocks.positions.mockClear();
+    await act(async () => {
+        const pending = store.retryPositions();
+        await vi.advanceTimersByTimeAsync(1499);
+        expect(mocks.positions).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10);
+        await pending;
+    });
+    expect(mocks.positions).toHaveBeenCalledTimes(1);
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
+});
+
+it('per-account position status adds no publish to a refresh, so other panels do not re-render for it', async () => {
+    mocks.extraAccounts = [{ ...mocks.account, account_type: 'F' }];
+    const pending = deferred<unknown[]>();
+    mocks.positions.mockImplementation((type: string) => type === 'F' ? pending.promise : Promise.resolve([]));
+    vi.advanceTimersByTime(1500);
+    const seen = vi.fn();
+    const off = store.subscribeTradingState(seen);
+    let done!: Promise<void>;
+    await act(async () => { done = store.refreshTradingState('positions'); await vi.advanceTimersByTimeAsync(200); });
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready', 'F:fixture:a': 'loading' });
+    expect(seen).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve([]); await done; await vi.advanceTimersByTimeAsync(200); });
+    off();
+    expect(seen).toHaveBeenCalledTimes(2);
+});
+
+it('an account that left the list and came back is unconfirmed until it is read again', async () => {
+    const future = { ...mocks.account, account_type: 'F' };
+    const change = (accounts: Account[]) => { mocks.extraAccounts = accounts; act(() => mocks.accountsChanged.forEach(l => l())); };
+    change([future]);
+    vi.advanceTimersByTime(1500);
+    await act(async () => { await store.refreshTradingState('positions'); });
+    expect(store.getTradingState().positionStatusByAccount).toHaveProperty('F:fixture:a', 'ready');
+    change([]);
+    change([future]);
+    expect(store.getTradingState().positionStatusByAccount).toEqual({ 'S:fixture:a': 'ready' });
+});
+
+it('rows left from another mode are not this environment’s until the account is read again', async () => {
+    const info = await import('./server-info-store');
+    const observe = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    observe(true);
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    const account = mocks.account as Account;
+    expect(store.positionRowsCurrent(account)).toBe(true);
+    observe(false);
+    mocks.positions.mockRejectedValue(new Error('offline'));
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    expect(store.getTradingState().positions).toHaveLength(1);
+    expect(store.positionRowsCurrent(account)).toBe(false);
+    // /info 暫時失敗：已經知道換過模式，不能又當成目前的列
+    info.observeServerInfo(info.beginServerInfoRequest(), undefined);
+    expect(store.positionRowsCurrent(account)).toBe(false);
+    observe(false);
+    mocks.positions.mockResolvedValue([baseline()]);
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    expect(store.positionRowsCurrent(account)).toBe(true);
+});
+
+it('rows read before the mode is confirmed stay listed as unconfirmed, only under the mode confirmed next', async () => {
+    const info = await import('./server-info-store');
+    const observe = (simulation?: boolean) => info.observeServerInfo(info.beginServerInfoRequest(),
+        simulation === undefined ? undefined : { simulation } as import('./shioaji').ServerInfo);
+    const account = mocks.account as Account;
+    const read = async () => { vi.advanceTimersByTime(1500); await act(async () => { await store.refreshTradingState('positions'); }); };
+    const rows = () => ({ listed: store.positionRowsCurrent(account), unconfirmed: store.positionRowsUnconfirmed(account) });
+    // 從沒得知過模式（舊版 server 可能不回）：沒有可比對的，不當成待對帳
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: false });
+    observe(true);
+    expect(rows()).toEqual({ listed: true, unconfirmed: true });
+    // 又換了模式：一定不是現在這個模式讀到的
+    observe(false);
+    expect(rows()).toEqual({ listed: false, unconfirmed: false });
+    observe(true);
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: false });
+    // 同一位址由模擬重啟成正式：/info 回來前讀到的列，可能已是正式的
+    info.forgetServerInfo((await import('./runtime')).getApiBase());
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: true });
+    observe(false);
+    mocks.positions.mockRejectedValue(new Error('offline'));
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    expect(rows()).toEqual({ listed: true, unconfirmed: true });
+    mocks.positions.mockResolvedValue([baseline()]);
+    await read();
+    expect(rows()).toEqual({ listed: true, unconfirmed: false });
+});
+
+it('a mode confirmed on another server does not hide this server’s rows', async () => {
+    const info = await import('./server-info-store');
+    const runtime = await import('./runtime');
+    const observe = (simulation: boolean) => info.observeServerInfo(info.beginServerInfoRequest(), { simulation } as import('./shioaji').ServerInfo);
+    const account = mocks.account as Account;
+    const home = runtime.getApiBase();
+    observe(true);
+    await act(async () => { await store.refreshTradingStateForModeChange(); });
+    const base = vi.spyOn(runtime, 'getApiBase').mockReturnValue('http://127.0.0.1:1');
+    try {
+        observe(false);
+        expect(store.positionRowsCurrent(account)).toBe(false);
+        base.mockReturnValue(home);
+        info.forgetServerInfo(home);
+        expect(store.positionRowsCurrent(account)).toBe(true);
+    } finally { base.mockRestore(); }
 });

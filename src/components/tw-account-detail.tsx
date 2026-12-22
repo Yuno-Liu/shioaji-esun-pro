@@ -31,16 +31,17 @@ import {
     type TwStockProfitDetail,
 } from '../lib/tw-account-detail';
 import type { Account } from '../lib/types/portfolio';
-import { fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
+import { fmtNum, fmtPrice, fmtSigned, fmtStockLots } from '../lib/utils/format';
 import { AccountQueryFailure, RetryButton } from './account-query-failure';
 import { DetailTable, DetailView, ExpandableRow, type DetailColumn } from './account-detail';
+import { futuresCost } from '../lib/realized-cost';
 import * as dock from './bottom-dock.css';
 import * as panel from './panel.css';
 
 const acctKey = (a: Account) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
 const amountDir = (v: number): 'up' | 'down' | 'flat' => (v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
 // 期貨手續費／稅可能有小數（SDK 為 f64）：保留到 2 位，整數不顯示小數
-const money = (v: number, priv: boolean) => maskMoney(v.toLocaleString('en-US', { maximumFractionDigits: 2 }), priv);
+const money = (v: number, priv: boolean) => maskMoney(fmtNum(v, { max: 2 }), priv);
 const signed = (v: number, priv: boolean) => maskMoney(fmtSigned(v, 0), priv);
 /** 只在有任何一列非 0 時才顯示的欄位（融資、利息、股利等） */
 const ifAny = <T,>(rows: T[], pick: (r: T) => number, col: DetailColumn<T>): DetailColumn<T>[] => (rows.some(r => pick(r) !== 0) ? [col] : []);
@@ -99,7 +100,7 @@ function StockLots({ rows, priv }: { rows: TwStockPositionDetail[]; priv: boolea
         { header: '條件', cell: d => twCondLabel(d.cond) },
         shares
             ? { header: '股數', cell: d => maskMoney(fmtStockLots(Math.abs(d.quantity)), priv) }
-            : { header: '數量', cell: d => maskMoney(d.quantity > 0 ? `${d.quantity.toLocaleString('en-US')} 張` : '未滿 1 張', priv) },
+            : { header: '數量', cell: d => maskMoney(d.quantity > 0 ? `${fmtNum(d.quantity)} 張` : '未滿 1 張', priv) },
         // 成交價即成本價：和持倉表的成本一樣隨遮金額隱藏
         { header: '成交價', cell: d => maskMoney(fmtPrice(d.price), priv) },
         { header: '現價', cell: d => fmtPrice(d.last_price) },
@@ -224,10 +225,13 @@ function retPct(r: ProfitLoss): number | null {
 
 export function twRealizedQty(market: TwMarket, quantity: number): string {
     // 平倉筆的數量可能帶方向正負：顯示絕對值；股票為股數（unit=Share）
-    return market === 'S' ? fmtStockLots(Math.abs(quantity)) : `${Math.abs(quantity).toLocaleString('en-US')} 口`;
+    return market === 'S' ? fmtStockLots(Math.abs(quantity)) : `${fmtNum(Math.abs(quantity))} 口`;
 }
 
 export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]; priv: boolean; version: number }) {
+    // 有期貨／選擇權列才加手續費、期交稅、淨損益三欄（#405）；證券列費稅 SDK 不分列顯示 —，
+    // 證券 pnl 券商已扣費稅，淨損益欄直接用 pnl
+    const withCost = rows.some(r => r.market === 'F');
     return (
         <table className={dock.table} aria-label='台股已實現損益'>
             <thead>
@@ -238,6 +242,9 @@ export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]
                     <th className={dock.th}>數量</th>
                     <th className={dock.th}>成交價</th>
                     <th className={dock.th}>損益</th>
+                    {withCost && <th className={dock.th}>手續費</th>}
+                    {withCost && <th className={dock.th}>期交稅</th>}
+                    {withCost && <th className={dock.th}>淨損益</th>}
                     <th className={dock.th}>報酬率</th>
                 </tr>
             </thead>
@@ -246,11 +253,12 @@ export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]
                     const dir = amountDir(row.pnl);
                     const pct = retPct(row);
                     const stock = 'dseq' in row;
+                    const cost = market === 'F' ? futuresCost(row) : null;
                     return (
                         <ExpandableRow
                             key={`${acctKey(account)}:${market}:${twIsoDate(row.date)}:${row.code}:${pnlRowKey(row)}:${row.id}`}
                             title='展開沖銷明細'
-                            detailSpan={6}
+                            detailSpan={withCost ? 9 : 6}
                             renderDetail={() => <TwPnlDetail account={account} market={market} row={row} version={version} />}
                             cells={<>
                                 <td className={dock.td}>{twIsoDate(row.date)}</td>
@@ -263,6 +271,11 @@ export function TwRealizedTable({ rows, priv, version }: { rows: TwRealizedRow[]
                                 <td className={dock.td}>{maskMoney(twRealizedQty(market, row.quantity), priv)}</td>
                                 <td className={dock.td}>{fmtPrice(stock ? (row as StockProfitLoss).price : row.cover_price)}</td>
                                 <td className={`${dock.td} ${panel.dirText[dir]}`}>{signed(row.pnl, priv)}</td>
+                                {withCost && <td className={dock.td}>{cost ? money(cost.fee, priv) : '—'}</td>}
+                                {withCost && <td className={dock.td}>{cost ? money(cost.tax, priv) : '—'}</td>}
+                                {withCost && (stock
+                                    ? <td className={`${dock.td} ${panel.dirText[dir]}`}>{signed(row.pnl, priv)}</td>
+                                    : <td className={`${dock.td} ${cost ? panel.dirText[amountDir(cost.net)] : ''}`}>{cost ? signed(cost.net, priv) : '—'}</td>)}
                                 <td className={`${dock.td} ${pct === null ? '' : panel.dirText[dir]}`}>{pct === null ? '—' : `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`}</td>
                             </>}
                         />

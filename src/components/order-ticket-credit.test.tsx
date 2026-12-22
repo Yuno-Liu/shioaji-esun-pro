@@ -13,7 +13,7 @@ const h = vi.hoisted(() => {
 });
 // 持倉（信用提醒用）：下單票以動態載入讀取交易狀態
 vi.mock('../lib/trading-state', () => ({
-    getTradingState: () => ({ positions: h.positions, queries: { positions: { updatedAt: h.loaded ? 1 : null } } }),
+    getTradingState: () => ({ trades: [], positions: h.positions, queries: { positions: { updatedAt: h.loaded ? 1 : null } } }),
     subscribeTradingState: () => () => undefined,
 }));
 vi.mock('../lib/account-store', () => {

@@ -6,6 +6,8 @@
 //   改價＝canUpdateOrderPrice()（限價、非零股）且非玉山預約單，玉山另以 validateEsunOrderPriceMutation() 檢查新價格；
 //   減量＝剩餘量 ≥ 2 且非玉山預約單，輸入「新的剩餘數量」n，送出 updateOrderQty(tradeId, 剩餘 − n)；
 //   刪單＝一律提供（不因玉山 celable 提示隱藏），cancelOrder(tradeId)。
+//   例外：其他通路的委託（isSharedOrder）三種都不提供，面板只顯示摘要與 SHARED_ORDER_REASON。
+// - orderAction.tradeId 是委託列識別 orderRowId(trade)（同帳戶多筆可能共用 order.id）；呼叫 lib 一律傳 trade.order.id。
 // - 每個動作都必須 SlideToConfirm 滑動完成才呼叫 lib；進行中停用並鎖住面板（不可關閉）。
 //   lib 的改價／減量沒有逾時：處理超過 ORDER_ACTION_SLOW_MS 仍未結束時解除鎖定（可關閉面板）並提示結果未確認、勿重送。
 //   不重送、不提前釋放 lib 的鎖或計數；關閉後 promise 結束時只發通知，不更新已卸載的元件、不關閉之後開啟的另一個面板。
@@ -33,6 +35,7 @@ import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
 import { orderStatusLabel } from '../../lib/order-status-label';
 import { usePrivacyMode } from '../../lib/privacy';
+import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
 import { cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
@@ -85,22 +88,22 @@ export const ORDER_ACTION_TEXT = {
 /** 改價、減量、刪單處理超過這個時間仍未結束：允許關閉面板並提示結果未確認 */
 export const ORDER_ACTION_SLOW_MS = 20_000;
 
-// 已送出但尚未結束的操作（依委託 id 計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用所有動作，避免重送。
+// 已送出但尚未結束的操作（依委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用所有動作，避免重送。
 // promise 結束（成功、失敗或結果未知）時在 finally 歸零；重新整理頁面會清空
 const unsettled = new Map<string, number>();
 const unsettledListeners = new Set<() => void>();
 const unsettledChanged = () => unsettledListeners.forEach(l => l());
 
-function trackUnsettled(tradeId: string): () => void {
-    unsettled.set(tradeId, (unsettled.get(tradeId) ?? 0) + 1);
+function trackUnsettled(rowId: string): () => void {
+    unsettled.set(rowId, (unsettled.get(rowId) ?? 0) + 1);
     unsettledChanged();
     let done = false;
     return () => {
         if (done) return;
         done = true;
-        const n = (unsettled.get(tradeId) ?? 1) - 1;
-        if (n > 0) unsettled.set(tradeId, n);
-        else unsettled.delete(tradeId);
+        const n = (unsettled.get(rowId) ?? 1) - 1;
+        if (n > 0) unsettled.set(rowId, n);
+        else unsettled.delete(rowId);
         unsettledChanged();
     };
 }
@@ -110,8 +113,17 @@ function subscribeUnsettled(listener: () => void): () => void {
     return () => { unsettledListeners.delete(listener); };
 }
 
-function useUnsettled(tradeId: string): boolean {
-    return useSyncExternalStore(subscribeUnsettled, () => unsettled.has(tradeId), () => unsettled.has(tradeId));
+function useUnsettled(rowId: string): boolean {
+    return useSyncExternalStore(subscribeUnsettled, () => unsettled.has(rowId), () => unsettled.has(rowId));
+}
+
+/**
+ * 依委託列識別（orderRowId）找委託。其他通路的委託共用 id、又都沒有書號時無法分辨是哪一筆：
+ * 符合多筆就回 null，不拿別筆的內容代替。
+ */
+export function findTradeRow<T extends Trade>(trades: readonly T[], rowId: string): T | null {
+    const hits = trades.filter(t => orderRowId(t) === rowId);
+    return hits.length > 1 && isSharedOrder(hits[0]!) ? null : hits[0] ?? null;
 }
 
 /** 「未成交」＝ACTIVE_ORDER_STATUSES 且剩餘量 > 0（部分成交仍有剩餘的委託也算） */
@@ -140,12 +152,13 @@ export function tradeAccountKey(account: TradeAccount | null): string {
 export interface OrderActionAvailability {
     price: boolean;
     qty: boolean;
-    /** 刪單一律提供 */
-    cancel: true;
+    /** 刪單一律提供；只有其他通路的委託（共用 id）不提供 */
+    cancel: boolean;
 }
 
-/** 依 §6.5 表格：改價＝限價、非零股、非玉山預約單；減量＝剩餘量 ≥ 2、非玉山預約單；刪單一律 */
+/** 依 §6.5 表格：改價＝限價、非零股、非玉山預約單；減量＝剩餘量 ≥ 2、非玉山預約單；刪單一律。其他通路的委託全部不可用 */
 export function orderActionAvailability(trade: Trade, meta: EsunOrderMeta | null): OrderActionAvailability {
+    if (isSharedOrder(trade)) return { price: false, qty: false, cancel: false };
     const reservation = isEsunReservationTrade(trade, meta);
     return {
         price: canUpdateOrderPrice(trade.order) && !reservation,
@@ -340,7 +353,7 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
                     成交 {fmtInt(trade.status.deal_quantity)} · 剩餘 {fmtInt(remaining)}
                 </span>
                 {avg && <span className={styles.sub} data-testid='order-avg'>均價 {avg}</span>}
-                <span className={styles.status}>{orderStatusLabel(trade.status.status)}</span>
+                <span className={styles.status}>{orderStatusLabel(trade.status.status, trade.order.ordno)}</span>
             </span>
             {(progress.filled > 0 || progress.cancelled > 0) && (
                 <span className={styles.line}>
@@ -375,10 +388,10 @@ export function OrderActionSheet() {
     const { orderAction } = useMobileUi();
     const { trades } = useTradingState();
     const [busy, setBusy] = useState(false);
-    const found = orderAction ? trades.find(t => t.order.id === orderAction.tradeId) ?? null : null;
+    const found = orderAction ? findTradeRow(trades, orderAction.tradeId) : null;
     // 委託已從清單消失時保留最後看到的內容作為摘要
     const lastSeen = useRef<{ id: string; trade: Trade } | null>(null);
-    if (found) lastSeen.current = { id: found.order.id, trade: found };
+    if (found) lastSeen.current = { id: orderRowId(found), trade: found };
     const trade = found ?? (orderAction && lastSeen.current?.id === orderAction.tradeId ? lastSeen.current.trade : null);
 
     useEffect(() => { if (!orderAction) setBusy(false); }, [orderAction]);
@@ -408,14 +421,14 @@ interface MutationRunner {
     run: <T>(verb: Verb, call: () => Promise<T>, onOk: (value: T) => void, opts: { gated: boolean }) => Promise<void>;
 }
 
-function useMutationRunner(onBusyChange: (busy: boolean) => void, account: TradeAccount | null, tradeId: string): MutationRunner {
+function useMutationRunner(onBusyChange: (busy: boolean) => void, account: TradeAccount | null, rowId: string): MutationRunner {
     const [busy, setBusy] = useState(false);
     const [slow, setSlow] = useState(false);
     const [resetKey, setResetKey] = useState(0);
     const [feedback, setFeedback] = useState<string | null>(null);
     const busyRef = useRef(false);
     const mounted = useRef(true);
-    const unsettledNow = useUnsettled(tradeId);
+    const unsettledNow = useUnsettled(rowId);
 
     useEffect(() => {
         mounted.current = true;
@@ -433,7 +446,7 @@ function useMutationRunner(onBusyChange: (busy: boolean) => void, account: Trade
 
     const run: MutationRunner['run'] = async (verb, call, onOk, opts) => {
         // 同一筆委託仍有未結束的操作（面板關閉前送出的）：不送
-        if (busyRef.current || unsettled.has(tradeId)) return;
+        if (busyRef.current || unsettled.has(rowId)) return;
         setFeedback(null);
         // 玉山環境切換中：玉山委託的改價、減量、刪單一律不送（含不受 ResumeGate 限制的刪單）；永豐照常
         try {
@@ -457,7 +470,7 @@ function useMutationRunner(onBusyChange: (busy: boolean) => void, account: Trade
         // 只關閉這一次開啟的面板：逾時後使用者可能已關閉並開啟另一筆委託的面板
         const seq = getMobileUi().orderAction?.seq;
         const closeThis = () => { if (seq !== undefined && getMobileUi().orderAction?.seq === seq) closeOrderAction(); };
-        const settled = trackUnsettled(tradeId);
+        const settled = trackUnsettled(rowId);
         const slowTimer = setTimeout(() => { if (mounted.current) setSlow(true); }, ORDER_ACTION_SLOW_MS);
         try {
             const value = await call();
@@ -508,21 +521,36 @@ function ActionBody({ kind, trade, working, onBusyChange }: { kind: OrderActionK
     const meta = useEsunOrderMeta(trade);
     const live = useTradingLive();
     const gate = useResumeGate();
-    const runner = useMutationRunner(onBusyChange, tradeAccountOf(trade), trade.order.id);
+    const runner = useMutationRunner(onBusyChange, tradeAccountOf(trade), orderRowId(trade));
     const avail = orderActionAvailability(trade, meta);
     const gateReason = mutationGateReason(live, gate);
     const { busy } = runner;
     const back = () => setView('menu');
     const editDisabled = busy || !working || !!gateReason;
-
-    return (
-        <div className={a.body} data-testid='order-action-body' data-view={view}>
+    const summary = (
+        <>
             <GroupedSection testId='order-action-summary'>
                 <div className={a.summary}>
                     <OrderLines trade={trade} meta={meta} />
                 </div>
             </GroupedSection>
             {!working && <InlineNote tone='warn' role='status' testId='order-action-gone'>{ORDER_ACTION_TEXT.gone}</InlineNote>}
+        </>
+    );
+
+    // 其他通路的委託：不論以哪個動作開啟，都沒有表單與滑動確認
+    if (isSharedOrder(trade)) {
+        return (
+            <div className={a.body} data-testid='order-action-body' data-view='locked'>
+                {summary}
+                <InlineNote tone='warn' role='status' testId='order-action-locked'>{SHARED_ORDER_REASON}</InlineNote>
+            </div>
+        );
+    }
+
+    return (
+        <div className={a.body} data-testid='order-action-body' data-view={view}>
+            {summary}
             {runner.slow && <InlineNote tone='warn' role='alert' testId='order-action-slow'>{ORDER_ACTION_TEXT.slow}</InlineNote>}
             {runner.unsettledElsewhere && <InlineNote tone='warn' role='status' testId='order-action-unsettled'>{ORDER_ACTION_TEXT.unsettled}</InlineNote>}
 

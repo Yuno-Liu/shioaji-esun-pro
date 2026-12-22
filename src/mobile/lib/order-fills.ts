@@ -13,6 +13,7 @@
 import { esunAggregateDealSeq, esunDealUntimed } from '../../lib/esun/order-mapping';
 import { isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
+import { isUnidentified, orderRowId } from '../../lib/shared-order';
 import type { AccountedTrade, Deal, FuturesPriceType, Trade } from '../../lib/types/order';
 
 function isFutures(trade: Pick<Trade, 'contract'>): boolean {
@@ -150,11 +151,13 @@ export interface DealRow {
  */
 export function collectDealRows(trades: readonly Trade[]): DealRow[] {
     const rows: DealRow[] = [];
-    for (const trade of trades) {
+    for (const [index, trade] of trades.entries()) {
+        // 其他通路的委託可能共用 order.id，以委託列識別分開；沒有可分辨的編號時再加索引，避免 React key 重複
+        const rowKey = isUnidentified(trade) ? `${orderRowId(trade)}#${index}` : orderRowId(trade);
         const unit = orderQtyUnit(isFutures(trade), trade.order.order_lot);
         validDeals(trade).forEach((deal, i) => {
             rows.push({
-                key: `${trade.order.id}|${deal.seq || i}|${i}`,
+                key: `${rowKey}|${deal.seq || i}|${i}`,
                 trade,
                 deal,
                 price: deal.price,
@@ -166,7 +169,7 @@ export function collectDealRows(trades: readonly Trade[]): DealRow[] {
         });
         const missing = missingDealQuantity(trade);
         if (missing > 0) {
-            rows.push({ key: `${trade.order.id}|missing`, trade, deal: null, price: null, quantity: missing, ts: 0, unit, aggregate: true });
+            rows.push({ key: `${rowKey}|missing`, trade, deal: null, price: null, quantity: missing, ts: 0, unit, aggregate: true });
         }
     }
     return rows

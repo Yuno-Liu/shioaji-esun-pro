@@ -374,6 +374,16 @@ describe('Dual-Broker Integration & Dispatch', () => {
             expect(sinopacCalls('/api/v1/order/cancel_order')).toHaveLength(0);
         });
 
+        it('全平並取消的回讀時限也套用到玉山刪單：查詢沒有回應時不會一直等', async () => {
+            vi.useFakeTimers();
+            const placed = await place(2);
+            const reads = vi.spyOn(esunTradeService, 'fetchTrades').mockImplementation(() => new Promise(() => undefined));
+            const pending = cancelVerifiedOrder(placed, esunStockAccount, { readTimeoutMs: 1_000 }).catch(e => e);
+            await vi.advanceTimersByTimeAsync(20_000);
+            expect(await pending).toMatchObject({ code: 'CANCEL_UNCONFIRMED', mutationOutcomeUnknown: true });
+            reads.mockRestore();
+        });
+
         it('sends updateOrderQty as a reduction and records the mutation intent', async () => {
             const placed = await place(5);
             m.trades = [placed];

@@ -154,3 +154,19 @@ describe('esunCancellableText', () => {
         expect(esunCancellableText(null)).toBe('券商未提供');
     });
 });
+
+describe('其他通路委託共用 order.id 時的成交列 key', () => {
+    const account = { account_type: 'F', broker_id: 'F002000', account_id: '0123456' };
+    const shared = (ordno: string) => trade('same', {
+        contract: { code: 'TXFL6', security_type: 'FUT' },
+        order: { seqno: '000000', ordno, account },
+        status: { deal_quantity: 2, deals: [deal('1', 22800, 1, 10)] },
+    });
+
+    it('不同書號、或都沒有書號，key 都不重複；一般委託的 key 不變', () => {
+        const keys = (trades: Trade[]) => collectDealRows(trades).map(r => r.key);
+        expect(new Set(keys([shared('A0001'), shared('A0002')])).size).toBe(4);
+        expect(new Set(keys([shared(''), shared('')])).size).toBe(4);
+        expect(keys([trade('a', { status: { deal_quantity: 2, deals: [deal('1', 100, 1, 10)] } })])).toEqual(['a|1|0', 'a|missing']);
+    });
+});

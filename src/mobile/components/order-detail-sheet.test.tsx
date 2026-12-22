@@ -219,3 +219,14 @@ describe('OrderDetailSheet', () => {
         expect(lastDealTs(trade('o1'))).toBe(0);
     });
 });
+
+describe('OrderDetailSheet — 狀態文字', () => {
+    it('預約單已有書號顯示「已委託」，沒有書號顯示「預約中」', async () => {
+        h.trades = [trade('o1', { status: { status: 'PreSubmitted' } }), trade('o2', { order: { ordno: '' }, status: { status: 'PreSubmitted' } })];
+        await render('o1');
+        expect(one('order-detail-body')).toContain('已委託');
+        expect(one('order-detail-body')).not.toContain('預約中');
+        await render('o2');
+        expect(one('order-detail-body')).toContain('預約中');
+    });
+});

@@ -3,7 +3,7 @@
 // 規格：docs/fork/mobile-trading-spec.md §4.3
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineConfig, mergeConfig, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
+import { defineConfig, mergeConfig, normalizePath, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
 import upstream from './vite.config';
 import { buildVersionLabel } from './src/lib/build-version';
 import {
@@ -61,6 +61,49 @@ function excludeFromVendorGroup(config: UserConfig, excluded: RegExp): UserConfi
 }
 
 /**
+ * 手機與桌面首屏都靜態載入的 src 模組合成一個 chunk（首屏預算 300 KiB，docs/fork/mobile-trading-spec.md §9.4）。
+ * 自動切分會依「哪些延遲載入模組也用到」把它們切成近二十個小檔，gzip 各自獨立壓縮、體積較大。
+ * 只收兩個入口靜態圖的交集：相依模組必定也在交集內，任何一個入口都不會多載入原本不需要的程式。
+ * 不要另外把「只有手機用」的模組設成群組：群組會連同相依一起收走，桌面反而得下載手機的程式。
+ * node_modules 仍歸上游各群組。
+ */
+const MOBILE_ENTRY = normalizePath(path.resolve(__dirname, 'mobile.html'));
+const DESKTOP_ENTRY = normalizePath(path.resolve(__dirname, 'index.html'));
+const SRC_DIR = `${normalizePath(path.resolve(__dirname, 'src'))}/`;
+
+interface ModuleGraph {
+    getModuleInfo(id: string): { importedIds: readonly string[] } | null;
+}
+
+function staticGraph(entry: string, ctx: ModuleGraph): Set<string> {
+    const seen = new Set<string>();
+    const queue = [entry];
+    for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        queue.push(...(ctx.getModuleInfo(id)?.importedIds ?? []));
+    }
+    return seen;
+}
+
+function addSharedShellGroup(config: UserConfig): UserConfig {
+    const output = config.build?.rolldownOptions?.output;
+    if (!output || Array.isArray(output)) return config;
+    const splitting = output.codeSplitting;
+    if (!splitting || typeof splitting !== 'object' || !splitting.groups) return config;
+    let graphs: { mobile: Set<string>; desktop: Set<string> } | null = null;
+    splitting.groups.push({
+        name: (id, ctx) => {
+            if (!normalizePath(id).startsWith(SRC_DIR)) return null;
+            graphs ??= { mobile: staticGraph(MOBILE_ENTRY, ctx), desktop: staticGraph(DESKTOP_ENTRY, ctx) };
+            return graphs.mobile.has(id) && graphs.desktop.has(id) ? 'shell-shared' : null;
+        },
+        priority: 0,
+    });
+    return config;
+}
+
+/**
  * 部署版本標籤：Docker 建置環境沒有 .git，上游 vite.config.ts 只能得到「dev · unknown」。
  * Dockerfile 以 build arg GIT_REVISION 傳入 SHIOAJI_BUILD_REVISION（git rev-parse --short HEAD），
  * 這裡用上游同一個 buildVersionLabel 產生相同格式（「dev · <8 碼 commit>」，正式 tag 建置仍為 vX.Y.Z）。
@@ -91,5 +134,5 @@ export default defineConfig(async (env: ConfigEnv) => {
             },
         },
     });
-    return excludeFromVendorGroup(merged, LUCIDE_MODULE);
+    return addSharedShellGroup(excludeFromVendorGroup(merged, LUCIDE_MODULE));
 });

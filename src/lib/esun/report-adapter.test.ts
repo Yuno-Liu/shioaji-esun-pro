@@ -151,6 +151,29 @@ describe('ACK → projected order (C-05)', () => {
         expect(report).toMatchObject({ opType: 'UpdateQty', cancelQuantity: 4, orderQuantity: 1 });
     });
 
+    it('已含減量的委託讀取之後才補送的減量 ACK：數量不變，不列為投影失敗', () => {
+        const fresh = projectOrderReport([], normalizeOrderEvent(wire('order', ack(1)))!, [account])!;
+        const read = fresh.map(t => ({ ...t, status: { ...t.status, cancel_quantity: 1 } }));
+        const late = normalizeOrderEvent(wire('order', ack(2, { op_type: 'ModifyQty', cel_qty: 1, cel_qty_share: 1000 }), ctx({
+            lookup: () => ({ id: 'C0001', quantity: 5, dealQuantity: 0, cancelQuantity: 1, price: 25.5 }),
+        })))!;
+        expect(late).toMatchObject({ opType: 'UpdateQty', cancelQuantity: 0 });
+        expect(projectOrderReport(read, late, [account])![0]!.status).toMatchObject({ status: 'Submitted', order_quantity: 5, cancel_quantity: 1 });
+        // 本地還不知道這次減量（剩餘量對不上）：仍交給對帳
+        expect(projectOrderReport(fresh, late, [account])).toBeNull();
+        expect(projectOrderReport(fresh.map(t => ({ ...t, status: { ...t.status, cancel_quantity: 2 } })), late, [account])).toBeNull();
+    });
+
+    it('部分成交後的減量可以投影（剩餘量不含成交）', () => {
+        const row = projectOrderReport([], normalizeOrderEvent(wire('order', ack(1)))!, [account])!
+            .map(t => ({ ...t, status: { ...t.status, status: 'PartFilled' as const, deal_quantity: 2 } }));
+        const cut = normalizeOrderEvent(wire('order', ack(2, { op_type: 'ModifyQty', mat_qty: 2, mat_qty_share: 2000, cel_qty: 1, cel_qty_share: 1000 }), ctx({
+            lookup: () => ({ id: 'C0001', quantity: 5, dealQuantity: 2, cancelQuantity: 0, price: 25.5 }),
+        })))!;
+        expect(cut).toMatchObject({ opType: 'UpdateQty', orderQuantity: 2, cancelQuantity: 1 });
+        expect(projectOrderReport(row, cut, [account])![0]!.status).toMatchObject({ status: 'PartFilled', deal_quantity: 2, cancel_quantity: 1 });
+    });
+
     it('reports a price change as UpdatePrice with the new price', () => {
         const report = normalizeOrderEvent(wire('order', ack(5, { op_type: 'ModifyPrice', od_price: 26 })));
         expect(report).toMatchObject({ opType: 'UpdatePrice', modifiedPrice: 26, price: 26 });

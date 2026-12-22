@@ -2,15 +2,18 @@
 // 收盤競價歸 16:00、夏令／冬令）、逐筆成交（零股只加量、一般盤圖不收盤前盤後）、盤前盤後歷史退路、走勢基準線。
 // 時間一律以 Date.UTC 建立（CI 是 UTC、本機是台北），美東時間明確換算：11 月是 EST（UTC−5）、7 月是 EDT（UTC−4）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { emptyCumulativeVolume } from '../../lib/chart-live-bars';
 import { recordUsTick, resetUsQuotesForTest, noteUsReference, type UsTickMeta } from '../../lib/us/us-quotes';
 import { splitDateRange } from '../../lib/us/us-history';
 import { liveBarTime } from './chart-model';
 import { chartQueryRange } from './chart-ranges';
-import { chartMarketFor, historyCandles, nyDateOffset, US_CHART_DAYS, usChartQueryRange, usExtendedFor, usLineReference, type ChartTradeEvent } from './chart-market';
+import { chartMarketFor, nyDateOffset, resetCumulativeVolume, US_CHART_DAYS, usChartQueryRange, usExtendedFor, usLineReference, type ChartTradeEvent } from './chart-market';
 
-const m = vi.hoisted(() => ({ tickListeners: new Set<(tk: unknown) => void>() }));
+const m = vi.hoisted(() => ({ tickListeners: new Set<(tk: unknown) => void>(), usResets: new Set<() => void>(), epoch: 1 }));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.tickListeners.add(fn); return () => { m.tickListeners.delete(fn); }; },
+    onUsTickStreamReset: (fn: () => void) => { m.usResets.add(fn); return () => { m.usResets.delete(fn); }; },
+    streamConnectionEpoch: () => m.epoch,
 }));
 
 /** 牆鐘當 UTC 編碼的秒數（圖表時間軸） */
@@ -25,6 +28,8 @@ function meta(over: Partial<UsTickMeta> & { ts: number }): UsTickMeta {
 beforeEach(() => {
     resetUsQuotesForTest();
     m.tickListeners.clear();
+    m.usResets.clear();
+    m.epoch = 1;
 });
 afterEach(() => {
     resetUsQuotesForTest();
@@ -56,11 +61,49 @@ describe('台股：原本的函式（行為不變）', () => {
             fn({ code: '2330', date: '2026-11-05', time: '08:59:00', close: '1090', volume: 0, total_volume: 'x', simtrade: true });
         }
         expect(got).toEqual([
-            { price: 1080, time: wall(2026, 11, 5, 10, 0), volume: 2, total: 900, sim: false, avg: 1077.5 },
-            { price: 1090, time: wall(2026, 11, 5, 8, 59), volume: 0, total: null, sim: true, avg: undefined },
+            { price: 1080, time: wall(2026, 11, 5, 10, 0), volume: 2, own: 2, total: 900, sim: false, avg: 1077.5 },
+            { price: 1090, time: wall(2026, 11, 5, 8, 59), volume: 0, own: 0, total: null, sim: true, avg: undefined },
         ]);
         off();
         expect(m.tickListeners.size).toBe(0);
+    });
+});
+
+describe('台股：即時量取累計量的差（#555）', () => {
+    let code = '';
+    const run = (cum = emptyCumulativeVolume()) => {
+        const got: ChartTradeEvent[] = [];
+        chartMarketFor(TW, { targetCode: () => code }).subscribeTrades('2330', tr => got.push(tr), cum);
+        const send = (time: string, volume: number, total: number, date = '2026-11-05') => {
+            const before = got.length;
+            for (const fn of m.tickListeners) fn({ code: '2330', date, time, close: '1080', volume, total_volume: total });
+            return got.length > before ? got.at(-1)!.volume : null;
+        };
+        return { got, cum, send };
+    };
+    beforeEach(() => { code = ''; });
+
+    it('第一筆用自己的量；中間漏收以累計差補回（own 仍是自己的量）；重複送的是 0；亂序晚到的不送', () => {
+        const { got, send } = run();
+        expect(send('10:00:00', 2, 90_000)).toBe(2);
+        expect(send('10:00:05', 3, 90_010)).toBe(10);
+        expect(got.at(-1)).toMatchObject({ volume: 10, own: 3, total: 90_010 });
+        expect(send('10:00:05', 3, 90_010)).toBe(0);
+        expect(send('10:00:03', 1, 90_006)).toBeNull();
+        expect(send('10:00:06', 1, 90_011)).toBe(1);
+    });
+
+    it('重新連線、換日、換實際合約、載入歷史後重設：下一筆只算自己的量', () => {
+        const { cum, send } = run();
+        send('10:00:00', 2, 1000);
+        m.epoch = 2;
+        expect(send('10:00:05', 3, 5000)).toBe(3);
+        code = 'TXFL6';
+        expect(send('10:00:06', 4, 9000)).toBe(4);
+        expect(send('10:00:07', 5, 12_000, '2026-11-06')).toBe(5);
+        resetCumulativeVolume(cum);
+        expect(send('10:00:08', 6, 20_000, '2026-11-06')).toBe(6);
+        expect(send('10:00:09', 1, 20_004, '2026-11-06')).toBe(4);
     });
 });
 
@@ -192,24 +235,44 @@ describe('美股：逐筆成交（subscribeUsSessionTicks＋usChartTrade）', ()
     });
 });
 
-describe('美股：歷史與基準線', () => {
-    const kb = { datetime: ['2026-11-24T09:31:00', '2026-11-24T09:32:00'], Open: [100, 101], High: [101, 102], Low: [99, 100], Close: [101, 102], Volume: [10, 20], Amount: [0, 0] };
+describe('美股：即時量取累計量的差（#555）', () => {
+    // 10:00:00 EST ＝ 15:00:00Z
+    const at = (s: number, over: Partial<UsTickMeta> = {}) => recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 15, 0, s), ...over }));
+    const run = (extended = false) => {
+        const got: number[] = [];
+        const off = chartMarketFor(US, { usExtended: extended }).subscribeTrades('US:AAPL', tr => got.push(tr.volume));
+        return { got, off };
+    };
 
-    it('含盤前盤後但伺服器沒給（usExtendedHistory=false）：併入記憶體的盤前盤後 K 棒並標 extLiveOnly', () => {
-        // App 開著時收到的盤前成交 08:00:10 EST（13:00:10Z）→ 盤前 1 分 K 08:01
-        recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 13, 0, 10), session: 'PreMarket', price: '98', volume: 7 }));
-        const mk = chartMarketFor(US, { usExtended: true });
-        const h = historyCandles(mk, 'US:AAPL', { ...kb, usExtendedHistory: false });
-        expect(h.extLiveOnly).toBe(true);
-        expect(h.candles.map(c => c.time)).toEqual([wall(2026, 11, 24, 8, 1), wall(2026, 11, 24, 9, 31), wall(2026, 11, 24, 9, 32)]);
-        expect(h.candles[0]).toMatchObject({ close: 98, volume: 7 });
-        // 伺服器有盤前盤後歷史、或一般盤：不併
-        expect(historyCandles(mk, 'US:AAPL', { ...kb, usExtendedHistory: true })).toMatchObject({ extLiveOnly: false });
-        expect(historyCandles(mk, 'US:AAPL', { ...kb, usExtendedHistory: true }).candles).toHaveLength(2);
-        expect(historyCandles(chartMarketFor(US), 'US:AAPL', kb).candles).toHaveLength(2);
-        expect(historyCandles(chartMarketFor(TW), '2330', kb)).toMatchObject({ extLiveOnly: false });
+    it('沒送來的零股、特殊條件成交由累計差補回；串流重連後重新記基準；取消訂閱兩個都退掉', () => {
+        const { got, off } = run();
+        at(0, { volume: 100, totalVolume: 50_000 });
+        at(5, { volume: 100, totalVolume: 50_900 });
+        at(6, { volume: 5, totalVolume: 50_900, updatesLast: false, oddLot: true }); // 重複送的零股：沒有量可加，不送
+        expect(got).toEqual([100, 900]);
+        for (const fn of m.usResets) fn();
+        at(8, { volume: 10, totalVolume: 60_000 });
+        expect(got).toEqual([100, 900, 10]);
+        off();
+        expect(m.usResets.size).toBe(0);
+        at(9, { volume: 10, totalVolume: 60_010 });
+        expect(got).toHaveLength(3);
     });
 
+    it('換盤別重新記基準：盤前累計不算進一般盤第一根；收盤競價（AfterHours 16:00:01）仍算一般盤', () => {
+        const { got, off } = run(true);
+        // 09:29:59 EST 盤前、09:30:01 一般盤
+        recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 14, 29, 59), session: 'PreMarket', volume: 10, totalVolume: 1000 }));
+        recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 14, 30, 1), volume: 20, totalVolume: 80_000 }));
+        // 15:59:58 一般盤、16:00:01 收盤競價
+        recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 20, 59, 58), volume: 30, totalVolume: 900_000 }));
+        recordUsTick(meta({ ts: Date.UTC(2026, 10, 24, 21, 0, 1), session: 'AfterHours', volume: 5000, totalVolume: 905_100 }));
+        expect(got).toEqual([10, 20, 30, 5100]);
+        off();
+    });
+});
+
+describe('美股：基準線', () => {
     it('走勢基準線：該交易日已知的參考價，其次是適用的合約檔參考價；都沒有回 null', () => {
         const contract = { us_reference: '190', reference_date: '2026-11-23' };
         expect(usLineReference('US:AAPL', contract, '2026-11-24')).toBe(190);

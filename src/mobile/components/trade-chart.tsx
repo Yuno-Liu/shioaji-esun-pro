@@ -57,8 +57,7 @@
 //   台股照原本的函式（行為不變）。美股（region US，唯讀看盤）：歷史走 fetchUsKbars（usExtended＝含盤前盤後，日 K 固定一般盤，
 //   新鮮度鍵加 |ext）、即時成交走逐筆通知＋usChartTrade（09:30:00 歸 09:31、收盤競價歸 16:00、零股只加量）、
 //   漏量判斷比前後兩筆的累計量、延長時段的稀疏成交不補抓；走勢基準線取該時段交易日的參考價（usLineReference，沒有就不畫、線為中性色）；
-//   沒有選價列、沒有全螢幕買賣鍵（tradable=false；呼叫端 lines=[]）；歷史不支援顯示「這個伺服器版本沒有美股歷史行情」；
-//   含盤前盤後但伺服器只給一般盤時併入記憶體的盤前盤後 K 棒並註明。
+//   沒有選價列、沒有全螢幕買賣鍵（tradable=false；呼叫端 lines=[]）；歷史不支援顯示「這個伺服器版本沒有美股歷史行情」。
 
 import {
     BaselineSeries,
@@ -86,11 +85,12 @@ import { useResumeGate } from '../hooks/use-resume-gate';
 import { nextChartHistoryRevision } from '../../lib/chart-history';
 import { DEF_BY_TYPE, type IndicatorDef, type OutputDef } from '../../lib/indicator-defs';
 import type { IndicatorPoint } from '../../lib/indicators';
+import { emptyCumulativeVolume } from '../../lib/chart-live-bars';
 import { CLOSE_GRACE, pickIntradayWindow, sessionWindowFor, type SessionWindow } from '../../lib/intraday-session';
 import { getChartColors, themeKey, useThemeSettings, type ChartColors } from '../../lib/theme-store';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
-import { aggregate, nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
+import { aggregate, kbarsToCandles, nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
 import { roundToTick, tickDecimals, tickSizeFor } from '../../lib/utils/ticksize';
 import { isUsHistoryUnavailable } from '../../lib/us/us-history';
 import { formatToTick } from '../lib/num-format';
@@ -100,7 +100,7 @@ import { currentOrientationEnv, shouldAutoFullscreen } from '../lib/chart-fullsc
 import { hasLimitRange, setLimitRange, toggleLimitRange, useLimitRange } from '../lib/chart-limit-range';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
-import { chartMarketFor, historyCandles, US_EXT_LIVE_ONLY_NOTE, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
+import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
 import { dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
 import { capBars, CHART_PERIODS, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
@@ -394,8 +394,6 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
     const fillMarket = device.chartFills ? chartFillMarket(contract) : null;
 
     const [status, setStatus] = useState<Status>('loading');
-    /** 美股含盤前盤後，但伺服器沒有盤前盤後歷史（只畫 App 開著時收到的成交） */
-    const [usExtLiveOnly, setUsExtLiveOnly] = useState(false);
     const [chartGen, setChartGen] = useState(0);
     const [orderLabels, setOrderLabels] = useState<OrderLabel[]>([]);
     const [pick, setPick] = useState<number | null>(null);
@@ -428,7 +426,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         if (!host) return;
         const c = colorsRef.current;
         const ct = contractRef.current;
-        const mk = chartMarketFor(ct, { usExtended: usExt });
+        const mk = chartMarketFor(ct, { usExtended: usExt, targetCode: () => contractRef.current.target_code });
         const minutes = periodDef(period).minutes;
         const isIndex = ct.security_type === 'IND';
         // 指數沒有跳動單位：價格軸固定兩位、minMove 0.01（tickSizeFor 對 IND 會套股票級距，23,456.78 會變成整數）
@@ -545,6 +543,13 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         let cumV = 0;
         /** K 線：上一筆成交的累計量（缺口偵測） */
         let lastTotal: number | null = null;
+        /**
+         * 即時量的累計基準（量＝累計量前後兩筆的差，補回漏收的成交；上游 liveTradeVolume，#555）。
+         * 換商品、換週期、切換盤前盤後會重建這個 effect，基準從頭記；載入歷史後見 applyHistory；其餘重設時機在 chart-market
+         */
+        const cum = emptyCumulativeVolume();
+        /** 開新的一根時補回的量（K 棒時間 → 量）：漏收的成交可能屬於前一根，前一根改由歷史提供時要扣掉 */
+        const backfill = new Map<number, number>();
         /** 有歷史查詢進行中；pendingRefresh＝進行中時又被要求重抓（回前景） */
         let busy = false;
         let pendingRefresh = false;
@@ -1167,7 +1172,13 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 next = aggregate(raw, minutes);
             }
             const tail = next.length ? next[next.length - 1]!.time : -Infinity;
-            for (const b of live) if (b.time > tail) next.push({ ...b });
+            const kept = live.filter(b => b.time > tail).map(b => ({ ...b }));
+            // 留下的第一根，前一根已由歷史提供（含漏收的量）：扣掉開這一根時補回的量，不重複計算
+            if (kept[0]) kept[0].volume -= backfill.get(kept[0].time) ?? 0;
+            for (const time of backfill.keys()) if (time <= (kept[0]?.time ?? Infinity)) backfill.delete(time);
+            // 上一筆已在歷史裡：重新記基準，下一筆的差不跨過歷史（上一筆在歷史之後就接著算）
+            if (!kept.length) resetCumulativeVolume(cum);
+            next.push(...kept);
             bars = isLine ? next : capBars(next);
             cumV = sumVolume();
             dirtyFrom = -1;
@@ -1203,9 +1214,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 .then(
                     k => {
                         if (cancelled) return false;
-                        const h = historyCandles(mk, code, k);
-                        if (mk.us) setUsExtLiveOnly(h.extLiveOnly);
-                        applyHistory(h.candles);
+                        applyHistory(kbarsToCandles(k));
                         return true;
                     },
                     (e: unknown) => {
@@ -1255,7 +1264,9 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             else void load(nextChartHistoryRevision(), 'refresh');
         };
 
-        const ingest = (price: number, tickTime: number, volume: number, total: number | null, sim: boolean, tickAvg?: number, volumeOnly = false) => {
+        // volume＝算進 K 棒的量（累計差）；own＝這一筆自己的量。補抓一律用 own 判斷：累計比「已知＋這一筆」多就是中間漏收，
+        // 不能因為量補回來了就不抓（中間的 K 棒還是缺的）
+        const ingest = (price: number, tickTime: number, volume: number, total: number | null, sim: boolean, tickAvg?: number, volumeOnly = false, own = volume) => {
             if (!loaded || cancelled || !Number.isFinite(tickTime)) return;
             let time: number;
             if (isLine) {
@@ -1272,16 +1283,16 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 // 美股：累計量含哪些時段由 SDK 決定，只比前後兩筆的差；延長時段的稀疏成交不補抓
                 if (mk.us) {
                     if (last && time > last.time + LINE_GAP_SECONDS && !mk.extendedOnly(time)
-                        && total !== null && lastTotal !== null && total > lastTotal + volume) requestReload();
+                        && total !== null && lastTotal !== null && total > lastTotal + own) requestReload();
                     if (total !== null) lastTotal = total;
-                } else if (last && time > last.time + LINE_GAP_SECONDS && (total === null || total > cumV + volume)) requestReload();
+                } else if (last && time > last.time + LINE_GAP_SECONDS && (total === null || total > cumV + own)) requestReload();
             } else {
                 if (sim || !Number.isFinite(price) || price <= 0) return;
                 time = mk.barTime(tickTime, minutes);
                 const last = bars[bars.length - 1];
                 // 歷史尾端與即時之間斷層超過 3 根，且累計量顯示漏量（或還不知道）→ 補抓；美股延長時段的稀疏成交不補抓
                 if (last && minutes < 1440 && time - last.time > minutes * 60 * 3 && !mk.extendedOnly(mk.barTime(tickTime, 1))
-                    && (total === null || lastTotal === null || total > lastTotal + volume)) requestReload();
+                    && (total === null || lastTotal === null || total > lastTotal + own)) requestReload();
                 if (total !== null) lastTotal = total;
             }
             const last = bars[bars.length - 1];
@@ -1290,6 +1301,7 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
             const px = volumeOnly ? last!.close : price;
             if (!last || time > last.time) {
                 bars.push({ time, open: px, high: px, low: px, close: px, volume });
+                if (last && volume > own) backfill.set(time, volume - own);
                 if (volumeOnly) unpriced.add(bars[bars.length - 1]!);
                 if (dirtyFrom < 0) dirtyFrom = bars.length - 1;
             } else if (time === last.time) {
@@ -1469,11 +1481,10 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
         // 即時成交（只取目前商品；連續月別名由 stream 以別名代碼再送一次）。台股：行情 store 的 tick（onAnyTick）；
         // 美股：逐筆通知（chart-market：只收一般盤＋收盤競價，含盤前盤後時另收延長時段；零股只加量）
         const offTick = isIndex ? () => undefined : mk.subscribeTrades(code, tr => {
-            ingest(tr.price, tr.time, tr.volume, tr.total, tr.sim, tr.avg, tr.volumeOnly === true);
-        });
+            ingest(tr.price, tr.time, tr.volume, tr.total, tr.sim, tr.avg, tr.volumeOnly === true, tr.own);
+        }, cum);
 
         setStatus('loading');
-        if (mk.us) setUsExtLiveOnly(false);
         setPick(null);
         setOrderLabels([]);
         setLegend([]);
@@ -1926,7 +1937,6 @@ export function TradeChart({ code, contract, period, lines, onPeriodChange, usEx
                 <div className={cs.toolRow}>
                     <p className={cs.toolNote}>
                         {chartToolNote(isLine, hasLimitRange(contract), period === '1D', pricePick)}
-                        {usExt && usExtLiveOnly && <span data-testid='chart-us-ext-note'>{`（${US_EXT_LIVE_ONLY_NOTE}）`}</span>}
                     </p>
                     <Chip label='指標' className={cs.toolButton} onClick={() => setSheetOpen(true)} testId='chart-indicators' />
                     <Chip label='全螢幕' className={cs.toolButton} onClick={enterFullscreen} testId='chart-fs-enter' />

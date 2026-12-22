@@ -8,11 +8,13 @@
 // - 價格位數：1 美元以上 2 位、未滿 1 美元 4 位（fmtUsChange 依主價決定位數，漲跌與價格同位數）。
 // - 總量取 tick.total_volume，其次快照 totalVolume（股）；日內區間取一般盤高低（昨收時不顯示）。
 // - 美股沒有漲跌停（limit 固定 null）、沒有試撮。
+// - 美股指數（US:IND:COMP）另見 usIndexRowView：即時報價在 quote.index（quote_idx），沒有延長時段與成交量。
 
 import { usSessionViewFor } from '../../hooks/use-us-snapshot';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { SseTick } from '../../lib/types/market';
+import type { SseIndexQuote, SseTick } from '../../lib/types/market';
 import { fmtUsChange, usPriceDecimals } from '../../lib/us/decimal';
+import { fmtPrice } from '../../lib/utils/format';
 import type { UsSnapshot } from '../../lib/us/us-history';
 import type { UsClock, UsExtLine } from '../../lib/us/us-session-view';
 import type { RowQuoteView } from '../components/quote-row';
@@ -72,5 +74,37 @@ export function usRowView(
         prevClose,
         digits,
         source,
+    };
+}
+
+/**
+ * 美股指數列（與桌面 watchlist-quotes 相同規則）：現價取即時 index，其次快照收盤（還沒開盤的快照收盤是 0，當成沒有價格）；
+ * 漲跌基準跟著報價走（index.reference、快照 收盤 − 漲跌），沒有才用 contract.reference。固定兩位小數；都沒有時列顯示「—」。
+ */
+export function usIndexRowView(
+    contract: Partial<Pick<ContractInfo, 'reference'>>,
+    index: SseIndexQuote | undefined,
+    snap: UsSnapshot | undefined,
+): UsRowView {
+    const quote = index ?? snap;
+    const close = pos(quote?.close);
+    const ref = close === undefined ? undefined
+        : pos(index ? index.reference : snap!.close - snap!.changePrice) ?? pos(contract.reference);
+    const chg = close !== undefined && ref !== undefined ? close - ref : undefined;
+    return {
+        close,
+        chg,
+        pct: chg !== undefined ? (chg / ref!) * 100 : undefined,
+        dir: !chg ? 'flat' : chg > 0 ? 'up' : 'down',
+        simtrade: false,
+        high: pos(quote?.high),
+        low: pos(quote?.low),
+        limit: null,
+        ref,
+        fmt: v => fmtPrice(v, 2),
+        ext: null,
+        prevClose: false,
+        digits: 2,
+        source: close === undefined ? 'none' : index ? 'tick' : 'snapshot',
     };
 }

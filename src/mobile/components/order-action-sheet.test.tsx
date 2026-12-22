@@ -43,6 +43,7 @@ vi.mock('./route-badge', () => ({
 }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: (a: { broker_id: string }) => `${a.broker_id}-***56` }));
 
+import { orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import type { AccountedTrade } from '../../lib/types/order';
 import { notStarted } from '../lib/errors';
 import { closeOrderAction, getMobileUi, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
@@ -51,9 +52,11 @@ import { resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activi
 import { ListRow } from '../ui/grouped';
 import { BottomSheet, SheetFooter } from './bottom-sheet';
 import {
+    findTradeRow,
     newRemainingProblem,
     ORDER_ACTION_SLOW_MS,
     ORDER_ACTION_TEXT,
+    orderActionAvailability,
     OrderActionSheet,
     orderTimeText,
     priceProblem,
@@ -530,5 +533,41 @@ describe('OrderActionSheet — v2 版面與 S1', () => {
         const styled = bar.findAll(n => typeof n.type === 'string' && n.props.style);
         expect(styled.map(n => n.props.style.transform)).toEqual(['scaleX(0.4)']);
         expect(styled.some(n => 'width' in n.props.style)).toBe(false);
+    });
+});
+
+describe('OrderActionSheet — 其他通路的委託（共用 order.id）', () => {
+    const futures = { ...sinopac, account_type: 'F', broker_id: 'F002000' };
+    /** 其他通路的期貨委託：id 與 seqno 相同，只有書號不同 */
+    const shared = (ordno: string, over: Over = {}) => trade('same', {
+        account: futures,
+        contract: { code: 'TXFL6', name: '臺股期貨', security_type: 'FUT', exchange: 'TAIFEX' },
+        ...over,
+        order: { seqno: '000000', ordno, price: 22800, ...over.order },
+    });
+
+    it('依列識別開到第二筆；改價、減量、刪單全部不可用並顯示原因', async () => {
+        const second = shared('A0002', { order: { price: 22900 } });
+        h.trades = [shared('A0001'), second];
+        expect(orderActionAvailability(second, null)).toEqual({ price: false, qty: false, cancel: false });
+        for (const kind of ['menu', 'price', 'qty', 'cancel'] as const) {
+            await open(orderRowId(second), kind);
+            expect(text(byTestId('order-action-summary')[0]!)).toContain('書號 A0002');
+            expect(text(byTestId('order-action-locked')[0]!)).toBe(SHARED_ORDER_REASON);
+            expect(slide()).toBeUndefined();
+            for (const label of ['改價', '減量', '刪單']) expect(button(label)).toBeUndefined();
+            await act(async () => { closeOrderAction(); });
+        }
+        expect(m.cancelOrder).not.toHaveBeenCalled();
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        expect(m.updateQty).not.toHaveBeenCalled();
+    });
+
+    it('都沒有書號、無法分辨時不猜是哪一筆', () => {
+        const rows = [shared(''), shared('')];
+        expect(findTradeRow(rows, orderRowId(rows[0]!))).toBeNull();
+        expect(findTradeRow([rows[0]!], orderRowId(rows[0]!))).toBe(rows[0]);
+        const normal = trade('o1');
+        expect(findTradeRow([normal, ...rows], 'o1')).toBe(normal);
     });
 });

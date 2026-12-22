@@ -46,7 +46,7 @@ afterEach(async () => { await act(async () => view?.unmount()); vi.unstubAllGlob
 const mountOnOrders = async () => {
     await act(async () => { view = create(createElement(BottomDock, props)); });
     const ordersTab = view.root.findAllByType('button').find(b => text(b).startsWith('委託 Orders'))!;
-    await act(async () => { ordersTab.props.onClick(); });
+    await act(async () => { ordersTab.props.onClick({ nativeEvent: {}, currentTarget: {}, preventDefault: () => undefined }); });
 };
 
 it('defaults to the header account but the scope picker is usable and offers 全部帳戶', async () => {

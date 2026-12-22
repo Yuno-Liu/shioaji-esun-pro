@@ -15,6 +15,7 @@ import { selectAccount, useAccounts } from '../lib/account-store';
 import { canTrade } from '../lib/account-tradable';
 import { contractLinkKey } from '../lib/contract-key';
 import { accountConfirmLabel, requestOrderConfirm } from '../lib/order-confirm';
+import { useOrderPanelBusy } from '../lib/order-panel-hold';
 import { maskAccountId, maskName, usePrivacyMode } from '../lib/privacy';
 import { checkUsOrderAllowed, getRiskSettings } from '../lib/risk';
 import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE } from '../lib/server-info-store';
@@ -35,7 +36,7 @@ import {
     US_TIME_IN_FORCE_ENABLED,
     US_TIME_IN_FORCE_LABEL,
     usOrderProblem,
-    US_BETA_NOTICE,
+    US_ORDER_NOTICE,
     usPriceTypeBlockReason,
 } from '../lib/us/us-order-rules';
 import { observeUsTrade } from '../lib/us/us-trading-state';
@@ -89,6 +90,7 @@ export function UsTicketBody({
     const [qty, setQty] = useState('1');
     const [armed, setArmed] = useState(false);
     const [busy, setBusy] = useState(false);
+    useOrderPanelBusy(busy);
     const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
     useEffect(() => {
@@ -148,7 +150,7 @@ export function UsTicketBody({
                 if (!approved) throw new Error('已取消下單');
             }
             if (!sameServerMode()) throw new Error(SERVER_MODE_CHANGED_MESSAGE);
-            const trade = await placeUsOrder({ code, exchange }, order, orderAccount, {
+            const trade = await placeUsOrder({ code, exchange, security_type: contract.security_type }, order, orderAccount, {
                 beforeDispatch: () => {
                     if (!sameServerMode()) throw Object.assign(new Error(SERVER_MODE_CHANGED_MESSAGE), { tradingGateRejected: true });
                     // 確認視窗期間可能啟動了 Kill Switch：送出前一刻再查一次
@@ -308,7 +310,7 @@ export function UsTicketBody({
 
             <div className={styles.notice}>
                 <AlertTriangle size={14} aria-hidden className={styles.warn} />
-                {US_BETA_NOTICE}
+                {US_ORDER_NOTICE}
             </div>
 
             <button

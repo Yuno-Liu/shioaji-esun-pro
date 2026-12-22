@@ -1,7 +1,7 @@
 // 美股自選列的顯示資料（lib/us-row-view.ts）：主價一律一般盤（不取 tick.close）、「昨收」「參考價」、延長時段晶片、
 // 盤後結束轉灰、只有快照、全無、未滿 1 美元 4 位。時鐘直接給 UsClock（不依賴執行環境的時區與現在時間）。
 import { describe, expect, it } from 'vitest';
-import type { SseTick } from '../../lib/types/market';
+import type { SseIndexQuote, SseTick } from '../../lib/types/market';
 import type { UsSnapshot } from '../../lib/us/us-history';
 import type { UsClock } from '../../lib/us/us-session-view';
 import { usWatchRowView } from '../components/us-row-meta';
@@ -83,6 +83,38 @@ describe('usRowView', () => {
         expect(v.digits).toBe(4);
         expect(v.fmt!(v.close!)).toBe('0.5123');
         expect(v.fmt!(v.chg!)).toBe('0.0100');
+    });
+});
+
+describe('usWatchRowView：美股指數（US:IND:COMP）', () => {
+    const comp = { security_type: 'IND', reference: 24_000, trading_suspended: true } as const;
+    const index: SseIndexQuote = { code: 'US:IND:COMP', exchange: 'NASDAQ', date: D, time: '09:47:22', reference: '24000', open: '24010', high: '24100.5', low: '23990', close: '24063.4' };
+
+    it('即時讀 quote.index：兩位小數、漲跌對參考價、日內區間；沒有晶片、徽章、漲跌停與總量', () => {
+        const v = usWatchRowView(comp, { tick: undefined, index }, snapshot({ close: 23_900 }), clock('pre'));
+        expect(v).toMatchObject({ close: 24_063.4, dir: 'up', high: 24_100.5, low: 23_990, limit: null, ext: null, ref: 24_000 });
+        expect(v.fmt!(v.close!)).toBe('24,063.40');
+        expect(v.fmt!(v.chg!)).toBe('63.40');
+        expect(v.pct).toBeCloseTo(0.2642, 4);
+        expect(v.meta).toBeUndefined();
+        expect(v.vol).toBeUndefined();
+        expect(v.changeNote).toBeUndefined();
+    });
+
+    it('報價沒有參考價時用 contract.reference；同代碼個股的 tick 不採用', () => {
+        const v = usWatchRowView(comp, { tick: regularTick(), index: { ...index, reference: '', close: '23880' } }, undefined, clock('regular'));
+        expect(v).toMatchObject({ close: 23_880, chg: -120, dir: 'down' });
+        expect(usWatchRowView(comp, { tick: regularTick(), index: undefined }, undefined, clock('regular')).close).toBeUndefined();
+    });
+
+    it('只有快照：收盤與快照自己的漲跌；快照收盤 0 或什麼都沒有時沒有價格（列顯示「—」）', () => {
+        const v = usWatchRowView(comp, undefined, snapshot({ close: 23_900, changePrice: -50 }), clock('closed' as UsClock['phase']));
+        expect(v).toMatchObject({ close: 23_900, chg: -50, dir: 'down', source: 'snapshot' });
+        for (const snap of [undefined, snapshot({ close: 0 })]) {
+            const none = usWatchRowView(comp, undefined, snap, clock('regular'));
+            expect(none).toMatchObject({ dir: 'flat', source: 'none' });
+            expect([none.close, none.chg, none.pct, none.changeNote]).toEqual([undefined, undefined, undefined, undefined]);
+        }
     });
 });
 

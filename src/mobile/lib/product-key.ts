@@ -4,6 +4,7 @@
 // 路由、自選列 key、行情 store（useQuote）、合約快取（ensureContract／useContract）都用同一個鍵；台股鍵等於原本的裸代碼，不必遷移。
 // - isValidProductCode：只認裸代碼白名單（英數與 . _ -，最長 32 字；防止任意字串進入 API 查詢）。
 // - isValidProductKey：裸代碼白名單，或 `US:` 加英文字母開頭、最長 16 字的大寫代碼（英數與 . -）。
+//   美股指數（`US:IND:COMP`）手機沒有交易頁，也不在白名單內；自選列仍會顯示。
 //   上游清單裡少數代碼帶 `+`（例如 AMPX+）不在白名單內：手機不支援這些（路由擋掉）。
 
 import { contractLinkKey, isUsKey, US_KEY_PREFIX, usLinkKey } from '../../lib/contract-key';
@@ -34,9 +35,9 @@ export function normalizeProductKey(raw: string): string | null {
     return isValidProductKey(key) ? key : null;
 }
 
-/** 顯示用代碼：美股去掉 `US:` 前綴（US:AAPL → AAPL），台股原樣 */
+/** 顯示用代碼：美股去掉前綴（US:AAPL → AAPL、指數 US:IND:COMP → COMP；美股代碼不含 `:`），台股原樣 */
 export function displayCode(key: string): string {
-    return isUsKey(key) ? key.slice(US_KEY_PREFIX.length) : key;
+    return isUsKey(key) ? key.slice(key.lastIndexOf(':') + 1) : key;
 }
 
 /**

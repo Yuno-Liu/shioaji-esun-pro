@@ -88,7 +88,7 @@ const setWl = (patch: Record<string, unknown>) => {
     m.listeners.forEach(l => l());
 };
 const items = () => m.state.items as Item[];
-const key = (c: Record<string, unknown>) => (c.region === 'US' ? `US:${c.code as string}` : (c.code as string));
+const key = (c: Record<string, unknown>) => (c.region === 'US' ? `US:${c.security_type === 'IND' ? 'IND:' : ''}${c.code as string}` : (c.code as string));
 const removeSymbol = vi.fn(async (k: string) => { setWl({ items: items().filter(i => key(i.contract) !== k) }); });
 const reorderSymbol = vi.fn();
 const addSymbol = vi.fn(async () => undefined);
@@ -268,6 +268,30 @@ describe('美股列', () => {
         // 合法的鍵照常導覽
         await click(inRow('2330', 'watch-row-button')[0]!);
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2330' });
+    });
+
+    it('美股指數（US:IND:COMP）：以連動鍵取行情、顯示 COMP＋「指」與 index 價格；和同代碼個股分開；點列提示不支援', async () => {
+        const comp = us('COMP', 'NASDAQ Composite', { security_type: 'IND', reference: 24000, us_reference: undefined });
+        m.quotes.set('US:IND:COMP', { tick: undefined, index: { code: 'US:IND:COMP', exchange: 'NASDAQ', date: '2026-11-24', time: '10:00:00', reference: '24000', open: '24010', high: '24100', low: '23990', close: '24063.3819' } });
+        setWl({ items: [{ contract: comp }, { contract: us('COMP', 'Compass') }, { contract: us('SOX', 'PHLX Semiconductor', { security_type: 'IND', us_reference: undefined }) }] });
+        await render();
+        const row = (id: string, k = 'US:IND:COMP') => textOf(inRow(k, id)[0]!);
+        await settleUntil(() => row('watch-price') !== '—', 2000); // 行情經列的節流計時器才重繪
+        expect(m.useQuoteCalls).toEqual(expect.arrayContaining(['US:IND:COMP', 'US:COMP', 'US:IND:SOX']));
+        expect([row('watch-code'), row('watch-market'), row('watch-price'), row('watch-change')]).toEqual(['COMP', '指', '24,063.38', '+63.38 +0.26%']);
+        expect(inRow('US:IND:COMP', 'watch-us-ext')).toHaveLength(0);
+        expect(inRow('US:IND:COMP', 'watch-row-ticket')).toHaveLength(0);
+        expect([row('watch-market', 'US:COMP'), row('watch-price', 'US:COMP')]).toEqual(['美', '190.00']);
+        expect([row('watch-price', 'US:IND:SOX'), row('watch-change', 'US:IND:SOX')]).toEqual(['—', '—']);
+        await click(inRow('US:IND:COMP', 'watch-row-button')[0]!);
+        await settleUntil(() => m.notify.mock.calls.length > 0, 2000);
+        expect(m.navigate).not.toHaveBeenCalled();
+        expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'info', body: UNSUPPORTED_PRODUCT_TEXT });
+        // 編輯模式與移除確認也顯示 COMP
+        await enterEdit();
+        expect(inRow('US:IND:COMP', 'watch-more')[0]!.props['aria-label']).toBe('COMP 更多操作');
+        await click(inRow('US:IND:COMP', 'watch-row-remove')[0]!);
+        expect(textOf(one('watch-remove'))).toBe('確定從自選移除 COMP');
     });
 
     it('沒有「另有 N 檔美股」提示；清單只有美股時照常顯示列', async () => {

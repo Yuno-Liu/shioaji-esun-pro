@@ -1,7 +1,7 @@
 // src/App.tsx — Shioaji Pro trading terminal
 // Dynamic panel blocks on a draggable grid, with named layout profiles.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { watchUsTradingState } from './lib/us/us-trading-state';
 import { usBlockRoute } from './lib/us-block-route';
 import GridLayout, {
@@ -11,6 +11,7 @@ import GridLayout, {
 import 'react-grid-layout/css/styles.css';
 import { bottom } from 'react-grid-layout/core';
 import { useWorkspaceGrid } from './hooks/use-workspace-grid';
+import { GRID_GAP, gridViewportRows } from './lib/workspace-grid';
 import * as styles from './App.css';
 import { BottomDock } from './components/bottom-dock';
 import { AsyncStatus, type AsyncPhase } from './components/async-status';
@@ -48,8 +49,10 @@ import { OptionChain } from './components/option-chain';
 import { OrderConfirmHost } from './components/order-confirm-dialog';
 import { UsRepriceHost } from './components/bottom-dock-us';
 import { primeOrderConfirmSimulation } from './lib/order-confirm';
-import { OrderTicket } from './components/order-ticket';
+import { OrderTicket, type TicketDraftRef } from './components/order-ticket';
+import { SwitchedTicket } from './components/switched-ticket';
 import { PanelChrome } from './components/panel-chrome';
+import { useFuturesTitleTag } from './lib/futures-title';
 import { PanelErrorBoundary } from './components/panel-error-boundary';
 import { PanelLibrary } from './components/panel-library';
 import * as libraryStyles from './components/panel-library.css';
@@ -67,6 +70,7 @@ import { WarrantPanel } from './components/warrant-panel';
 import { Watchlist } from './components/watchlist';
 import * as grid from './grid.css';
 import { useHotkeys } from './hooks/use-hotkeys';
+import { useHoldingsSource } from './hooks/use-holdings-source';
 import { useWatchlist } from './hooks/use-watchlist';
 import { isExpiredMember } from './lib/watchlist-expired';
 import { markWorkspaceVisible } from './lib/frontend-ready';
@@ -109,10 +113,10 @@ import { ensureAccounts } from './lib/account-store';
 import type { ContractInfo, SecurityType } from './lib/types/contract';
 import {
     BLOCK_META,
-    DEFAULT_WORKSPACE,
     GRID_LEGACY_SCALE,
     LAYOUT_PRESETS,
     loadProfiles,
+    loadSavedWorkspace,
     loadWorkspace,
     newBlockId,
     saveProfiles,
@@ -140,8 +144,11 @@ import {
     withGroupCode,
     withLinkMode,
     type LinkMode,
+    STANDARD_PRESET_NAME,
+    standardWorkspace,
 } from './lib/workspace';
 import { isLinkGroup, LINK_GROUPS, normalizeFlashLink, type FlashLink, type LinkGroupId } from './lib/flash-link';
+import { OrderSwitchBar, OrderSwitchBody, useOrderSwitch } from './components/order-switch';
 import { FlashLinkHost } from './components/flash-link-host';
 import { SettingsInfoRow } from './components/chart-order-popover';
 import { mainFlashSelection } from './lib/order-account';
@@ -168,6 +175,7 @@ import {
 } from './lib/flash-account';
 import { loadFlashOrderDefault } from './lib/chart-order-settings';
 import type { FlashQtySetting } from './lib/flash-qty-memory';
+import { useNumberGrouping } from './lib/number-format-prefs';
 
 const POPOUT_TYPES: ReadonlySet<string> = new Set([
     'chart',
@@ -235,6 +243,7 @@ function BlockBody({
     block,
     contract,
     missingContractPhase,
+    startAlert,
     snapshot,
     watchlistProps,
     dockProps,
@@ -248,6 +257,7 @@ function BlockBody({
     onFlashCreditChange,
     onFlashOrderChange,
     onFlashLinkChange,
+    ticketDraftRef,
     flashTargetRef,
     groupPending,
     onSessionConfigChange,
@@ -260,8 +270,10 @@ function BlockBody({
     onFlashLinkChange: (id: string, link: FlashLink) => void;
     /** 閃電實際下單的合約（彈出視窗用）；暫停時為 null */
     flashTargetRef: React.MutableRefObject<string | null>;
+    ticketDraftRef: TicketDraftRef;
     groupPending?: string;
     missingContractPhase: AsyncPhase;
+    startAlert?: () => void;
     snapshot?: import('./lib/types/market').Snapshot;
     watchlistProps: React.ComponentProps<typeof Watchlist>;
     dockProps: React.ComponentProps<typeof BottomDock>;
@@ -326,6 +338,7 @@ function BlockBody({
                         onFieldsChange={(quoteBoard) => onSessionConfigChange(block.id, { quoteBoard })}
                     />
                     <LiveCandleChart
+                        startAlert={startAlert}
                         panelId={block.id}
                         contract={contract}
                         onOrdersChanged={dockProps.onTradesChanged}
@@ -348,6 +361,10 @@ function BlockBody({
                         showHighLow={block.chartHighLow !== false}
                         onShowHighLowChange={(show) =>
                             onSessionConfigChange(block.id, { chartHighLow: show ? undefined : false })
+                        }
+                        logScale={block.chartLogScale === true}
+                        onLogScaleChange={(log) =>
+                            onSessionConfigChange(block.id, { chartLogScale: log ? true : undefined })
                         }
                         fills={block.chartFills === 'off' ? 'off' : block.chartFills === false ? 'hidden' : 'on'}
                         onFillsChange={(state) =>
@@ -409,7 +426,12 @@ function BlockBody({
                     onLinkChange={(link) => onFlashLinkChange(block.id, link)}
                     targetRef={flashTargetRef}
                     pending={groupPending}
-                    render={(target, linkProps) => (
+                    // 一次只掛一種下單：切換＝卸載另一邊，閃電解除點價、確認中的單作廢，快捷鍵只到看得到的那一邊
+                    render={(target, linkProps) => block.flashView === 'ticket' ? (
+                linkProps.paused
+                    ? <div className={styles.blockPlaceholder}>{linkProps.paused}</div>
+                    : <SwitchedTicket key={workspaceGen} contract={target} onPlaced={refreshTrading} draft={ticketDraftRef} />
+                    ) : (
                 <LiveFlashOrder
                     // 套用版面（含同一個 block id）＝重新建立面板：數量依該版面
                     // 的記住數量還原（關閉則 1），點價下單一律解除
@@ -479,7 +501,7 @@ function BlockBody({
                 <StockFuturesPanel
                     onPick={onSelectCode}
                     contract={contract}
-                    onAdd={(selectedContract) =>
+                    onAdd={watchlistProps.holdings ? undefined : (selectedContract) =>
                         watchlistProps.onAdd(
                             selectedContract.code,
                             selectedContract.security_type,
@@ -492,7 +514,7 @@ function BlockBody({
             return (
                 <WarrantPanel
                     onPick={onSelectCode}
-                    onAdd={(selectedContract) =>
+                    onAdd={watchlistProps.holdings ? undefined : (selectedContract) =>
                         watchlistProps.onAdd(
                             selectedContract.code,
                             selectedContract.security_type,
@@ -683,6 +705,8 @@ function depthFlash(contract: ContractInfo): ((price: number) => void) | undefin
 }
 
 interface BlockViewProps {
+    onFlashViewChange: (id: string, view: Block['flashView']) => void;
+    startAlert?: () => void;
     block: Block;
     selected: ContractInfo | null;
     /** 鎖定或群組代碼；null = 跟自選 */
@@ -724,11 +748,15 @@ interface BlockViewProps {
 }
 
 function BlockView(props: BlockViewProps) {
-    const { block, selected, sourceCode, groupPending, linkGroups, onLinkMode, onGroupCode, onPinChange, onRemove, ...bodyProps } = props;
+    const { block, selected, sourceCode, groupPending, linkGroups, onLinkMode, onGroupCode, onPinChange, onRemove, onFlashViewChange, ...bodyProps } = props;
     const { contract, pinFailed } = useBlockContract(block, selected, sourceCode);
     const flashTargetRef = useRef<string | null>(null);
     // 每次 render 先清空；只有實際畫出閃電時才填入（來源載入中或暫停時彈出不帶舊合約）
     flashTargetRef.current = null;
+    const ticketDraftRef: TicketDraftRef = useRef(null);
+    const showTicket = block.type === 'flash' && block.flashView === 'ticket';
+    const orderSwitch = useOrderSwitch(showTicket ? 'ticket' : 'flash',
+        (view) => onFlashViewChange(block.id, view === 'ticket' ? 'ticket' : undefined));
     const linkMode = blockLinkMode(block);
     const missingContractPhase: AsyncPhase = sourceCode
         ? pinFailed ? 'error' : 'loading'
@@ -736,6 +764,9 @@ function BlockView(props: BlockViewProps) {
             ? 'loading' : 'idle';
     const meta = BLOCK_META[block.type];
     const symbol = meta.pinnable && contract ? contract : null;
+    // 閃電下單面板內的名稱列已有月份（#176），標題只加到期日
+    const nameInBody = block.type === 'flash' || block.type === 'oddspread';
+    const symbolTags = useFuturesTitleTag(symbol, { month: !nameInBody });
     const pulseMarket =
         block.type === 'pulse' && block.pulseIndex
             ? ` · ${block.pulseIndex === 'IX0001' ? '上市' : '上櫃'}`
@@ -746,13 +777,32 @@ function BlockView(props: BlockViewProps) {
             ? ` · ${PANORAMA_INDEX_LABELS[block.panoramaIndex]}`
             : '';
 
+    const blockBody = (
+        <BlockBody
+            {...bodyProps}
+            watchlistProps={block.type === 'watchlist'
+                ? { ...bodyProps.watchlistProps, onClosePanel: () => onRemove(block.id) }
+                : bodyProps.watchlistProps}
+            block={block}
+            contract={contract}
+            missingContractPhase={missingContractPhase}
+            flashTargetRef={flashTargetRef}
+            ticketDraftRef={ticketDraftRef}
+            groupPending={groupPending}
+        />
+    );
+
     return (
         <section className={panel.panel}>
-            <PanelChrome
+            {block.type !== 'watchlist' && <PanelChrome
                 title={`${meta.label}${pulseMarket}${panoramaMarket}`}
+                toolbar={block.type !== 'flash' ? undefined : (
+                    <OrderSwitchBar state={orderSwitch} code={linkMode === 'main' ? symbol?.code : undefined} />
+                )}
                 symbolCode={symbol?.code}
                 // 閃電下單的商品名稱改在面板內的名稱列顯示（#176）
-                symbolName={block.type === 'flash' || block.type === 'oddspread' ? undefined : symbol?.name}
+                symbolName={nameInBody ? undefined : symbol?.name}
+                symbolTags={symbolTags}
                 pinnable={meta.pinnable}
                 pin={block.pin}
                 currentCode={selected ? contractLinkKey(selected) : null}
@@ -774,6 +824,11 @@ function BlockView(props: BlockViewProps) {
                 onPopout={
                     POPOUT_TYPES.has(block.type)
                         ? () => {
+                              // 彈出的是當下這一種，彈出視窗裡不能切換
+                              if (showTicket) {
+                                  void openPopout('ticket', flashTargetRef.current);
+                                  return;
+                              }
                               const global = mainFlashSelection();
                               // 彈出視窗沿用這個面板的單位（從沒選過＝設為預設的單位）
                               const flashSeed = { lot: block.flashLot ?? loadFlashOrderDefault('S').lot, qty: block.flashQty, credit: block.flashCredit ?? CASH_CREDIT, order: block.flashOrder ?? DEFAULT_ORDER_OPTS };
@@ -795,9 +850,10 @@ function BlockView(props: BlockViewProps) {
                           }
                         : undefined
                 }
-            />
-            <PanelErrorBoundary label={meta.label}>
-                <BlockBody {...bodyProps} block={block} contract={contract} missingContractPhase={missingContractPhase} flashTargetRef={flashTargetRef} groupPending={groupPending} />
+            />}
+            <PanelErrorBoundary label={meta.label}
+                chrome={block.type === 'watchlist' ? <PanelChrome title={meta.label} onRemove={() => onRemove(block.id)} /> : undefined}>
+                {block.type === 'flash' ? <OrderSwitchBody state={orderSwitch}>{blockBody}</OrderSwitchBody> : blockBody}
             </PanelErrorBoundary>
         </section>
     );
@@ -819,6 +875,8 @@ function PopoutView({
     // useQuote; every popout must join the shared stream on its own.
     useEffect(ensureStream, []);
     const contract = useContract(code);
+    const popoutNameInBody = type === 'flash' || type === 'oddspread';
+    const popoutTags = useFuturesTitleTag(contract, { month: !popoutNameInBody });
     useEffect(() => {
         if (code) ensureContract(code).catch(() => undefined);
     }, [code]);
@@ -1020,7 +1078,8 @@ function PopoutView({
                 <PanelChrome
                     title={meta.label}
                     symbolCode={contract?.code}
-                    symbolName={type === 'flash' || type === 'oddspread' ? undefined : contract?.name}
+                    symbolName={popoutNameInBody ? undefined : contract?.name}
+                    symbolTags={popoutTags}
                     actions={type === 'tape' && contract?.region === 'US' ? <UsTickDetailToggle /> : undefined}
                 />
                 <PanelErrorBoundary label={meta.label}>
@@ -1032,6 +1091,8 @@ function PopoutView({
 }
 
 export default function App() {
+    // 設定「數字千分位」切換時整個版面（含彈出視窗）重畫；memo 列與圖表另外訂閱
+    useNumberGrouping();
     // 美股交易狀態在 App 層啟動：有 H 帳戶就開始，不等美股面板打開
     useEffect(() => (POPOUT_TYPE === 'traypanel' ? undefined : watchUsTradingState()), []);
     if (POPOUT_TYPE === 'traypanel') return <TrayPanel />;
@@ -1044,15 +1105,18 @@ export default function App() {
 const resolveInputContract = (code: string) => resolvePinInput(code, (key) => ensureContract(key));
 
 function MainApp() {
+    const trading = useTradingState();
+    const source = useHoldingsSource(trading);
     const {
         items,
+        holdings,
         loading,
         structureBusy,
         loadError,
         retryLoad,
         addSymbol,
         removeSymbol,
-        reorderSymbol,
+        reorderSymbol, moveToTop, transferSymbols,
         serverLists,
         activeListId,
         setActiveList,
@@ -1062,7 +1126,7 @@ function MainApp() {
         reloadFromServer,
         reloading: watchlistReloading,
         holdReload,
-    } = useWatchlist();
+    } = useWatchlist(source);
     const [selected, setSelected] = useState<ContractInfo | null>(null);
     const [agentHarnessEnabled, setAgentHarnessEnabledState] = useState(
         isAgentHarnessEnabled,
@@ -1070,6 +1134,8 @@ function MainApp() {
     const selectedKey = selected ? contractLinkKey(selected) : null;
     const cachedSelected = useContract(selectedKey);
     const [workspace, setWorkspace] = useState<Workspace>(() => initializeIndicatorPanels(loadWorkspace()));
+    // 第一次啟動（沒有已存版面）：量到視窗高度後把預設版面排滿一次；已存的版面一律不動
+    const [firstLayout] = useState(() => loadSavedWorkspace() === null);
     const [profiles, setProfiles] = useState<Profile[]>(loadProfiles);
     // 較新版本存的版面降版讀到：未知面板已在讀入時略過（資料仍保留），提示一次
     useEffect(() => {
@@ -1092,6 +1158,16 @@ function MainApp() {
     const itemsRef = useRef(items);
     itemsRef.current = items;
     const { width, containerRef, mounted } = useContainerWidth();
+    const [gridHeight, setGridHeight] = useState<number>();
+    useLayoutEffect(() => {
+        const node = containerRef.current;
+        if (!node) return;
+        const read = () => setGridHeight(node.clientHeight);
+        read();
+        const observer = new ResizeObserver(read);
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [containerRef, mounted]);
 
     useEffect(() => {
         if (mounted) markWorkspaceVisible();
@@ -1139,7 +1215,6 @@ function MainApp() {
         }
     }, [cachedSelected, selected]);
 
-    const trading = useTradingState();
     const positionsState = { data: trading.positions };
     const tradesState = { data: trading.trades };
     const balanceState = { data: trading.balance };
@@ -1289,6 +1364,19 @@ function MainApp() {
         updateWorkspace(w);
     }, [updateWorkspace]);
 
+    const viewportRows = useCallback(
+        () => gridViewportRows(containerRef.current?.clientHeight),
+        [containerRef],
+    );
+    const firstLayoutPending = useRef(firstLayout);
+    useLayoutEffect(() => {
+        if (!mounted || !firstLayoutPending.current) return;
+        const rows = viewportRows();
+        if (rows === null) return;
+        firstLayoutPending.current = false;
+        replaceWorkspace(standardWorkspace(rows));
+    }, [mounted, viewportRows, replaceWorkspace]);
+
     const indicatorService = useMemo(() => new IndicatorInstanceService({
         getWorkspace: () => workspaceRef.current,
         updateWorkspace,
@@ -1304,14 +1392,15 @@ function MainApp() {
     // 儲存基準 288 欄；渲染依視窗寬選密度 k（cols=24k，每欄 ~40–55px）：
     // 欄寬與最小寬不再跟著螢幕等比放大，超寬幕上面板可以縮得更窄、
     // 拖拉步進更細。k 皆整除 12 → 同密度回存無損；跨密度僅一次舍入。
-    const { renderLayout, renderCols, renderWidth, density, gridProps } = useWorkspaceGrid({
-        workspace, workspaceRef, width, updateWorkspace,
-    });
+    const { renderLayout, renderCols, renderWidth, density, gridProps, rowHeight } = useWorkspaceGrid({
+        workspace, workspaceRef, width, updateWorkspace, height: gridHeight });
     const densityRef = useRef(density);
     densityRef.current = density;
 
+    const [alertChart, setAlertChart] = useState<string | null>(null);
+    const [appearanceRequest, setAppearanceRequest] = useState(0);
     const addBlock = useCallback(
-        (type: BlockType) => {
+        (type: BlockType, pin: string | null = null) => {
             const meta = BLOCK_META[type];
             if (
                 meta.singleton &&
@@ -1334,7 +1423,7 @@ function MainApp() {
             };
             updateWorkspace({
                 ...workspace,
-                blocks: [...workspace.blocks, { id, type, pin: null }],
+                blocks: [...workspace.blocks, { id, type, pin }],
                 layout: [...workspace.layout, item],
             });
             return id;
@@ -1361,6 +1450,12 @@ function MainApp() {
             );
         });
     }, []);
+    const openWatchChart = useCallback((key: string, alert: boolean) => {
+        const id = addBlock('chart', key);
+        if (!id) return;
+        if (alert) setAlertChart(id);
+        locateBlock(id);
+    }, [addBlock, locateBlock]);
 
     // 「查看條件單管理」 from the order ticket's bracket cards: jump to the
     // panel, or open it (singleton) when the workspace has none
@@ -1495,6 +1590,10 @@ function MainApp() {
         (id: string, flashLot: FlashLot) => patchBlock(id, { flashLot }),
         [patchBlock],
     );
+    const setBlockFlashView = useCallback(
+        (id: string, flashView: Block['flashView']) => patchBlock(id, { flashView }),
+        [patchBlock],
+    );
     const setBlockFlashQty = useCallback(
         (id: string, flashQty: FlashQtySetting) => patchBlock(id, { flashQty }),
         [patchBlock],
@@ -1590,8 +1689,15 @@ function MainApp() {
     );
 
     const resetWorkspace = useCallback(() => {
-        replaceWorkspace(structuredClone(DEFAULT_WORKSPACE));
-    }, [replaceWorkspace]);
+        replaceWorkspace(standardWorkspace(viewportRows()));
+    }, [replaceWorkspace, viewportRows]);
+
+    // 內建版面；標準看盤套用當下排滿視窗，其他照原本的列數
+    const presetWorkspace = useCallback((name: string) => {
+        if (name === STANDARD_PRESET_NAME) return standardWorkspace(viewportRows());
+        const preset = LAYOUT_PRESETS.find((p) => p.name === name);
+        return preset && structuredClone(preset.workspace);
+    }, [viewportRows]);
 
     // Agent 套用版面規格（#331）的復原步驟：只在記憶體，一次套用＝一步。
     // 頁首「復原版面」與 Agent 的 undo_workspace_change 共用同一份紀錄與
@@ -1616,9 +1722,9 @@ function MainApp() {
 
     const loadPreset = useCallback(
         (name: string) => {
-            const preset = LAYOUT_PRESETS.find((p) => p.name === name);
+            const preset = presetWorkspace(name);
             if (preset) {
-                replaceWorkspace(structuredClone(preset.workspace));
+                replaceWorkspace(preset);
                 trackActivity('套版面', name);
                 notify({
                     kind: 'info',
@@ -1627,7 +1733,7 @@ function MainApp() {
                 });
             }
         },
-        [replaceWorkspace],
+        [replaceWorkspace, presetWorkspace],
     );
 
     // ---- profiles ----
@@ -1683,9 +1789,7 @@ function MainApp() {
                 getSelectedContract: () => selectedRef.current,
                 getPresetNames: () =>
                     LAYOUT_PRESETS.map((preset) => preset.name),
-                getPreset: (name) =>
-                    LAYOUT_PRESETS.find((preset) => preset.name === name)
-                        ?.workspace,
+                getPreset: presetWorkspace,
                 // 美股用 US:CODE（例 US:AAPL）；台股照舊裸代碼
                 resolveContract: async (code) => {
                     const existing = itemsRef.current.find(
@@ -1701,11 +1805,7 @@ function MainApp() {
                 createPanelId: newBlockId,
                 workspaceHistory,
                 getGridDensity: () => densityRef.current,
-                getViewportRows: () => {
-                    // rowHeight 30 + margin 6, containerPadding 6
-                    const height = containerRef.current?.clientHeight ?? 0;
-                    return height > 0 ? Math.max(1, Math.floor((height - 6) / 36)) : null;
-                },
+                getViewportRows: viewportRows,
                 onWorkspaceSpecChange: ({ kind, entry }) => {
                     trackActivity(
                         kind === 'applied' ? 'Agent 套版面' : '復原版面',
@@ -1721,7 +1821,7 @@ function MainApp() {
                     });
                 },
         }, { readOnly: !agentHarnessEnabled });
-    }, [agentHarnessEnabled, replaceWorkspace, workspaceHistory, containerRef]);
+    }, [agentHarnessEnabled, replaceWorkspace, workspaceHistory, viewportRows, presetWorkspace]);
 
     const deleteProfile = useCallback(
         (name: string) => {
@@ -1778,10 +1878,17 @@ function MainApp() {
 
     const watchlistProps = {
         items,
+        holdings,
         selectedCode: selectedKey,
+        selectedType: selected?.security_type,
         onSelect: setSelected,
         onAdd: addSymbol,
         onRemove: removeSymbol,
+        onRemoveMany: removeSymbol,
+        onToTop: moveToTop,
+        onTransfer: transferSymbols,
+        onAppearance: () => setAppearanceRequest(n => n + 1),
+        onChart: openWatchChart,
         onReorder: reorderSymbol,
         serverLists,
         activeListId,
@@ -1810,6 +1917,7 @@ function MainApp() {
         <div className={styles.shell}>
             <IndicatorInstanceContext.Provider value={indicatorService}>
             <HudHeader
+                appearanceRequest={appearanceRequest}
                 accBalance={balanceState.data?.acc_balance}
                 onOpenPanelLibrary={() => setPanelLibraryOpen(true)}
                 profiles={profiles}
@@ -1820,6 +1928,7 @@ function MainApp() {
                 onRenameProfile={renameProfile}
                 onResetWorkspace={resetWorkspace}
                 onLoadPreset={loadPreset}
+                onFillHeightChange={(fill) => updateWorkspace({ ...workspaceRef.current, fillHeight: fill || undefined })}
                 workspaceUndo={workspaceUndo}
                 onUndoWorkspace={undoWorkspaceChange}
                 flashCodes={items
@@ -1857,9 +1966,9 @@ function MainApp() {
                         width={renderWidth}
                         gridConfig={{
                             cols: renderCols,
-                            rowHeight: 30,
-                            margin: [6, 6],
-                            containerPadding: [6, 6],
+                            rowHeight,
+                            margin: [GRID_GAP, GRID_GAP],
+                            containerPadding: [GRID_GAP, GRID_GAP],
                         }}
                         {...gridProps}
                     >
@@ -1870,6 +1979,7 @@ function MainApp() {
                                 className={grid.cell}
                             >
                                 <BlockView
+                                    startAlert={alertChart === block.id ? () => setAlertChart(null) : undefined}
                                     block={block}
                                     selected={selected}
                                     sourceCode={blockSourceCode(block, workspace)}
@@ -1893,6 +2003,7 @@ function MainApp() {
                                     onFlashAccountsChange={setBlockFlashAccounts}
                                     onFlashLotChange={setBlockFlashLot}
                                     onFlashQtyChange={setBlockFlashQty}
+                                    onFlashViewChange={setBlockFlashView}
                                     onFlashCreditChange={setBlockFlashCredit}
                                     onFlashOrderChange={setBlockFlashOrder}
                                     onFlashLinkChange={setBlockFlashLink}
