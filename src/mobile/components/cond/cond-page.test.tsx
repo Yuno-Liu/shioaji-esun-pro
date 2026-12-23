@@ -256,7 +256,7 @@ describe('詳細', () => {
     it('瀏覽器衝突：清單標示、列出哪個瀏覽器，勾選並滑動後才記錄已不存在', async () => {
         engine.status = status({
             browsers: [{
-                clientId: 'desk', label: '桌面網頁', locked: false, receivedAt: NOW, leaseUntil: NOW,
+                clientId: 'desk', label: '桌面網頁', locked: false, entryBlocked: false, receivedAt: NOW, leaseUntil: NOW,
                 exits: [{ id: '1', source: 'trigger', env: 'simulation', accountKey: 'key-sim', code: '2330', side: 'Sell', lot: 'Common', cond: 'Cash' }],
             }],
         });

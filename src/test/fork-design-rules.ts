@@ -22,9 +22,25 @@ export const FORK_ORDER_CALLS: Readonly<Record<string, Readonly<Record<string, n
         // 手機平倉：確認面板滑動確認之後才呼叫
         'src/mobile/routes/positions-page.tsx': 4,
     },
+    '送單、刪單、改單、預收券款的 API 路徑，背景執行、彈出視窗下單、Agent 下單核可、Agent 送出的 Tauri 命令與命令常數': {
+        // 伺服器端條件單：唯一送單與刪單的地方；啟用條件時已滑動確認
+        'src/cond/server/sidecar-client.ts': 2,
+        // 測試用的假 sidecar，不進任何打包
+        'src/cond/testing/fake-sidecar.ts': 2,
+    },
     '刪單、改單函式': {
-        // 伺服器端條件單：只是 effect 的型別名稱，不是呼叫
-        'src/cond/core/model.ts': 1,
+        // 伺服器端條件單（docs/fork/conditional-orders.md）：core 只有指令與 effect 名稱；
+        // 真正呼叫券商的只有 dispatcher.ts → sidecar-client.ts，由條件單詳細頁滑動確認後觸發
+        'src/cond/core/engine.ts': 1,
+        'src/cond/core/model.ts': 2,
+        'src/cond/core/orders.ts': 1,
+        'src/cond/server/dispatcher.ts': 1,
+        'src/cond/server/engine.ts': 2,
+        'src/cond/server/http-api.ts': 1,
+        'src/cond/server/service.ts': 1,
+        'src/cond/server/sidecar-client.ts': 1,
+        'src/cond/testing/fake-sidecar.ts': 2,
+        'src/mobile/components/cond/cond-detail-sheet.tsx': 4,
         'src/lib/esun/adapter.ts': 1,
         'src/lib/esun/dispatch.ts': 3,
         'src/lib/esun/http-driver.ts': 2,

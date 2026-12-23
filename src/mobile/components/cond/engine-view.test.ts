@@ -77,7 +77,7 @@ it('商品範圍：只有上市上櫃股票', () => {
 });
 
 it('衝突的瀏覽器：同一帳戶、商品、方向；代碼為空表示整個帳戶', () => {
-    const base = { clientId: 'a', label: '桌面', locked: false, receivedAt: NOW, leaseUntil: NOW };
+    const base = { clientId: 'a', label: '桌面', locked: false, entryBlocked: false, receivedAt: NOW, leaseUntil: NOW };
     const exit = { id: '1', source: 'trigger', env: 'simulation', accountKey: 'key-sim', code: '2330', side: 'Sell', lot: 'Common', cond: 'Cash' } as const;
     const st = status({
         browsers: [
