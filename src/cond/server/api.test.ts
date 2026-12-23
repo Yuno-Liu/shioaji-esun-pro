@@ -306,6 +306,10 @@ describe('操作', () => {
         expect(rig.plan(plan.id).status).toBe('paused');
         expect(code(await hit('POST /cond/v1/plans/:id/resume', { id: plan.id, body: { rev: rev(plan.id), acknowledged: [] } }))).toEqual([409, 'BAD_STATE']);
         expect(code(await hit('POST /cond/v1/resume-all', { body: { rev: paused.rev - 1 } }))).toEqual([409, 'REV_CONFLICT']);
+        expect(code(await hit('POST /cond/v1/resume-all', { body: { rev: paused.rev + 99 } }))).toEqual([409, 'REV_CONFLICT']);
+        // 其他頁面定時回報也會增加 rev，但沒有改變條件單，不可擋下恢復
+        await ok('POST /cond/v1/leases', '', { clientId: CLIENT, label: '頁面', locked: false, entryBlocked: false, exits: null });
+        expect((await ok('GET /cond/v1/status', '')).rev).toBeGreaterThan(paused.rev);
         expect(await ok('POST /cond/v1/resume-all', '', { rev: paused.rev })).toMatchObject({ resumed: 1 });
     });
 

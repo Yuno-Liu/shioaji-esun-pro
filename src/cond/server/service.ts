@@ -413,7 +413,8 @@ export class Service {
     resumeAll(rev: number): ApiResponse<'POST /cond/v1/resume-all'> {
         this.writable();
         const { host } = this.engine;
-        if (rev !== host.rev) throw new ApiFailure('REV_CONFLICT', undefined, undefined, { rev: host.rev });
+        // 只看條件單內容：每個開著的頁面都會定時回報並增加 rev，要求完全相同會一直失敗
+        if (rev < host.contentRev || rev > host.rev) throw new ApiFailure('REV_CONFLICT', undefined, undefined, { rev: host.rev });
         const watching = () => Object.values(this.state.plans).filter(p => p.status === 'armed').length;
         const before = watching();
         this.run(this.engine.command({ op: 'resumeAll', reason: 'userPaused' }));

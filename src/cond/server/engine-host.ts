@@ -31,6 +31,8 @@ export class EngineHost {
     lastRecordAt: number | null = null;
     /** 這次啟動前最後一筆紀錄的時間 */
     previousRecordAt: number | null = null;
+    /** 條件單內容最後一次改變時的 rev；不含各頁面的定時回報（browser） */
+    contentRev = 0;
     onEffects: (effects: NonJournalEffect[]) => void = () => undefined;
     private rotatedOn: string | null = null;
 
@@ -91,6 +93,7 @@ export class EngineHost {
         try {
             const records = journal.append(lock.epoch, at, bodies);
             this.lastRecordAt = at;
+            this.contentRev = records.filter(r => r.body.t !== 'browser').at(-1)?.seq ?? this.contentRev;
             return records;
         } catch {
             this.enterSafeMode('writeFailed');

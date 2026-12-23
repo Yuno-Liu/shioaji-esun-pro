@@ -246,8 +246,8 @@ export const DONE_RESULT_LABEL: Readonly<Record<DoneResult, string>> = {
     none: '未成交',
     refused: '被拒絕',
     notSent: '未送出',
-    closedUnknown: '結果不明，已由你結案',
-    shadow: '測試模式：已觸發但沒有送單',
+    closedUnknown: '結果不明，已結案',
+    shadow: '已觸發，沒有送單',
 };
 
 export interface Plan {

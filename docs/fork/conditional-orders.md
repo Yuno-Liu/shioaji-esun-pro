@@ -444,6 +444,7 @@ journal 寫入失敗 → 不送出，進入安全模式。
 - 桌面：`src/main.tsx` 啟動 `risk-lease`。
 - 手機：`src/mobile/start.ts` 的 `startMobile()` 在 secure context 分支啟動。`src/mobile/main.tsx` 只呼叫 `startMobile()`，不需另外修改。
 - 按下鎖單時**直接呼叫 `pause-all`** 並顯示結果：「伺服器條件單已暫停 N 筆」或「尚未暫停，請檢查連線」；已在送出的筆數另外列出。失敗時持續重試。
+- 續租會讓整體 `rev` 增加。`resume-all` 只比對條件單內容最後一次改變時的 `rev`（`contentRev`，不含 `browser` 紀錄），否則開著的頁面越多越容易誤報 `REV_CONFLICT`。
 - 續租每 30 秒都帶 `locked`。引擎只在**這個瀏覽器上一份摘要沒有鎖單**（或沒有上一份）時才全部暫停，使用者在別的裝置按「恢復全部」後不會又被暫停。
 - 解鎖不會自動恢復。沒有開啟任何瀏覽器時，鎖單與日虧上限不會傳到引擎，畫面要說明。
 
