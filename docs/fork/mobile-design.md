@@ -44,7 +44,7 @@
 
 ## 1. 硬性限制（摘要）
 
-- 安全：所有新單、改價、減量、刪單、全部刪單、批次刪單、平倉、解除鎖單都必須經滑動確認；不新增一鍵下單、圖上拖曳改價、價格拖曳調整、觸價／括號／條件單、批次市價平倉、背景執行（規格 §0 R4–R7、§12）；買賣一律有文字；漲跌與買賣顏色只用 `vars.color.up／down`。
+- 安全：所有新單、改價、減量、刪單、全部刪單、批次刪單、平倉、解除鎖單都必須經滑動確認；不新增一鍵下單、圖上拖曳改價、價格拖曳調整、在手機瀏覽器內執行的觸價／括號／條件單（條件單由伺服器執行，§7.6）、批次市價平倉、背景執行（規格 §0 R4–R7、§12）；買賣一律有文字；漲跌與買賣顏色只用 `vars.color.up／down`。
 - 相容：iOS／iPadOS 15.4+ Safari、Android Chrome 最新兩版。禁用 `color-mix()`、`:has()`、CSS `linear()`、容器查詢；`@layer` 可用但不依賴。半透明一律「透明元素＋`::before` 底色以 opacity 疊」。
 - 效能：首次載入 JS（gzip）預算 400 KB，現況約 208 KiB；本案首屏增量 ≤10 KiB；不引入 framer-motion／motion（`package.json` 內的 motion 13.4.6 只供桌面，手機不得 import）；只動畫 transform／opacity。
 - 無障礙：觸控目標 ≥44px（隨字級放大）、輸入字級 ≥16px、rem 隨字級、減少動態、降低透明度、提高對比、深淺色與兩種配色。
@@ -527,7 +527,7 @@ backdrop  data-testid=`${testId}-backdrop`（退場中 `${testId}-closing-backdr
 - 正式環境（目前路由 `simulation === false`）：下緣改 `inset 0 -2px 0 vars.color.danger`。
 - 左：連線膠囊＝8px 狀態色圓點＋foreground 文字（callout 600）；非 LIVE 加 1px 狀態色框；同步中圓點改旋轉小環（減少動態時靜止）。
 - 中：路由膠囊（flex 1、可省略號截斷）＝`永豐`＋環境實心小膠囊（正式：danger＋inkStrong 白字；模擬：accent＋inkStrong 白字；未確認：amber 實心黑字）＋` · `＋帳號（`mobileAccountLabel`）＋ChevronDown 14px；沒有帳戶時 amber 1px 框＋foreground「未選擇證券帳戶」。
-- 右：未鎖＝LockOpen 16px＋「風控」（mutedForeground，對 panel 5.41）；已鎖＝danger 實心膠囊（inkStrong）＋Lock＋白字「已鎖單」。視覺隱藏的 `aria-live="polite"` 在鎖單狀態**改變**時宣告「已鎖單（只對本裝置有效）」／「已解除鎖單」；連線狀態維持 2 秒以上才宣告。
+- 右：未鎖＝LockOpen 16px＋「風控」（mutedForeground，對 panel 5.41）；已鎖＝danger 實心膠囊（inkStrong）＋Lock＋白字「已鎖單」。視覺隱藏的 `aria-live="polite"` 在鎖單狀態**改變**時宣告「已鎖單（新單鎖定只對本裝置有效；伺服器條件單會一併暫停）」／「已解除鎖單」；伺服器條件單尚未暫停時膠囊文字為「已鎖單！」；連線狀態維持 2 秒以上才宣告。
 - 三段點擊區各 ≥ TOUCH_MIN；行為不變（連線詳情、帳戶切換、未鎖立即鎖、已鎖開解除鎖單面板）。
 - 伺服器未連線提示（2026-11-09，移植上游 #384 的 `WebServerHint`）：連線詳情面板在動作區最上方顯示 warn InlineNote（role=status）「**伺服器未連線。**」＋「若剛切換永豐模擬／正式（改 .env 的 SJ_PRODUCTION），請在伺服器執行 docker compose up -d 重新啟動 Shioaji server；其他情況請確認伺服器與網路。」。黏著判斷同上游：串流 down 出現、重連中（connecting／stale）維持、LIVE 才消失，從未 down 過的 connecting 不顯示；判斷與文字在 `lib/server-down-hint.ts`（模組層共用，帳戶 › 連線同一份），由常駐的 StatusBar 追蹤（面板關閉時不 render 子元件）。狀態列本身不加任何文字；不發請求、沒有按鈕（S1）。
 - RouteBadge：樣式移到新檔 `styles/route-badge.css.ts`（`controls.css.ts` 的舊 `routeBadge`／`routeBadgeLarge` 已在 B4 刪除）；外框膠囊（borderBright）＋foreground「送往 永豐 」＋環境實心小膠囊；可見文字串接後仍為 `routeBadgeText` 的「送往 {券商} {環境}」。
@@ -1077,6 +1077,18 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - 明細面板：large、GroupedSection＋成交時間軸（圓點＋細線）。
 - **名稱規則**（委託列、成交列、委託明細與委託操作面板的摘要、帳戶頁已實現損益列；`lib/contract-names.ts`）：商品一律名稱為主、代碼為次（「名稱 代碼」，aria-label 也含兩者）。名稱來源依序為資料本身的名稱（`trade.contract.name`、損益列或玉山成交明細的 name）→ 全域合約快取（`useContract`）→ 都沒有時以 `ensureContract(code)` 查一次。每個不重複代碼本 session 最多查一次，失敗或查到的名稱就是代碼（例如權證）不重試，只顯示代碼。只讀合約，不訂閱行情、不送委託。委託列與成交列的第一行不換行（`orders.css.ts` 的 FIRST_LINE：`flexWrap: 'nowrap'`）：只有名稱以省略號縮短，代碼、買賣膠囊、徽章與時間不縮，名稱到達時列高不變（`orders-first-line.test.ts`）。
 
+#### 條件單（`#/orders/conditional`，`components/cond/`，2026-12-23）
+
+條件單由條件單伺服器監看與送單（`conditional-orders.md`），手機只負責設定、查看與確認。這個瀏覽器最近連上過伺服器（`engineSeen()`）才顯示入口；沒有部署時所有畫面不變。
+
+- **入口**：委託頁標題下的分段［一般委託｜條件單 N］、交易頁部位下方「設條件單」、持倉列「停損停利」（帶入商品、賣出、帳戶）、平倉說明的「這檔有 N 個條件單」。委託頁既有四個分段在 320px 已滿，所以條件單放在上一層分段，不是第五個。切換用 `navigate(replace)`，返回鍵回到上一個分頁（同市場頁）。
+- **清單**：頂部固定列是伺服器狀態、環境標籤與［全部暫停］；下面依序是異常說明、［新增條件單］、「需要你處理」「監看中」「已結束」。測試模式一律顯示「測試中：只記錄，不會送單」。
+- **詳細**：條件目前值與不知道的原因、送出的委託、歷程。頁尾一次只放一件事：按下操作後換成那件事的說明與確認。瀏覽器衝突時列出是哪一個瀏覽器，並提供「那個瀏覽器的停損停利已不存在」（勾選後滑動）。
+- **建立**：想做什麼 → 什麼時候 → 怎麼下單 → 到什麼時候 → 確認內容。停損用「跌到」（到價），不用「跌破」。修改用同一個面板，啟用時取代舊的；畫面做不出來的內容不開放修改。
+- **滑動確認**：啟用、恢復、恢復全部、確認送出、核對結果不明的委託、刪單、瀏覽器停損停利已不存在。暫停點一下就執行；取消條件再按一次確定。
+- **狀態未知**：連不到時頂部寫「目前狀態未知」，舊清單標示讀取時間、狀態前加「上次：」，停用建立、恢復、確認、核對與刪單；全部暫停、暫停、取消仍可按。寫入結果不明時不重送，先重新讀取，讀到之前鎖住滑動。
+- **載入**：首屏只有 `cond-link.ts`（要不要顯示、數字、開面板）；輪詢、清單、建立面板都延遲載入。清單每 5 秒讀一次，離開或切到背景就停止。
+
 ### 7.7 持倉（`positions-page.tsx`、`position-summary.tsx`、`position-esun-details.tsx`、`positions.css.ts`）
 
 - 頁首 PageHeader「持倉」＋⟳（6 秒冷卻沿用）；分組型頁面底色。
@@ -1169,7 +1181,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 ### 7.8 帳戶與 HTTPS 說明頁
 
 - 帳戶頁維持同一頁的區塊順序（`account-page.tsx:45-57`），不改讀取與刷新時機；`account-ui.tsx` 的 `Card`、`CollapsibleCard`、`Item`、`Switch`、`Segmented` 改為 GroupedSection 外觀（標題移到卡片外 footnote、資訊列 ≥44px、髮絲分隔），props 與 testId 不變；CollapsibleCard 展開立即、內容 150ms 淡入、chevron 旋轉；Switch 拇指改 `transform: translateX`（取代 `account.css.ts:189` 的 left 轉場）。
-- 顯示區（`display-card.tsx`）新增「降低透明度：跟隨系統／開／關」Segmented（寫 `ui-settings.transparency`，立即改寫 html 屬性）。本裝置區（`device-settings-section.tsx`）新增「介面觸覺回饋（Android）」Switch（`ui-settings.uiHaptics`）。風控區註腳「此鎖定只對本裝置有效」沿用。2026-11-09 更正註腳：原本寫「不會同步到桌面」，但鎖定存在與桌面共用的 `sj-pro-risk`（同源 localStorage），同一瀏覽器開啟的桌面網頁版也會套用，改為「此鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用）；不會同步到其他裝置或其他瀏覽器，也沒有伺服器端總開關。」（`account-page.test.tsx` 鎖住這段文字）。
+- 顯示區（`display-card.tsx`）新增「降低透明度：跟隨系統／開／關」Segmented（寫 `ui-settings.transparency`，立即改寫 html 屬性）。本裝置區（`device-settings-section.tsx`）新增「介面觸覺回饋（Android）」Switch（`ui-settings.uiHaptics`）。風控區註腳「此鎖定只對本裝置有效」沿用。2026-11-09 更正註腳：原本寫「不會同步到桌面」，但鎖定存在與桌面共用的 `sj-pro-risk`（同源 localStorage），同一瀏覽器開啟的桌面網頁版也會套用，改為「此鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用）；不會同步到其他裝置或其他瀏覽器，也沒有伺服器端總開關。」（`account-page.test.tsx` 鎖住這段文字）。2026-12-23 伺服器條件單上線後改為「新單鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用），不會同步到其他裝置或其他瀏覽器；伺服器條件單會一併暫停，解除鎖單後不會自動恢復。」
 - 本裝置區新增「圖表長按選價下單」Switch（`device-chart-pick`，`sj-mobile-device-v1` 的 `chartPricePick`，預設關；說明「開啟後長按交易圖表選價位…關閉時長按只看價格。」），交易圖表即時套用（§7.3）。
 - HTTPS 說明頁（`secure-context-gate.tsx`、`gate.css.ts`）：仍不建立任何連線；頁面 `overflow-x: hidden`、`overflow-wrap: anywhere`；診斷表 `grid-template-columns: auto minmax(0, 1fr)`；網址與診斷值保留 `SELECTABLE`（已用於 `secure-context-gate.tsx` 與 `diagnostics-card.tsx`）；步驟改編號卡；靜態、無材質、無動畫。裁切原因以 390 寬行動模擬 @2x 重拍確認。
 - 第 1 期起說明頁只在非 secure context 時才載入（`app.tsx` 的 MobileApp 以 retryableLazy 載入 `gate/secure-context-gate`）。載入中與載入失敗時顯示最小的靜態說明（`secure-context-gate-fallback`：「需要 HTTPS」「無法下單」）；兩者都不 bootstrap、不開串流、不掛載交易畫面（`secure-context-gate.test.tsx`、`secure-context-gate-lazy.test.tsx`）。
@@ -1332,7 +1344,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 
 | # | 不變式 | 自動化測試 |
 |---|---|---|
-| S1 | 送出只有一條路：新單＝預覽 → `requestOrderConfirm()` 確認面板滑動；改價／減量／刪單／全部刪單／批次刪單＝各自面板滑動；平倉＝說明 → lib 確認面板滑動；多選市價出清＝預覽面板滑動一次，每筆仍經 `requestOrderConfirm()`、由批次授權逐欄比對後自動核准（S10）；解除鎖單＝滑動。所有新入口只呼叫 `openTicket`／`openOrderAction`／開說明面板 | mock `src/lib` 的送單、改單、刪單函式：自選操作面板「買進…／賣出…」、列上改價／減量／刪單 Chip、五檔點價、圖表選價、持倉加碼 → 只呼叫 openTicket／openOrderAction，lib 送出函式呼叫次數 0 |
+| S1 | 送出只有一條路：新單＝預覽 → `requestOrderConfirm()` 確認面板滑動；改價／減量／刪單／全部刪單／批次刪單＝各自面板滑動；平倉＝說明 → lib 確認面板滑動；多選市價出清＝預覽面板滑動一次，每筆仍經 `requestOrderConfirm()`、由批次授權逐欄比對後自動核准（S10）；解除鎖單＝滑動。所有新入口只呼叫 `openTicket`／`openOrderAction`／開說明面板。條件單由伺服器送單，手機端的啟用、恢復、確認送出、核對與刪單各自在面板內滑動（§7.6） | mock `src/lib` 的送單、改單、刪單函式：自選操作面板「買進…／賣出…」、列上改價／減量／刪單 Chip、五檔點價、圖表選價、持倉加碼 → 只呼叫 openTicket／openOrderAction，lib 送出函式呼叫次數 0 |
 | S2 | 門檻只看放手位置；armDelay；中止條件 | 0.7 高速甩動（帶 timeStamp）放手 → 不送；越過 0.8 退到 0.75 放手 → 不送；未就緒期間 pointerdown 無效（以 `SheetPresenceContext` 提供 `settled:false` 並 stub 時鐘）；lostpointercapture、visibility hidden、presence 退場 → 歸零不送；既有 8 個案例不改 |
 | S3 | 手勢互不干擾 | 面板 grabArea 起點為 `[role=slider]`、input、button 時不拖；拖曳後 350ms 內 click 被攔下 |
 | S4 | 退場凍結 | 以 `createNodeMock` 提供 `{ style:{}, isConnected:true, getBoundingClientRect }` 並注入假時鐘：確認面板核准後 → panel testId 為 `order-confirm-sheet-closing`、`aria-hidden`、`inert`、滑塊 disabled、再觸發 onConfirm 不會第二次 `resolveOrderConfirm(true)`；退場中新請求到達 → 新 entry id、滑塊重置、armDelay 重新計時；use-mobile-ticket 在 presence 退場中遇到 not-sent → `notify` 而非 setFeedback |
@@ -1340,7 +1352,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 | S6 | 方向與環境一定看得到 | ticket：`data-tone`、`ticket-direction` 文字、方向鍵 aria-pressed、CTA 文字同步；RouteBadge 在第一列；確認面板 `confirm-env`；面板 max-height 不超過 `--sj-sheet-top`；有面板時通知為頂部精簡模式 |
 | S7 | 顏色規則 | 靜態檢查：`src/mobile` 不出現 `wickUp`、`wickDown`、`flash-up`、`flash-down`、`fontWeight: 800`、漲跌 hex；§4.8 對比表以單元測試重算（ink 後 ≥ 門檻） |
 | S8 | 結果未知 | 不提供重送鍵（沿用 `order-ticket-sheet.test.tsx:643`）；warn 在疊放中為前景、淘汰時最後被淘汰、按住暫停 TTL；needsReconcile 時委託分頁有 amber 點 |
-| S9 | 不擴張範圍 | 程式審查清單：無一鍵下單、圖上拖曳改價、價格拖曳、觸價／括號／條件單、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，S10）、背景執行、標頭滑動換商品、列滑到底執行 |
+| S9 | 不擴張範圍 | 程式審查清單：無一鍵下單、圖上拖曳改價、價格拖曳、在手機瀏覽器內執行的觸價／括號／條件單（不載入 `trigger-engine`；伺服器條件單見 §7.6）、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，S10）、背景執行、標頭滑動換商品、列滑到底執行 |
 | S10 | 批次授權只核准使用者預覽過的內容（第 2 批） | `lib/batch-exit-auth` 是唯一會自動核准確認的地方：只在批次進行中、每筆 arm 一次（核准後立即清除），且代碼、買賣、數量、市價（price null）、單位、信用名稱、無 livePriceCode、帳戶標籤（決定當下以 `accountConfirmLabel` 重算）、環境（等於預覽顯示的布林值，null 一定不符）都相符、modeUnavailable／serverChanged 皆為假時才核准；其他請求一律拒絕並中止整批。等待伺服器模式最多 10 秒（計時器設旗標，不比對牆鐘）。使用者停止或離開持倉頁（`abortBatchExit`）時取消尚未核准的那一筆。批次中確認面板不渲染；沒有批次時行為不變。測試：`batch-exit-auth.test.ts`、`order-confirm-sheet.test.tsx`（批次段）、`batch-exit.test.ts`、`positions-page.test.tsx`（多選市價出清、S1）；瀏覽器以假資料實測送出內容（§16） |
 
 S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單函式並斷言 0 次）：
@@ -1865,4 +1877,4 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
 
 **第二輪候選（需各自原型與實機驗證）**：面板內容捲到頂再下拉接手（非被動 touchmove，只在 10px 門檻內且 cancelable 時 preventDefault）；長按 ContextMenu（只開面板）；FLIP 版面動畫；交易頁 ☆ 加入自選；自選列日內區間條（`src/lib/day-range.ts`，不發請求）；委託與持倉下拉更新（僅 iOS 16＋與 Chrome，受 6 秒冷卻）；列水平滑動揭示按鈕（不做滑到底執行）。
 
-**不做**：一鍵／閃電下單、圖上拖曳改價、價格拖曳調整（scrub）、觸價／括號／條件單、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，§7.7、§10 S10）、背景執行、交易頁標頭左右滑切換商品、列滑到底直接執行、無限制的逐列迷你走勢（有限制的版本已依使用者要求實作，§7.2）、修改 `src/lib` 交易邏輯或確認佇列、修改 theme 色票、修改 mobile.html。
+**不做**：一鍵／閃電下單、圖上拖曳改價、價格拖曳調整（scrub）、在手機瀏覽器內執行的觸價／括號／條件單（伺服器條件單見 §7.6）、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，§7.7、§10 S10）、背景執行、交易頁標頭左右滑切換商品、列滑到底直接執行、無限制的逐列迷你走勢（有限制的版本已依使用者要求實作，§7.2）、修改 `src/lib` 交易邏輯或確認佇列、修改 theme 色票、修改 mobile.html。

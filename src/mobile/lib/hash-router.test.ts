@@ -29,6 +29,15 @@ describe('parseHash', () => {
         expect(MOBILE_TABS).toEqual(['watchlist', 'trade', 'market', 'orders', 'positions', 'account']);
     });
 
+    it('委託頁的條件單：#/orders/conditional；其他子路徑回預設', () => {
+        expect(parseHash('#/orders')).toEqual({ name: 'orders' });
+        expect(parseHash('#/orders/conditional')).toEqual({ name: 'orders', view: 'conditional' });
+        expect(formatRoute({ name: 'orders', view: 'conditional' })).toBe('#/orders/conditional');
+        expect(isCanonicalHash('#/orders/conditional')).toBe(true);
+        expect(parseHash('#/orders/conditional/x')).toEqual({ name: 'watchlist' });
+        expect(parseHash('#/orders/other')).toEqual({ name: 'watchlist' });
+    });
+
     it('parses the trade route with a product code', () => {
         expect(parseHash('#/trade/2330')).toEqual({ name: 'trade', code: '2330' });
         expect(parseHash('#/trade/TXFR1')).toEqual({ name: 'trade', code: 'TXFR1' });

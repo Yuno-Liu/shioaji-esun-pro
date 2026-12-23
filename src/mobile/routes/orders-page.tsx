@@ -27,7 +27,7 @@
 //   載入 Skeleton（保留「委託載入中…」）、空狀態 EmptyState；全部刪單／批次刪單面板為 GroupedSection＋footer 滑塊。
 
 import { Inbox } from 'lucide-react';
-import { memo, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
 import { mutationErrorNotice } from '../../components/esun-order-meta';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
 import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
@@ -57,10 +57,12 @@ import {
 } from '../components/order-action-sheet';
 import { OrderDetailSheet } from '../components/order-detail-sheet';
 import { routeBadgeText, useRowRoute } from '../components/route-badge';
-import { ModuleErrorBoundary, retryableLazy } from '../components/route-error-boundary';
+import { useCondLink, useCondVisible } from '../components/cond/cond-link';
+import { ModuleErrorBoundary, ModuleLoadError, retryableLazy } from '../components/route-error-boundary';
 import { SlideToConfirm } from '../components/slide-to-confirm';
 import { instrumentText } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
+import { navigate } from '../lib/hash-router';
 import { openOrderAction } from '../lib/mobile-store';
 import { collectDealRows, dealTotals, quantitiesText, type DealRow } from '../lib/order-fills';
 import { beginOrderDispatch, envSwitchBlocks } from '../lib/trading-activity';
@@ -138,7 +140,66 @@ function useRefreshCooldown() {
     return { left, refresh };
 }
 
-export function OrdersPage() {
+const CondPage = retryableLazy(() => import('../components/cond/cond-page').then(m => m.CondPage), 'CondPage');
+const resetCondPage = () => { CondPage.reset(); };
+const leaveCond = () => navigate({ name: 'orders' }, { replace: true });
+
+/** 切換時焦點在分段上：新頁首掛載後把焦點還給選取的分段（同市場頁） */
+let focusViewAfterSwitch = false;
+
+/** 一般委託｜條件單（連上過條件單伺服器才顯示）；切換不新增歷史紀錄（同市場頁） */
+function ViewSwitch({ view }: { view: 'list' | 'conditional' }) {
+    const link = useCondLink();
+    const wrapRef = useRef<HTMLDivElement | null>(null);
+    useEffect(() => {
+        if (!focusViewAfterSwitch) return;
+        focusViewAfterSwitch = false;
+        wrapRef.current?.querySelector<HTMLElement>(`[data-testid="orders-view-${view}"]`)?.focus();
+    }, [view]);
+    const condLabel = link.unknown ? '條件單・狀態未知' : link.attention > 0 ? `條件單 ${link.attention}` : '條件單';
+    return (
+        <div className={styles.tabsWrap} ref={wrapRef}>
+            <Segmented<'list' | 'conditional'>
+                semantics='tabs'
+                ariaLabel='委託種類'
+                testId='orders-view'
+                items={[
+                    { value: 'list', label: '一般委託', testId: 'orders-view-list' },
+                    {
+                        value: 'conditional', label: condLabel, testId: 'orders-view-conditional',
+                        ariaLabel: !link.unknown && link.attention > 0 ? `條件單，${link.attention} 筆需要處理` : undefined,
+                    },
+                ]}
+                value={view}
+                onChange={v => {
+                    if (v === view) return;
+                    const active = typeof document === 'undefined' ? null : document.activeElement;
+                    focusViewAfterSwitch = !!active && !!wrapRef.current?.contains(active);
+                    navigate(v === 'conditional' ? { name: 'orders', view: 'conditional' } : { name: 'orders' }, { replace: true });
+                }}
+            />
+        </div>
+    );
+}
+
+/** 委託頁：一般委託（預設）或條件單（#/orders/conditional，延遲載入） */
+export function OrdersPage({ view }: { view?: 'conditional' }) {
+    const visible = useCondVisible();
+    if (view !== 'conditional') return <OrdersList switcher={visible ? <ViewSwitch view='list' /> : null} />;
+    return (
+        <section className={styles.page} data-testid='page-orders-cond'>
+            <PageHeader title='委託' />
+            <ViewSwitch view='conditional' />
+            <ModuleErrorBoundary onRetry={resetCondPage} fallback={props => <ModuleLoadError {...props} testId='cond-page-load-error' />}>
+                <Suspense fallback={<div className={styles.emptyWrap}><Skeleton label='條件單載入中…' rows={4} /></div>}>
+                    <CondPage onAbsent={leaveCond} />
+                </Suspense>
+            </ModuleErrorBoundary>
+        </section>
+    );
+}
+
+function OrdersList({ switcher }: { switcher: ReactNode }) {
     const state = useTradingState();
     const priv = usePrivacyMode();
     const trades = state.trades;
@@ -256,6 +317,8 @@ export function OrdersPage() {
                     </button>
                 )}
             />
+
+            {switcher}
 
             <div className={styles.tabsWrap}>
                 <Segmented<OrdersTab>
