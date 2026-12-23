@@ -88,7 +88,8 @@ describe('內容檢查', () => {
         const w = new World();
         const { limits } = w.ctx();
         expect(code(draft(w, [planInput([stop()], { quantity: 11 })]))).toBe('LIMIT_EXCEEDED');
-        expect(code(draft(w, [planInput([stop()], { quantity: 2 })], { limits: { ...limits, amountPerOrder: 199_000 } }))).toBe('LIMIT_EXCEEDED');
+        expect(code(draft(w, [planInput([stop()], ENTRY)], { limits: { ...limits, amountPerOrder: 1_000 } }))).toBe('LIMIT_EXCEEDED');
+        expect(code(draft(w, [planInput([stop()], { quantity: 2 })], { limits: { ...limits, amountPerOrder: 1_000 } }))).toBeNull();
         const id = w.arm([stop()]);
         expect(code(draft(w, [planInput([stop()])], { limits: { ...limits, activePlans: 1 } }))).toBe('LIMIT_EXCEEDED');
         expect(code(draft(w, [planInput([stop()])], { limits: { ...limits, activePlans: 1 } }, 'none', id))).toBeNull();

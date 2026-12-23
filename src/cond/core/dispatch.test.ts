@@ -235,7 +235,9 @@ describe('上限', () => {
         }
     };
     it('每筆金額、每日筆數與金額、同商品 60 秒內筆數', () => {
-        expect(limited({ amountPerOrder: 94_000 })).toBe('limitReached');
+        expect(limited({ amountPerOrder: 94_000 }, true)).toBe('limitReached');
+        // 出場已受庫存與張數限制：金額上限不可擋下停損（例如 1 張就超過 100 萬元的股票）
+        expect(limited({ amountPerOrder: 94_000 })).toBeNull();
         expect(limited({ entriesPerDay: 1 }, true, w => send(w, 1, true))).toBe('limitReached');
         expect(limited({ entryAmountPerDay: 150_000 }, true, w => send(w, 1, true))).toBe('limitReached');
         expect(limited({ exitsPerDay: 1 }, false, w => send(w, 1))).toBe('limitReached');

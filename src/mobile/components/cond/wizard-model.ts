@@ -451,8 +451,8 @@ export function hints(form: WizardForm, step: Step, ctx: CheckContext): string[]
         const price = form.priceMode === 'fixed' ? parseNumber(form.fixed) : ctx.last;
         if (lots && price) {
             const amount = lots * 1000 * price;
-            const over = ctx.limits && amount > ctx.limits.amountPerOrder;
-            out.push(`大約 ${fmtInt(Math.round(amount))} 元${over ? `，超過每筆上限 ${fmtInt(ctx.limits!.amountPerOrder)} 元，會無法建立` : ''}。`);
+            const over = form.side === 'Buy' && ctx.limits && amount > ctx.limits.amountPerOrder;
+            out.push(`大約 ${fmtInt(Math.round(amount))} 元${over ? `，超過每筆買進上限 ${fmtInt(ctx.limits!.amountPerOrder)} 元，會無法建立` : ''}。`);
         }
         if (form.side === 'Sell' && form.min.trim()) out.push('設了最低價：跌得太快時，停損可能因此不會送出，會改成先問你。');
         if (form.side === 'Sell' && form.priceMode !== 'market') out.push('限價單不一定會成交，系統不會追價。');

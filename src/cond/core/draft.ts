@@ -169,8 +169,9 @@ function previewOf(tx: Tx, plan: Plan, facts: ContractFacts, ctx: DraftContext, 
     });
     const orders = resolved.ok ? [resolved.order] : [];
     const amount = resolved.ok ? amountOf(resolved.order, facts.last, facts.session.limitUp) : null;
-    if (amount !== null && amount > ctx.limits.amountPerOrder) {
-        return no('LIMIT_EXCEEDED', 'action.quantity', `每筆金額上限 ${ctx.limits.amountPerOrder} 元`, { amount });
+    // 只限制進場；出場已受庫存與張數限制
+    if (!exit && amount !== null && amount > ctx.limits.amountPerOrder) {
+        return no('LIMIT_EXCEEDED', 'action.quantity', `每筆進場金額上限 ${ctx.limits.amountPerOrder} 元`, { amount });
     }
     const leaves = previewLeaves(tx.quote(plan.contract.code), plan, facts, ctx.now);
     const samePosition = (p: Plan) => p.id !== plan.id && p.action.intent === 'exit' && positionId(planPosition(p)) === positionId(position);

@@ -654,6 +654,7 @@ export interface Limits {
     lotsPerOrder: number;
     oddSharesPerOrder: number;
     contractsPerOrder: number;
+    /** 只限制進場 */
     amountPerOrder: number;
     entriesPerDay: number;
     entryAmountPerDay: number;

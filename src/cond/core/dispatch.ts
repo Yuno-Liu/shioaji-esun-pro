@@ -44,10 +44,11 @@ function limitBlock(tx: Tx, plan: Plan, order: ResolvedOrder, last: number | nul
     const today = taipeiDate(tx.now);
     const sent = Object.values(tx.engine.intents).filter(i => i.dispatch !== 'notSent' && i.dispatch !== 'shadow' && taipeiDate(i.preparedAt) === today);
     if (sent.filter(i => i.order.contract.code === order.contract.code && tx.now - i.preparedAt < 60_000).length >= limits.sendsPerSymbolPerMinute) return true;
+    const same = sent.filter(i => i.intent === plan.action.intent);
+    // 出場已受庫存與張數限制，不看金額：高價股 1 張就可能超過，不可因此擋下停損
+    if (plan.action.intent === 'exit') return same.length >= limits.exitsPerDay;
     const amount = amountOf(order, last, limitUp);
     if (amount === null || amount > limits.amountPerOrder) return true;
-    const same = sent.filter(i => i.intent === plan.action.intent);
-    if (plan.action.intent === 'exit') return same.length >= limits.exitsPerDay;
     const used = same.reduce((s, i) => s + (amountOf(i.order, last, limitUp) ?? 0), 0);
     return same.length >= limits.entriesPerDay || used + amount > limits.entryAmountPerDay;
 }

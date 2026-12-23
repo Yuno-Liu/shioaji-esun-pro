@@ -117,8 +117,10 @@ describe('下單方式與期限的檢查', () => {
         expect(stepProblems({ ...good, priceMode: 'offset', ticks: '51' }, 'action', ctx).ticks).toContain('0 到 50');
         expect(hints({ ...good, min: '930' }, 'action', ctx).join()).toContain('停損可能因此不會送出');
     });
-    it('金額超過每筆上限會提醒', () => {
-        expect(hints({ ...good, all: false, lots: '2' }, 'action', ctx).join()).toContain('超過每筆上限 1,000,000 元');
+    it('買進金額超過每筆上限會提醒，賣出不提醒', () => {
+        expect(hints({ ...good, side: 'Buy', all: false, lots: '2' }, 'action', ctx).join()).toContain('超過每筆買進上限 1,000,000 元');
+        // 賣出不看金額：高價股 1 張就可能超過
+        expect(hints({ ...good, all: false, lots: '2' }, 'action', ctx).join()).not.toContain('上限');
         expect(hints({ ...good, all: false, lots: '1' }, 'action', { ...ctx, last: 500 }).join()).not.toContain('上限');
     });
     it('收盤後與週末改成下一個平日；期限要涵蓋指定時間', () => {
