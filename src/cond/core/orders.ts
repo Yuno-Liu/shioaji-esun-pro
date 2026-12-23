@@ -13,12 +13,19 @@ import { samePrice } from './ticks';
 
 const REFUSED_LIMIT = 3;
 const UNKNOWN_LIMIT = 2;
+/** 14:30 後等伺服器向券商更新委託清單的時間；逾時仍沒有交代就標為成交不明，之後讀到仍會更正 */
+const EXPIRE_WAIT_MS = 5 * 60_000;
 /** 候選委託的時間下限：券商時間可能略早於本機 */
 const CANDIDATE_SKEW_MS = 5_000;
 
 const NOT_LIVE = ['refused', 'notSent', 'closedNotSent'] as const;
 const judgedNotSent = (i: SendIntent): boolean => (NOT_LIVE as readonly string[]).includes(i.dispatch);
 const settled = (i: SendIntent): boolean => judgedNotSent(i) || i.dispatch === 'shadow' || (i.dispatch === 'accepted' && i.progress.terminal);
+
+/** 成交與刪除的數量加起來等於委託量，才知道實際成交多少；只收到終結回報、或只是推定失效的都不算 */
+export const accounted = (i: SendIntent): boolean => i.progress.filled + i.progress.cancelled >= i.order.quantity;
+
+const ordersOver = (i: SendIntent): number => instantOf(taipeiDate(i.preparedAt), ORDERS_OVER);
 
 /** 最近連續被拒的筆數，含接受後才被拒的；沒有送出與不明的不影響 */
 function refusedRun(tx: Tx): number {
@@ -41,8 +48,8 @@ const countAccepted = (tx: Tx): void => tx.patch({ unknownRun: 0 });
 const canCancelMove = (from: CancelIntent['status'], to: CancelIntent['status']): boolean => CANCEL_TRANSITIONS[from].includes(to);
 const moveCancel = (tx: Tx, c: CancelIntent, status: CancelIntent['status']): void => tx.emit({ t: 'cancel', cancel: { ...c, status, at: tx.now } });
 
-/** intent 改變後：更新保留帳、刪單狀態，全部終結時結案 */
-export function sync(tx: Tx, key: string, stoppedByUser = false): void {
+/** intent 改變後：更新保留帳、刪單狀態，全部終結時結案。vouched：成交量剛由券商更新的清單證明 */
+export function sync(tx: Tx, key: string, stoppedByUser = false, vouched = false): void {
     const intent = own(tx.engine.intents, key);
     if (!intent) return;
     const prev = own(tx.engine.reservations, key);
@@ -56,23 +63,27 @@ export function sync(tx: Tx, key: string, stoppedByUser = false): void {
             else if (canCancelMove(c.status, 'confirmed')) moveCancel(tx, c, 'confirmed');
         }
     }
-    settle(tx, intent.planId, stoppedByUser);
+    settle(tx, intent.planId, stoppedByUser, vouched ? key : null);
 }
 
-export function settle(tx: Tx, planId: string, stoppedByUser = false): void {
+export function settle(tx: Tx, planId: string, stoppedByUser = false, vouched: string | null = null): void {
     const plan = tx.plan(planId);
     if (!plan) return;
     const all = intentsOf(tx.engine, planId);
+    const attempt = all.at(-1)?.attempt;
+    const last = all.filter(i => i.attempt === attempt);
+    // 推定失效而沒有清單證明：可能已成交、只是回報漏失
+    const unsure = (i: SendIntent): boolean => i.dispatch === 'accepted' && i.key !== vouched && i.progress.terminalKind === 'expired' && !accounted(i);
     // 已提醒沒有全部成交，之後剩下的成交回報才到
     if (plan.status === 'needsConfirm' && plan.reason === 'exitUnfilled' && all.every(i => i.dispatch !== 'accepted' || i.progress.filled >= i.order.quantity)) {
         tx.move(planId, 'firing', null);
         tx.move(planId, 'done', null, 'filled');
     }
+    // 成交不明的，之後查到了就依結果重新處理
+    if (plan.status === 'needsConfirm' && plan.reason === 'unknownOutcome' && !last.some(unsure)) tx.move(planId, 'firing', null);
     if (tx.plan(planId)!.status !== 'firing') return;
     if (!all.every(settled)) return;
     const exit = plan.action.intent === 'exit';
-    const attempt = all.at(-1)?.attempt;
-    const last = all.filter(i => i.attempt === attempt);
     if (last.length === 0) {
         // 只寫了 firing、還沒寫 intent 就中斷：可確定沒有送出
         if (exit) tx.move(planId, 'needsConfirm', 'exitNotSent');
@@ -92,6 +103,8 @@ export function settle(tx: Tx, planId: string, stoppedByUser = false): void {
     // 只有從條件單頁刪單才是使用者決定不要保護；在別處刪掉或收盤失效都要提醒
     const byUser = (i: SendIntent): boolean => i.progress.terminalKind === 'cancelled'
         && Object.values(tx.engine.cancels).some(c => c.intentKey === i.key && c.status === 'confirmed');
+    if (exit && last.some(unsure)) return void tx.move(planId, 'needsConfirm', 'unknownOutcome');
+    if (last.some(unsure)) tx.emit({ t: 'alert', planId, reason: 'unknownOutcome' });
     if (exit && !stoppedByUser && !closed && !last.every(i => i.progress.filled >= i.order.quantity || byUser(i))) {
         return void tx.move(planId, 'needsConfirm', 'exitUnfilled');
     }
@@ -273,9 +286,9 @@ function rowPatch(r: OrderRow, now: number): Partial<OrderProgress> {
 }
 
 const reconcilable = (tx: Tx, i: SendIntent): boolean =>
-    i.dispatch !== 'prepared' && i.dispatch !== 'shadow' && tagStillWatched(tx, i) && !(i.dispatch === 'accepted' && i.progress.terminal && i.progress.filled + i.progress.cancelled >= i.order.quantity);
+    i.dispatch !== 'prepared' && i.dispatch !== 'shadow' && tagStillWatched(tx, i) && !(i.dispatch === 'accepted' && i.progress.terminal && accounted(i));
 
-export function applyOrderList(tx: Tx, instanceId: string, input: OrderRow[]): void {
+export function applyOrderList(tx: Tx, instanceId: string, input: OrderRow[], refreshed = false): void {
     // 另一個 instance 的清單：編號不可用，也不代表目前狀態
     if (tx.rt.instanceId !== null && tx.rt.instanceId !== instanceId) return;
     const rows = input.map(r => (r.ref.instanceId === null ? { ...r, ref: { ...r.ref, instanceId } } : r));
@@ -294,8 +307,12 @@ export function applyOrderList(tx: Tx, instanceId: string, input: OrderRow[]): v
             continue;
         }
         if (!matchOrder(tx, key, row.ref, 'tag', instanceId)) continue;
-        addProgress(tx, key, patch);
-        sync(tx, key);
+        // 剛向券商更新過：已終結的、或收盤後仍列為有效的，成交量不會再變，其餘都沒有成交
+        const over = refreshed && tx.now >= ordersOver(i);
+        const vouched = refreshed && (row.terminal || over);
+        if (vouched && patch.terminalKind === 'cancelled') patch.cancelled = Math.max(row.cancelled, row.quantity - row.filled);
+        addProgress(tx, key, over && !row.terminal && !i.progress.reserved ? { ...patch, terminal: true, terminalKind: 'expired' } : patch);
+        sync(tx, key, false, vouched);
     }
 }
 
@@ -365,12 +382,12 @@ export function applyDecision(tx: Tx, key: string, decision: ResolveDecision): v
     sync(tx, key);
 }
 
-/** 當天 14:30 後整股委託不可能還在場上；沒有收到終結回報的也要結案 */
+/** 當天 14:30 後整股委託不可能還在場上；沒有收到終結回報的也要結案。先等伺服器向券商更新清單 */
 export function expireOrders(tx: Tx): void {
     for (const { key } of Object.values(tx.engine.intents)) {
         const i = own(tx.engine.intents, key)!;
         if (i.dispatch !== 'accepted' || i.progress.terminal || i.progress.reserved) continue;
-        if (tx.now < instantOf(taipeiDate(i.preparedAt), ORDERS_OVER)) continue;
+        if (tx.now < ordersOver(i) + EXPIRE_WAIT_MS) continue;
         addProgress(tx, key, { terminal: true, terminalKind: 'expired' });
         sync(tx, key);
     }

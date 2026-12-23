@@ -36,6 +36,8 @@ export const SILENT_MS = 45_000;
 export const LATE_TRADE_MS = 10_000;
 /** 缺口結束後稍等再讀快照：核心只採用缺口結束之後才到的資料 */
 const PRICE_DELAY_MS = 50;
+/** 補判用的快照至少隔這麼久讀一次 */
+const PRICE_GAP_MS = 1_000;
 /** 同一種警告最多多久記一次 */
 const LOG_EVERY_MS = 60_000;
 
@@ -106,6 +108,7 @@ export class Feed {
     private windowStart = 0;
     private stopped = true;
     private proving = false;
+    private provedAt = -Infinity;
     private priceTimer = false;
     private readonly loggedAt = new Map<string, number>();
 
@@ -201,7 +204,7 @@ export class Feed {
         entry.gapFrom = null;
         this.deps.log.info('gapClosed', { kind: 'subscription', code: entry.contract.code, ms: now - from });
         this.deps.step({ type: 'gapClosed', now, contract: entry.contract, gap: { kind: 'subscription', from, to: now } });
-        this.askPrice([entry]);
+        this.askPrice([entry], true);
         this.deps.onGapClosed();
     }
 
@@ -217,7 +220,7 @@ export class Feed {
             this.deps.log.info('gapClosed', { kind, ms: now - from });
             this.deps.step({ type: 'gapClosed', now, contract: null, gap: { kind, from, to: now } });
         }
-        this.askPrice(this.entries.values());
+        this.askPrice(this.entries.values(), true);
         this.deps.onGapClosed();
     }
 
@@ -461,12 +464,19 @@ export class Feed {
         this.sentInWindow += 1;
     }
 
-    private askPrice(entries: Iterable<Entry>): void {
-        const now = this.deps.clock.now();
-        for (const e of entries) if (e.contract.securityType !== 'IND') e.needPrice = now;
+    /** afterGap：只接受現在之後才讀的快照。過時的成交不必：它發生在十秒前，正在讀的快照已包含 */
+    private askPrice(entries: Iterable<Entry>, afterGap = false): void {
+        const { clock } = this.deps;
+        const now = clock.now();
+        for (const e of entries) if (e.contract.securityType !== 'IND' && (afterGap || e.needPrice === null)) e.needPrice = now;
+        this.schedulePrices();
+    }
+
+    private schedulePrices(): void {
         if (this.priceTimer) return;
         this.priceTimer = true;
-        this.deps.clock.after(PRICE_DELAY_MS, () => { this.priceTimer = false; void this.provePrices(); });
+        const { clock } = this.deps;
+        clock.after(Math.max(PRICE_DELAY_MS, this.provedAt + PRICE_GAP_MS - clock.now()), () => { this.priceTimer = false; void this.provePrices(); });
     }
 
     /** 以快照的最新成交價與總量當成一筆成交交給核心；沒有比手上的新，就代表之後沒有成交 */
@@ -479,6 +489,8 @@ export class Feed {
         // 盤外沒有錯過成交
         if (!inWatchHours(askedAt)) { for (const e of due) e.needPrice = null; return; }
         this.proving = true;
+        this.provedAt = askedAt;
+        let stale = false;
         try {
             const today = taipei(askedAt).date;
             for (const s of await client.snapshots(due.map(e => e.contract))) {
@@ -488,8 +500,8 @@ export class Feed {
                 const at = taipeiTimestamp(s.datetime?.slice(0, 10), s.datetime?.slice(11));
                 if (at === null || taipei(at).date !== today || !inWatchHours(at) || !(s.total_volume > 0) || !(s.close > 0)) { e.needPrice = null; continue; }
                 const known = e.trade && taipei(e.trade.at).date === today ? e.trade : null;
-                // 快照比手上的還舊：下次再讀
-                if (known && s.total_volume < known.total) continue;
+                // 快照比手上的還舊：隔一會再讀
+                if (known && s.total_volume < known.total) { stale = true; continue; }
                 const same = known?.total === s.total_volume;
                 const event = {
                     type: 'trade' as const, code: s.code, at: Math.max(at, known?.at ?? 0), close: same ? known!.close : s.close, volume: 0, totalVolume: s.total_volume,
@@ -504,6 +516,8 @@ export class Feed {
             log.warn('priceUnproven', { count: due.length });
         } finally {
             this.proving = false;
+            // 快照太舊，或讀取期間又有新的需求：立即重排。讀不到的等下一次核對
+            if (!this.stopped && (stale || [...this.entries.values()].some(e => e.needPrice !== null && e.needPrice >= askedAt))) this.schedulePrices();
         }
     }
 

@@ -4,7 +4,7 @@ import type { ContractFacts, CoreResult, DraftContext, Failure, PrepareFacts, St
 import type { ConfirmOffer, Gates, IntentKey, Limits, Plan, ReasonCode, ResolvedOrder, SendIntent } from './model';
 import { CONFIRM_TTL_MS, FIRST_BATCH_SCOPE, INFO_FRESH_MS, REASONS } from './model';
 import { browserConflicts, entryBlocked, onGates, onSession, refreshWatch } from './engine';
-import { applyOrderList, applyPositions, markNotSent } from './orders';
+import { accounted, applyOrderList, applyPositions, markNotSent } from './orders';
 import { amountOf, guardRange, resolveOrder, withinGuard } from './pricing';
 import { emptyProgress } from './progress';
 import { closableOf, LOT_SHARES, reservationOf, rowIds, snapshotUnsure } from './quantity';
@@ -55,8 +55,7 @@ function limitBlock(tx: Tx, plan: Plan, order: ResolvedOrder, last: number | nul
 
 type Sized = { kind: 'ok'; lots: number; reduced: boolean } | { kind: 'none' } | { kind: 'ask'; reason: ReasonCode };
 
-/** 刪單回報不含數量：剛終結的委託要等委託清單說明成交與刪除各多少，才知道還剩多少要賣 */
-const LIST_SETTLE_MS = 60_000;
+const UNACCOUNTED_TEXT = '還不知道先前的委託成交多少，不能再送一次。請到委託頁核對：已全部成交就取消這個條件；沒有的話，取消後重新建立';
 
 /** 出場數量：扣除先前已成交的部分，不超過可送量 */
 function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
@@ -71,9 +70,10 @@ function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
     const snap = own(tx.rt.positions, positionId(position));
     // 「全部可賣」曾經送達券商的，再送一次時只補那一次沒賣掉的，不含之後買進的
     const target = quantity !== 'allClosable' ? quantity : prior.find(i => i.dispatch === 'accepted')?.order.quantity ?? null;
-    const unsettled = tx.now - plan.updatedAt < LIST_SETTLE_MS && prior.some(i => i.dispatch === 'accepted' && i.progress.terminalKind === 'cancelled'
-        && i.progress.filled + i.progress.cancelled < i.order.quantity);
-    if (!tx.rt.orders || unsettled) return { kind: 'ask', reason: 'ordersUnreadable' };
+    // 刪單回報不含數量，推定失效也不知道成交多少：委託清單說明之前，再送一次可能多賣
+    const unsettled = plan.reason === 'unknownOutcome' || prior.some(i => i.dispatch === 'accepted' && i.progress.terminalKind === 'cancelled' && !accounted(i));
+    if (unsettled) return { kind: 'ask', reason: 'unknownOutcome' };
+    if (!tx.rt.orders) return { kind: 'ask', reason: 'ordersUnreadable' };
     if (!snap || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
     if (snap.quantity <= 0 || (target !== null && target <= filled)) return { kind: 'none' };
     const available = closableOf(tx.engine, tx.rt, position).available ?? 0;
@@ -304,7 +304,7 @@ export function buildOffer(state: State, planId: string, ctx: DraftContext): { o
     if (sessionBlock(tx, now, facts)) return no('NOT_TRADABLE_NOW');
 
     const size = sizeOf(tx, plan, null);
-    if (size.kind !== 'ok') return no('INSUFFICIENT_POSITION', size.kind === 'ask' ? REASONS[size.reason].text : undefined);
+    if (size.kind !== 'ok') return no('INSUFFICIENT_POSITION', size.kind !== 'ask' ? undefined : size.reason === 'unknownOutcome' ? UNACCOUNTED_TEXT : REASONS[size.reason].text);
     if (size.lots > ctx.limits.lotsPerOrder) return no('LIMIT_EXCEEDED');
     const pf = priceFacts(tx, facts, null, now);
     if (pf.last === null) return no('FEED_UNAVAILABLE');

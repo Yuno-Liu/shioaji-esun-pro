@@ -279,6 +279,8 @@ export interface Plan {
     alert: ReasonCode | null;
     /** 跨日比對參考價用（除權息）；沒有觀察到收盤為 null */
     lastClose: { date: string; price: number } | null;
+    /** 恢復監看後還沒以行情判斷過的缺口，重啟後仍要先問；舊紀錄沒有這個欄位 */
+    unjudgedGap?: { kinds: GapKind[]; from: number; to: number } | null;
 }
 
 // ───────────────────────── 送單與委託狀態 ─────────────────────────
@@ -635,6 +637,7 @@ export type JournalBody =
     | { t: 'reservation'; entry: ReservationEntry }
     | { t: 'extreme'; planId: string; leafId: string; value: number; at: number }
     | { t: 'lastClose'; planId: string; date: string; price: number }
+    | { t: 'unjudgedGap'; planId: string; gap: NonNullable<Plan['unjudgedGap']> | null }
     | { t: 'pauseAll'; on: boolean; reason: ReasonCode }
     | { t: 'entryStopped'; on: boolean; reason: ReasonCode }
     | { t: 'browser'; digest: BrowserDigest }

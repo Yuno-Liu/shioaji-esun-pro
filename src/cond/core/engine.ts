@@ -81,7 +81,8 @@ function holdReason(tx: Tx, plan: Plan): ReasonCode | null {
     const info = own(tx.rt.sessions, plan.contract.code);
     const ref = referenceOk(plan, info);
     // 午夜換日到合約更新之間讀不到是正常的：開盤前維持原狀，開盤後仍讀不到才停
-    const late = !!info && isWeekday(tx.now) && minuteOfDay(tx.now) >= STOCK_OPEN;
+    const since = own(tx.rt.sessionMissing, plan.contract.code);
+    const late = isWeekday(tx.now) && minuteOfDay(tx.now) >= STOCK_OPEN && (!!info || (since !== undefined && tx.now - since >= FEED_DOWN_MS));
     if (ref === false || (ref === null && (late || (plan.status === 'held' && plan.reason === 'referenceChanged')))) return 'referenceChanged';
     if (g && !g.webReachable) return 'webUnreachable';
     if (g && plan.rule.all.some(isTimeLeaf) && Math.abs(g.clockSkewMs ?? 0) > CLOCK_SKEW_MS) return 'clockBad';
@@ -142,7 +143,7 @@ function evaluatePlan(tx: Tx, id: string): void {
     const results = evals.map(e => e.result);
     let crossed: PlanGap | null = null;
     if (gap) {
-        if (evals.some(e => e.level === 'false')) tx.setMem(id, { gap: null });
+        if (evals.some(e => e.level === 'false')) tx.setGap(id, null);
         else if (evals.every(e => e.level === 'true')) crossed = gap;
         else return;
     }
@@ -160,8 +161,8 @@ function fire(tx: Tx, plan: Plan, results: LeafResult[], leafAsk: ReasonCode | n
         tx.move(plan.id, 'needsConfirm', ask);
         return;
     }
+    tx.setGap(plan.id, null);
     tx.setMem(plan.id, {
-        gap: null,
         pending: { attempt: 1, at: tx.now, confirmed: false, triggerPrice: trade?.close ?? null, freshAfter: gap ? gap.to : null },
     });
     tx.effect({ type: 'prepare', planId: plan.id, attempt: 1, priority: plan.action.intent });
@@ -250,6 +251,14 @@ export function onGates(tx: Tx, gates: Gates): void {
         const open = Object.values(tx.engine.intents).some(i => ['prepared', 'dispatchStarted', 'unknown'].includes(i.dispatch) || (i.dispatch === 'accepted' && !i.progress.terminal));
         if (open || inWatchHours(tx.now)) pauseEverything(tx, 'instanceChanged');
     }
+}
+
+/** 開盤後合約資料一直讀不到的商品：剛啟用或剛啟動時稍等，太久才停下（holdReason） */
+function trackSessions(tx: Tx): void {
+    const open = isWeekday(tx.now) && minuteOfDay(tx.now) >= STOCK_OPEN;
+    const codes = open ? tx.livePlans().map(p => p.contract.code).filter(c => !own(tx.rt.sessions, c)) : [];
+    const { sessionMissing: cur } = tx.rt;
+    if (codes.length || Object.keys(cur).length) tx.patch({ sessionMissing: Object.fromEntries(codes.map(c => [c, own(cur, c) ?? tx.now])) });
 }
 
 function expirePlans(tx: Tx): void {
@@ -409,6 +418,7 @@ export function step(state: State, input: CoreInput): CoreResult<Runtime> {
         case 'positions': applyPositions(tx, input.snapshots); break;
         case 'gates': onGates(tx, input.gates); break;
         case 'clock':
+            trackSessions(tx);
             dropStalePending(tx);
             expireOrders(tx);
             recordCloses(tx);
@@ -418,7 +428,7 @@ export function step(state: State, input: CoreInput): CoreResult<Runtime> {
         case 'dispatchResult': applyOutcome(tx, input.intentKey, input.outcome); break;
         case 'cancelProgress': applyCancelProgress(tx, input.cancelKey, input.status); break;
         case 'orderReport': applyReport(tx, input.report); break;
-        case 'orderList': applyOrderList(tx, input.instanceId, input.rows); break;
+        case 'orderList': applyOrderList(tx, input.instanceId, input.rows, input.refreshed); break;
     }
     recheckHolds(tx);
     evaluateAll(tx, null);
@@ -431,6 +441,7 @@ export function step(state: State, input: CoreInput): CoreResult<Runtime> {
 export function recover(state: State, now: number): CoreResult<Runtime> {
     const tx = new Tx(state, now);
     tx.patch({ refusedFrom: now });
+    for (const p of tx.livePlans()) if (p.unjudgedGap) tx.setMem(p.id, { gap: p.unjudgedGap });
     // 啟用時寫到一半：新的已在、舊的還沒取消
     for (const p of tx.livePlans()) {
         if (p.replaces && canPlanMove(tx.plan(p.replaces)?.status ?? 'done', 'cancelled')) tx.move(p.replaces, 'cancelled', 'planChanged');

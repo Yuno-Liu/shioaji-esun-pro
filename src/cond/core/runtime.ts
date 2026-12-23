@@ -80,6 +80,8 @@ export interface Runtime {
     instanceId: string | null;
     quotes: Record<string, Quote>;
     sessions: Record<string, SessionInfo>;
+    /** 開盤後仍沒有合約資料的商品，從何時開始 */
+    sessionMissing: Record<string, number>;
     mem: Record<string, PlanMem>;
     gaps: OpenGap[];
     positions: Record<string, PositionSnapshot>;
@@ -97,7 +99,7 @@ export interface Runtime {
     prunedOn: string | null;
 }
 export const emptyRuntime = (): Runtime => ({
-    gates: null, instanceId: null, quotes: {}, sessions: {}, mem: {}, gaps: [], positions: {}, orders: null,
+    gates: null, instanceId: null, quotes: {}, sessions: {}, sessionMissing: {}, mem: {}, gaps: [], positions: {}, orders: null,
     otherSeen: {}, otherFills: [], orphans: [], refusedFrom: 0, unknownRun: 0, watchedKey: '', prunedOn: null,
 });
 
@@ -164,11 +166,17 @@ export class Tx {
         this.resetVolatile(planId);
         // 全在盤外的缺口沒有錯過任何成交；仍跨到盤中的，結束時會以完整的起訖再記一次
         if (gap.kind !== 'resume' && !inWatchHours(to) && watchMs(gap.from, to) === 0) return;
-        this.setMem(planId, {
-            gap: cur
-                ? { kinds: [...new Set([...cur.kinds, gap.kind])], from: Math.min(cur.from, gap.from), to: Math.max(cur.to, to) }
-                : { kinds: [gap.kind], from: gap.from, to },
-        });
+        this.setGap(planId, cur
+            ? { kinds: [...new Set([...cur.kinds, gap.kind])], from: Math.min(cur.from, gap.from), to: Math.max(cur.to, to) }
+            : { kinds: [gap.kind], from: gap.from, to });
+    }
+
+    /** 恢復監看造成的缺口要落盤：盤外重啟不會另外記缺口，否則隔天開盤就忘了要先問 */
+    setGap(planId: string, gap: PlanGap | null): void {
+        this.setMem(planId, { gap });
+        const saved = this.plan(planId)?.unjudgedGap ?? null;
+        const next = gap?.kinds.includes('resume') ? gap : null;
+        if (JSON.stringify(saved) !== JSON.stringify(next)) this.emit({ t: 'unjudgedGap', planId, gap: next });
     }
 
     /** 不合法的轉移回 false，不產生事件 */
