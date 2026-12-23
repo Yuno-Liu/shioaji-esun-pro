@@ -132,6 +132,25 @@ export function orderText(o: ResolvedOrder): string {
     return `${sideWord(o.side)} ${nameOf(o.contract)} ${fmtInt(o.quantity)} ${unit}・${o.priceType === 'MKT' ? '市價' : `限價 ${priceText(o.price)} 元`}・${TIF_TEXT[o.tif]}`;
 }
 
+export interface GuardRow { key: 'min' | 'max'; label: string; value: string; auto: boolean }
+/** 實際生效的價格範圍；auto：系統自動加上或收窄的，不是使用者填的 */
+export function guardRows({ action, inputGuard }: Pick<Plan, 'action' | 'inputGuard'>, entryGuardPct: number | null): GuardRow[] {
+    const entry = action.intent === 'entry';
+    return (['min', 'max'] as const).map(key => {
+        const label = key === 'min' ? '最低價' : '最高價';
+        const v = action.guard[key];
+        const mine = inputGuard[key];
+        if (v === null) {
+            // 沒有到價條件的進場單：觸發時才依當時的價格算出範圍
+            const near = entryGuardPct === null ? '觸發時的價格附近' : `觸發時的價格${key === 'min' ? '減' : '加'} ${entryGuardPct}%`;
+            return { key, label, value: entry ? `${near}（系統自動加）` : '不限', auto: entry };
+        }
+        const auto = v !== mine;
+        return { key, label, value: `${priceText(v)} 元${!auto ? '' : mine === null ? '（系統自動加）' : `（系統收窄，你填的是 ${priceText(mine)} 元）`}`, auto };
+    });
+}
+export const FLATTEN_ONCE_TEXT = '收盤前出清只會觸發一次：第一個到時間的交易日賣出後就結束，不會每天重複。之後又買進的，要重新設定。';
+
 export function validityText(v: Validity, now: number): string {
     return `有效到 ${whenText(v.endAt, now)}${v.kind === 'today' ? '（只有今天）' : ''}`;
 }
@@ -168,7 +187,7 @@ export type PlanGroup = 'attention' | 'watching' | 'ended';
 
 export function planGroup(v: PlanView): PlanGroup {
     const { plan, intents } = v;
-    if (plan.status === 'needsConfirm') return 'attention';
+    if (plan.status === 'needsConfirm' || plan.alert) return 'attention';
     if (intents.some(i => i.dispatch === 'unknown' || (i.progress.reserved && !i.progress.terminal))) return 'attention';
     if (reasonNeedsAction(plan.reason)) return 'attention';
     return isEnded(plan.status) ? 'ended' : 'watching';

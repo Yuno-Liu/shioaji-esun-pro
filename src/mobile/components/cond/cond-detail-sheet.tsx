@@ -8,7 +8,7 @@
 
 import { useEffect, useState } from 'react';
 import { condApi, condFailureText, type CondFailure } from '../../../cond/client/api';
-import { refreshCond, type CondSnapshot } from '../../../cond/client/store';
+import { applyPlanView, condNow, refreshCond, type CondSnapshot } from '../../../cond/client/store';
 import {
     PLAN_TRANSITIONS, type ApiResponse, type BrowserDigest, type ConfirmOffer, type OrderRow, type PlanView, type ReasonCode, type SendIntent,
 } from '../../../cond/core/model';
@@ -19,14 +19,16 @@ import { InlineNote } from '../../ui/inline-note';
 import { Skeleton } from '../../ui/skeleton';
 import { BottomSheet, SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm, type SlideTone } from '../slide-to-confirm';
-import { ActionNoteView, applied, CheckRow, useCondAction, type CondAction } from './cond-action';
+import { ActionNoteView, applied, CheckRow, useCondAction, type ActionNote, type CondAction } from './cond-action';
 import { openCondWizard } from './cond-link';
+import { cancelNote, cancelPending, cancelText, confirmNote, lastCancel, resumeNote } from './cond-outcome';
 import {
-    actionPriceText, canCancelIntent, candidateText, intentText, isEnded, leafStateText, leafText, nameOf, observedText,
+    actionPriceText, canCancelIntent, candidateText, guardRows, intentText, isEnded, leafStateText, leafText, nameOf, observedText,
     orderText, planStatusText, priceText, reasonNeedsAction, reasonText, rulesText, sideQuantityText, sideWord, validityText, whenText,
 } from './cond-text';
 import * as s from './cond.css';
-import { accountText, conflictBrowsers, isUnknown, SHADOW_TITLE } from './engine-view';
+import { GuardList } from './guard-list';
+import { accountText, conflictBrowsers, engineReady, isUnknown, SHADOW_TITLE } from './engine-view';
 
 type Detail = ApiResponse<'GET /cond/v1/plans/:id'>;
 type Pending =
@@ -51,19 +53,19 @@ function useDetail(id: string, dataAt: number | null) {
     return { detail, failure, reload: () => setNonce(n => n + 1) };
 }
 
-/** 每秒更新的剩餘秒數；逾時為 0 */
+/** 每秒更新的剩餘秒數（依伺服器時間）；逾時為 0 */
 function useCountdown(until: number | null): number {
-    const [now, setNow] = useState(() => Date.now());
+    const [now, setNow] = useState(condNow);
     useEffect(() => {
         if (until === null) return;
-        setNow(Date.now());
-        const t = setInterval(() => setNow(Date.now()), 1_000);
+        setNow(condNow());
+        const t = setInterval(() => setNow(condNow()), 1_000);
         return () => clearInterval(t);
     }, [until]);
     return until === null ? 0 : Math.max(0, Math.ceil((until - now) / 1000));
 }
 
-function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack, onDone, onOffer }: {
+function PendingFooter({ pending, view, action, unknown, blocked, shadow, ready, onBack, onDone, onOffer }: {
     pending: Pending;
     view: PlanView;
     action: CondAction;
@@ -71,6 +73,7 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
     /** 不能送單或恢復的原因 */
     blocked: string | null;
     shadow: boolean;
+    ready: boolean;
     onBack: () => void;
     onDone: () => void;
     onOffer: () => void;
@@ -78,7 +81,8 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
     const { plan } = view;
     const [checked, setChecked] = useState(false);
     const left = useCountdown(pending.kind === 'confirm' ? pending.offer.expiresAt : null);
-    const finish = (text: string) => (v: PlanView) => { onDone(); return applied(text)(v); };
+    const settle = (note: (v: PlanView) => ActionNote) => (v: PlanView) => { onDone(); applyPlanView(v); void refreshCond(); return note(v); };
+    const finish = (text: string) => settle(() => ({ tone: 'info', text }));
     const mustCheck = pending.kind === 'notSent' || pending.kind === 'dismiss' || (pending.kind === 'resume' && plan.reason !== null && reasonNeedsAction(plan.reason));
 
     if (pending.kind === 'cancel') {
@@ -110,7 +114,7 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
             check = mustCheck ? `我知道：${reasonText(plan.reason!)}` : null;
             label = '滑動恢復監看';
             const ack: ReasonCode[] = plan.reason && mustCheck ? [plan.reason] : [];
-            go = () => { void action.run(() => condApi.resume(plan.id, plan.rev, ack), finish('已恢復監看')); };
+            go = () => { void action.run(() => condApi.resume(plan.id, plan.rev, ack), settle(v => resumeNote(v.plan, ready))); };
             break;
         }
         case 'confirm': {
@@ -119,7 +123,15 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
             const o = offer.orders[0];
             label = shadow ? '滑動確認（測試）' : `滑動確認${o ? ` ${sideWord(o.side)} ${o.contract.code}` : '送出'}`;
             if (!shadow && o) tone = o.side === 'Buy' ? 'buy' : 'sell';
-            go = () => { void action.run(() => condApi.confirm(plan.id, offer.confirmDigest), finish(shadow ? '已記錄（測試中，沒有送單）' : '已確認，正在送出'), f => {
+            const before = new Set(view.intents.map(i => i.key));
+            go = () => { void action.run(() => condApi.confirm(plan.id, offer.confirmDigest), settle(v => confirmNote(v, before, shadow)), f => {
+                if (f.kind === 'rejected' && f.code === 'CONFIRM_BLOCKED') {
+                    // 報價已作廢，要重新取得
+                    onDone();
+                    void refreshCond();
+                    const why = f.detail?.reason;
+                    return { tone: 'danger', text: `沒有送出：${typeof why === 'string' ? reasonText(why as ReasonCode) : f.message}` };
+                }
                 if (f.kind === 'rejected' && (f.code === 'CONFIRM_EXPIRED' || f.code === 'REV_CONFLICT')) { onDone(); return { tone: 'warn', text: '價格或內容已經變了，請重新取得報價再確認。' }; }
             }); };
             break;
@@ -128,10 +140,10 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
             text = `刪除這筆委託還沒成交的部分：${orderText(pending.intent.order)}`;
             label = '滑動刪單';
             tone = 'danger';
-            go = () => { void action.run(() => condApi.cancelIntentOrder(plan.id, pending.intent.key), finish('已送出刪單，請看下方委託的結果')); };
+            go = () => { void action.run(() => condApi.cancelIntentOrder(plan.id, pending.intent.key), settle(v => cancelNote(v, pending.intent.key))); };
             break;
         case 'found':
-            text = `確認是這一筆：${candidateText(pending.row, Date.now())}。之後的成交與刪單都會對到它。`;
+            text = `確認是這一筆：${candidateText(pending.row, condNow())}。之後的成交與刪單都會對到它。`;
             label = '滑動確認是這一筆';
             go = () => { void action.run(() => condApi.resolve(plan.id, pending.intent.key, { result: 'found', tradeId: pending.row.ref.tradeId! }), finish('已對上這筆委託')); };
             break;
@@ -143,7 +155,7 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
             go = () => { void action.run(() => condApi.resolve(plan.id, pending.intent.key, { result: 'notSent' }), finish('已結案為沒有送出')); };
             break;
         case 'dismiss':
-            text = `「${pending.browser.label}」最後在 ${whenText(pending.browser.receivedAt, Date.now())} 回報有同一部位的停損停利。如果它其實還在，兩邊可能都會賣出。`;
+            text = `「${pending.browser.label}」最後在 ${whenText(pending.browser.receivedAt, condNow())} 回報有同一部位的停損停利。如果它其實還在，兩邊可能都會賣出。`;
             check = '我已經看過那個瀏覽器，停損停利已不存在';
             label = '滑動確認已不存在';
             tone = 'danger';
@@ -190,9 +202,10 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
         );
     }
 
-    const { plan, leaves, intents } = view;
+    const { plan, leaves, intents, cancels } = view;
     const st = isUnknown(snapshot) ? null : snapshot.status;
-    const now = Date.now();
+    const now = condNow();
+    const ready = unknown || engineReady(st);
     const shadow = st?.send === 'off';
     const ended = isEnded(plan.status);
     const can = (to: 'paused' | 'armed' | 'cancelled') => PLAN_TRANSITIONS[plan.status].includes(to);
@@ -217,14 +230,27 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
             )}
             <ActionNoteView action={action} />
 
+            {plan.alert && (
+                <GroupedSection header='需要你看過' testId='cond-alert'>
+                    <div className={s.item}>
+                        <span className={s.strong}>{reasonText(plan.alert)}</span>
+                        <a className={s.button.plain} href={formatRoute({ name: 'orders' })}>到委託頁核對</a>
+                        <button
+                            type='button' className={s.button.plain} disabled={action.busy || unknown} data-testid='cond-acknowledge'
+                            onClick={() => { void action.run(() => condApi.acknowledge(plan.id, plan.rev), v => { reload(); return applied('已記下你看過了')(v); }); }}
+                        >
+                            我知道了
+                        </button>
+                    </div>
+                </GroupedSection>
+            )}
+
             <GroupedSection>
                 <p className={s.sentence}>{rulesText(plan.rule.all)}，就{plan.onFire === 'ask' ? '先問你，再' : ''}{sideQuantityText(plan.action)}</p>
-                <ValueRow label={unknown ? '上次讀到的狀態' : '狀態'} value={planStatusText(plan)} testId='cond-detail-status' />
+                <ValueRow label={unknown ? '上次讀到的狀態' : '狀態'} value={!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)} testId='cond-detail-status' />
                 {plan.reason && <p className={`${s.item} ${s.strong}`} data-testid='cond-detail-reason'>{reasonText(plan.reason)}</p>}
                 <ValueRow label='出價' value={actionPriceText(plan.action)} />
-                {(plan.action.guard.min !== null || plan.action.guard.max !== null) && (
-                    <ValueRow label='價格範圍' value={`${plan.action.guard.min === null ? '不限' : priceText(plan.action.guard.min)}～${plan.action.guard.max === null ? '不限' : priceText(plan.action.guard.max)} 元`} />
-                )}
+                <GuardList rows={guardRows(plan, st?.limits.entryGuardPct ?? null)} />
                 <ValueRow label='期限' value={validityText(plan.validity, now)} />
                 <ValueRow label='帳戶' value={accountText({ account: plan.account })} />
             </GroupedSection>
@@ -267,33 +293,37 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
             {intents.length > 0 && (
                 <GroupedSection header='送出的委託' testId='cond-detail-intents'>
                     <ul className={s.list}>
-                        {intents.map(i => (
-                            <li key={i.key} className={s.item}>
-                                <span className={s.strong}>{orderText(i.order)}</span>
-                                <span className={s.sub}>{intentText(i)}{i.error ? `：${i.error.message}` : ''}</span>
-                                {canCancelIntent(i) && (
-                                    <button type='button' className={s.button.danger} disabled={action.busy || unknown} onClick={() => setPending({ kind: 'cancelOrder', intent: i })} data-testid='cond-cancel-order'>刪單…</button>
-                                )}
-                                {i.dispatch === 'unknown' && (
-                                    <div className={s.stack} data-testid='cond-unknown-intent'>
-                                        <p className={s.note}>{reasonText('unknownOutcome')}。{candidates.length > 0 ? '下面是可能的委託，內容相同也不一定是它，請核對時間後選一筆：' : '目前沒有找到可能的委託。'}</p>
-                                        {candidates.map((c, n) => (
-                                            <button
-                                                key={c.ref.tradeId ?? n} type='button' className={s.option} disabled={action.busy || unknown || !c.ref.tradeId}
-                                                aria-pressed={pending?.kind === 'found' && pending.row.ref.tradeId === c.ref.tradeId}
-                                                onClick={() => setPending({ kind: 'found', intent: i, row: c })} data-testid='cond-candidate'
-                                            >
-                                                <span>{candidateText(c, now)}</span>
-                                            </button>
-                                        ))}
-                                        <div className={s.buttonRow}>
-                                            <a className={s.button.plain} href={formatRoute({ name: 'orders' })}>到委託頁核對</a>
-                                            <button type='button' className={s.button.plain} disabled={action.busy || unknown} onClick={() => setPending({ kind: 'notSent', intent: i })} data-testid='cond-not-sent'>沒有送出…</button>
+                        {intents.map(i => {
+                            const last = lastCancel(cancels, i.key);
+                            return (
+                                <li key={i.key} className={s.item}>
+                                    <span className={s.strong}>{orderText(i.order)}</span>
+                                    <span className={s.sub}>{intentText(i)}{i.error ? `：${i.error.message}` : ''}</span>
+                                    {last && !(last.status === 'confirmed' && i.progress.terminal) && <span className={s.strong} data-testid='cond-cancel-state'>{cancelText(last)}</span>}
+                                    {canCancelIntent(i) && !cancelPending(last) && (
+                                        <button type='button' className={s.button.danger} disabled={action.busy || unknown} onClick={() => setPending({ kind: 'cancelOrder', intent: i })} data-testid='cond-cancel-order'>刪單…</button>
+                                    )}
+                                    {i.dispatch === 'unknown' && (
+                                        <div className={s.stack} data-testid='cond-unknown-intent'>
+                                            <p className={s.note}>{reasonText('unknownOutcome')}。{candidates.length > 0 ? '下面是可能的委託，內容相同也不一定是它，請核對時間後選一筆：' : '目前沒有找到可能的委託。'}</p>
+                                            {candidates.map((c, n) => (
+                                                <button
+                                                    key={c.ref.tradeId ?? n} type='button' className={s.option} disabled={action.busy || unknown || !c.ref.tradeId}
+                                                    aria-pressed={pending?.kind === 'found' && pending.row.ref.tradeId === c.ref.tradeId}
+                                                    onClick={() => setPending({ kind: 'found', intent: i, row: c })} data-testid='cond-candidate'
+                                                >
+                                                    <span>{candidateText(c, now)}</span>
+                                                </button>
+                                            ))}
+                                            <div className={s.buttonRow}>
+                                                <a className={s.button.plain} href={formatRoute({ name: 'orders' })}>到委託頁核對</a>
+                                                <button type='button' className={s.button.plain} disabled={action.busy || unknown} onClick={() => setPending({ kind: 'notSent', intent: i })} data-testid='cond-not-sent'>沒有送出…</button>
+                                            </div>
                                         </div>
-                                    </div>
-                                )}
-                            </li>
-                        ))}
+                                    )}
+                                </li>
+                            );
+                        })}
                     </ul>
                 </GroupedSection>
             )}
@@ -323,7 +353,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
                         ? (
                             <PendingFooter
                                 key={`${pending.kind}:${pending.kind === 'found' ? pending.row.ref.tradeId : pending.kind === 'dismiss' ? pending.browser.clientId : ''}`}
-                                pending={pending} view={view} action={action} unknown={unknown} blocked={blocked} shadow={shadow}
+                                pending={pending} view={view} action={action} unknown={unknown} blocked={blocked} shadow={shadow} ready={ready}
                                 onBack={() => setPending(null)} onDone={() => { setPending(null); reload(); }} onOffer={getOffer}
                             />
                         )

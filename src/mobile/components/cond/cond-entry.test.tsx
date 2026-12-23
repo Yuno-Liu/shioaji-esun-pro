@@ -31,13 +31,13 @@ const entries = () => createElement('div', null,
     createElement(CondCloseNote, { code: '2330' }));
 
 it('沒有部署伺服器：三個入口都不顯示；連上後才出現', async () => {
-    publishCondLink({ attention: 1, unknown: false, counts: { 2330: 2 } });
+    publishCondLink({ attention: 1, unknown: false, counts: { 2330: { watching: 2, other: 0 } } });
     await render(entries());
     expect(tree.root.findAll(n => typeof n.type === 'string')).toHaveLength(1);
     await act(async () => noteEngineContact());
     expect(all('trade-cond')).toHaveLength(1);
     expect(all('position-cond')).toHaveLength(1);
-    expect(text(all('position-close-cond')[0]!)).toContain('有 2 個條件單');
+    expect(text(all('position-close-cond')[0]!)).toContain('有 2 個條件單監看中');
 });
 
 it('持倉：帶入商品、停損停利、帳戶 key', async () => {
@@ -61,11 +61,18 @@ it.each([
 
 it('交易頁：已有的筆數、期貨的說明、指數不顯示；狀態未知時不顯示舊筆數', async () => {
     noteEngineContact();
-    publishCondLink({ attention: 0, unknown: false, counts: { 2330: 2 } });
+    publishCondLink({ attention: 0, unknown: false, counts: { 2330: { watching: 2, other: 0 } } });
     await render(entries());
-    expect(text(all('trade-cond')[0]!)).toContain('已有 2 個');
-    await act(async () => publishCondLink({ attention: 0, unknown: true, counts: { 2330: 2 } }));
-    expect(text(all('trade-cond')[0]!)).not.toContain('已有');
+    expect(text(all('trade-cond')[0]!)).toContain('2 個條件單監看中');
+    await act(async () => publishCondLink({ attention: 0, unknown: false, counts: { 2330: { watching: 1, other: 2 } } }));
+    for (const id of ['trade-cond', 'position-close-cond']) expect(text(all(id)[0]!)).toContain('1 個條件單監看中，另有 2 個沒有在監看');
+    await act(async () => publishCondLink({ attention: 0, unknown: false, counts: { 2330: { watching: 0, other: 1 } } }));
+    for (const id of ['trade-cond', 'position-close-cond']) {
+        expect(text(all(id)[0]!)).toContain('1 個條件單沒有在監看');
+        expect(text(all(id)[0]!)).not.toContain('監看中');
+    }
+    await act(async () => publishCondLink({ attention: 0, unknown: true, counts: { 2330: { watching: 2, other: 0 } } }));
+    expect(text(all('trade-cond')[0]!)).not.toContain('個條件單');
     expect(text(all('position-close-cond')[0]!)).toContain('不知道');
     await act(async () => tree.update(createElement(CondTradeEntry, { contract: { ...INFO, security_type: 'FUT' } })));
     await act(async () => { tree.root.findByType('button').props.onClick(); });

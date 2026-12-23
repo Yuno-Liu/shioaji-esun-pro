@@ -23,7 +23,7 @@
 
 import { ChevronDown, createLucideIcon, Lock, LockOpen } from 'lucide-react';
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { lockPauseText, useLockPause } from '../../cond/client/risk-lease';
+import { lockPauseText, lockPauseWarns, useLockPause } from '../../cond/client/risk-lease';
 import { useAccounts } from '../../lib/account-store';
 import { useContract } from '../../lib/contracts-cache';
 import { getEsunStreamStatus } from '../../lib/esun/stream';
@@ -212,7 +212,7 @@ export function StatusBar() {
     const resume = useResumeGate();
     const risk = useRiskSettings();
     const lockPause = useLockPause();
-    const pauseFailed = risk.locked && lockPause.phase === 'failed' && lockPause.known;
+    const notPaused = risk.locked && lockPauseWarns(lockPause);
     const accounts = useAccounts();
     const ui = useMobileUi();
     const priv = usePrivacyMode();
@@ -294,7 +294,7 @@ export function StatusBar() {
                     type='button'
                     className={styles.risk}
                     onClick={() => (risk.locked ? setSheet('unlock') : setRiskSettings({ locked: true }))}
-                    aria-label={pauseFailed ? '已鎖單，但伺服器條件單尚未暫停，點擊查看或解除' : risk.locked ? '已鎖單，點擊解除' : '風控：點擊立即鎖單'}
+                    aria-label={notPaused ? `已鎖單，但伺服器條件單${lockPause.phase === 'resumed' ? '目前沒有暫停' : '尚未暫停'}，點擊查看或解除` : risk.locked ? '已鎖單，點擊解除' : '風控：點擊立即鎖單'}
                     data-testid='status-risk'
                     data-locked={risk.locked ? 'true' : 'false'}
                 >
@@ -302,7 +302,7 @@ export function StatusBar() {
                         ? (
                             <span className={`${styles.riskLocked} ${fill.danger.strong}`}>
                                 <Lock size={14} strokeWidth={2.25} aria-hidden='true' focusable='false' />
-                                {pauseFailed ? '已鎖單！' : '已鎖單'}
+                                {notPaused ? '已鎖單！' : '已鎖單'}
                             </span>
                         )
                         : (

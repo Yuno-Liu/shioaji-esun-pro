@@ -12,7 +12,7 @@ import {
 import { tickSizeFor } from '../../../lib/utils/ticksize';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtInt } from '../../lib/num-format';
-import { addDays, isWeekend, priceText, taipeiDate, taipeiEpoch, taipeiTime } from './cond-text';
+import { addDays, FLATTEN_ONCE_TEXT, isWeekend, priceText, taipeiDate, taipeiEpoch, taipeiTime } from './cond-text';
 
 export type Purpose = 'entry' | 'exit' | 'flatten' | 'custom';
 export type BatchKind = 'price' | 'changePct' | 'bookLevel' | 'bookDrop' | 'bookRatio' | 'dayExtreme' | 'dayVolume' | 'atTime' | 'flatten';
@@ -143,7 +143,7 @@ export const LEAF_SPECS: Readonly<Record<BatchKind, LeafSpec>> = {
     },
     flatten: {
         title: '收盤前出清',
-        about: '每天到了這個時間，把這檔股票賣掉。',
+        about: '到了這個時間，把這檔股票賣掉。只會觸發一次。',
         example: '例：設 13:20，時間一到就把可賣的張數全部賣出。13:25 之後不收市價單，會改用跌停價掛出。',
         fields: [{ key: 'time', type: 'time', label: '時間' }],
         defaults: { time: '13:20' },
@@ -300,8 +300,9 @@ export function formFromPlan(plan: Plan): WizardForm | null {
         ticks: p.kind === 'limitOffset' ? String(Math.abs(p.ticks)) : '2',
         base: p.kind === 'limitOffset' ? p.base : 'trigger',
         fixed: p.kind === 'fixed' ? String(p.price) : '',
-        min: a.guard.min === null ? '' : String(a.guard.min),
-        max: a.guard.max === null ? '' : String(a.guard.max),
+        // action.guard 含系統自動加上的範圍，只帶回使用者自己填的
+        min: plan.inputGuard.min === null ? '' : String(plan.inputGuard.min),
+        max: plan.inputGuard.max === null ? '' : String(plan.inputGuard.max),
         onFire: plan.onFire,
         validity: plan.validity.kind,
         date: taipeiDate(plan.validity.endAt),
@@ -458,6 +459,7 @@ export function hints(form: WizardForm, step: Step, ctx: CheckContext): string[]
     }
     if (step === 'validity' && (form.validity === 'date' && form.date > taipeiDate(ctx.now))) {
         out.push('跨日的條件遇到除權息（參考價改變）會先停住，要你打開 App 確認價位才會繼續，這段時間沒有保護。');
+        if (form.leaves.some(l => l.kind === 'flatten')) out.push(FLATTEN_ONCE_TEXT);
     }
     return out;
 }

@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { condApi, condFailureText, type CondFailure } from '../../../cond/client/api';
 import { pinPlanQuotes } from '../../../cond/client/pin-quotes';
-import { refreshCond } from '../../../cond/client/store';
+import { condNow, refreshCond } from '../../../cond/client/store';
 import type { ApiResponse, PlanInput, WarningCode } from '../../../cond/core/model';
 import { fmtInt } from '../../lib/num-format';
 import { taipeiClock } from '../../lib/taipei-clock';
@@ -17,8 +17,9 @@ import { Skeleton } from '../../ui/skeleton';
 import { SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm } from '../slide-to-confirm';
 import { CheckRow, UNSURE_TEXT, type ActionNote } from './cond-action';
-import { leafStateText, leafText, observedText, orderText, reasonText, validityText } from './cond-text';
+import { FLATTEN_ONCE_TEXT, guardRows, leafStateText, leafText, observedText, orderText, reasonText, validityText } from './cond-text';
 import * as s from './cond.css';
+import { GuardList } from './guard-list';
 import { SHADOW_TITLE, warningText } from './engine-view';
 
 type Draft = ApiResponse<'POST /cond/v1/drafts'>;
@@ -28,10 +29,13 @@ const REDRAFT: ReadonlySet<string> = new Set(['DRAFT_EXPIRED', 'DIGEST_MISMATCH'
 export const REDRAFT_TEXT = '內容已更新，請重新看過再確認。';
 export const NOT_ARMED_TEXT = '已重新讀取：這個條件還沒有啟用。確認內容後可以再滑一次。';
 
-export function WizardPreview({ input, replaces, shadow, blocked, onBack, onArmed, onBusy }: {
+export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, blocked, onBack, onArmed, onBusy }: {
     input: PlanInput;
     replaces: string | null;
     shadow: boolean;
+    /** 啟用後不會馬上開始監看的原因（全部暫停中、尚未就緒） */
+    idle: string | null;
+    entryGuardPct: number | null;
     /** 目前不能啟用的原因（例如連不到伺服器） */
     blocked: string | null;
     onBack: () => void;
@@ -63,7 +67,7 @@ export function WizardPreview({ input, replaces, shadow, blocked, onBack, onArme
             if (abort.signal.aborted) return;
             if (!r.ok) { setFailure(r.failure); return; }
             setDraft(r.value);
-            setExpired(r.value.expiresAt <= Date.now());
+            setExpired(r.value.expiresAt <= condNow());
             setResetKey(k => k + 1);
         });
         return () => abort.abort();
@@ -72,7 +76,7 @@ export function WizardPreview({ input, replaces, shadow, blocked, onBack, onArme
     const expiresAt = draft?.expiresAt ?? null;
     useEffect(() => {
         if (expiresAt === null) return;
-        const t = setTimeout(() => setExpired(true), Math.max(0, expiresAt - Date.now()));
+        const t = setTimeout(() => setExpired(true), Math.max(0, expiresAt - condNow()));
         return () => clearTimeout(t);
     }, [expiresAt]);
 
@@ -169,7 +173,8 @@ export function WizardPreview({ input, replaces, shadow, blocked, onBack, onArme
 
     const { plan } = preview;
     const missing = preview.warnings.filter(w => !acks.has(w)).length;
-    const now = Date.now();
+    const now = condNow();
+    const rows = guardRows(plan, entryGuardPct);
     const reason = phase === 'sending' ? '啟用中…'
         : phase === 'checking' ? '正在重新讀取目前狀態…'
             : phase === 'unsure' ? '還不知道有沒有啟用，請先重新讀取'
@@ -185,6 +190,7 @@ export function WizardPreview({ input, replaces, shadow, blocked, onBack, onArme
                     {preview.orders.map((o, i) => <li key={i} className={`${s.item} ${s.strong}`}>{orderText(o)}</li>)}
                     {preview.orders.length === 0 && <li className={`${s.item} ${s.sub}`}>目前沒有可以送出的數量</li>}
                 </ul>
+                <GuardList rows={rows} />
                 <ValueRow label={plan.action.side === 'Buy' ? '最多花費' : '最低收回'} value={preview.worstAmount === null ? '無法估計' : `${fmtInt(Math.round(preview.worstAmount))} 元`} testId='cond-worst' />
                 {preview.closable && <ValueRow label='目前可賣' value={preview.closable.available === null ? '讀不到庫存' : `${fmtInt(Math.floor(preview.closable.available / 1000))} 張`} />}
                 <ValueRow label='觸發後' value={plan.onFire === 'ask' ? '先問我' : '直接送單'} />
@@ -217,14 +223,16 @@ export function WizardPreview({ input, replaces, shadow, blocked, onBack, onArme
                     ))}
                 </GroupedSection>
             )}
+            {plan.validity.kind === 'date' && plan.rule.all.some(l => l.kind === 'flatten') && <InlineNote tone='warn' testId='cond-preview-once'>{FLATTEN_ONCE_TEXT}</InlineNote>}
             <p className={s.note}>條件由家裡的電腦監看，手機關掉也有效；電腦關機、睡眠或斷網時不會動作。{replaces ? '啟用後會取代原本的條件。' : ''}</p>
             <SheetFooter>
                 <div className={s.stack}>
                     {shadow && <InlineNote tone='warn' testId='cond-preview-shadow'>{SHADOW_TITLE}</InlineNote>}
+                    {idle && <InlineNote tone='warn' role='status' testId='cond-preview-idle'>{idle}</InlineNote>}
                     {noteView}
                     {expired && phase === 'idle' && !blocked && <button type='button' className={s.button.primary} onClick={() => { setNote(null); load(true); }} data-testid='cond-redraft'>重新取得預覽</button>}
                     <SlideToConfirm
-                        label={shadow ? '滑動啟用（測試）' : replaces ? '滑動啟用新的條件' : '滑動啟用'}
+                        label={idle ? '滑動啟用（先不監看）' : shadow ? '滑動啟用（測試）' : replaces ? '滑動啟用新的條件' : '滑動啟用'}
                         tone={shadow ? 'neutral' : plan.action.side === 'Buy' ? 'buy' : 'sell'} testId='cond-arm-slide'
                         disabled={reason !== null} disabledReason={reason} resetKey={resetKey} onConfirm={() => { void arm(); }}
                     />
