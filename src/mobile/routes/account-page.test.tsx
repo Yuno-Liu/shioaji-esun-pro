@@ -295,7 +295,8 @@ describe('AccountPage risk controls', () => {
     it('shows that the lock only applies to this device, including the desktop web page in the same browser', async () => {
         await render();
         const note = textOf(byTestId('risk-device-only'));
-        expect(note).toContain('此鎖定只對本裝置有效');
+        expect(note).toContain('新單鎖定只對本裝置有效');
+        expect(note).toContain('伺服器條件單會一併暫停');
         // sj-pro-risk 是同源 localStorage：同一瀏覽器的桌面網頁版共用，不能宣稱「不會同步到桌面」
         expect(note).toContain('同一瀏覽器開啟的桌面網頁版也會套用');
         expect(note).not.toContain('不會同步到桌面');

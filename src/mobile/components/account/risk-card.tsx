@@ -3,10 +3,14 @@
 // 一鍵鎖單、單筆上限、當日虧損上限。「手動下單確認」在手機版一律鎖定開啟、不可關閉（R4）；
 // 這裡**不寫入** confirmManualOrders：它在與桌面共用的 sj-pro-risk 裡，由 src/mobile/start.ts 的 pinManualOrderConfirm()
 // 在手機啟動時設為開啟並維持（同一瀏覽器開啟的桌面網頁版也會因此開啟）。
-// 鎖定同樣存在這個瀏覽器的 sj-pro-risk：同一瀏覽器的桌面網頁版也會套用，不跨裝置、沒有伺服器端總開關（§10.6）。
+// 鎖定同樣存在這個瀏覽器的 sj-pro-risk：同一瀏覽器的桌面網頁版也會套用，不跨裝置（§10.6）。
+// 鎖單時伺服器條件單會一併暫停（cond/client/risk-lease.ts），這裡顯示結果；解鎖不會自動恢復。
+// 當日虧損上限只擋新單、平倉照常，所以不會暫停伺服器條件單（全部暫停會連停損一起停）。
 
 import { Lock, LockOpen } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { engineSeen } from '../../../cond/client/engine-link';
+import { lockPauseText, useLockPause } from '../../../cond/client/risk-lease';
 import { usePrivacyMoney } from '../../../lib/privacy';
 import { setRiskSettings, useRiskSettings } from '../../../lib/risk';
 import { BottomSheet } from '../bottom-sheet';
@@ -79,7 +83,7 @@ function LimitInput({ label, hint, value, onCommit, masked, testId }: {
 function RiskUnlockSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
     return (
         <BottomSheet open={open} onClose={onClose} title='解除鎖單' testId='account-risk-unlock-sheet'>
-            <p className={styles.note}>解除後可以再下新單。此鎖定只對本裝置（這個瀏覽器）有效，不會影響桌面或其他裝置。</p>
+            <p className={styles.note}>解除後可以再下新單。新單鎖定只對本裝置（這個瀏覽器）有效，不會影響桌面或其他裝置；伺服器條件單在鎖單時一併暫停，解除後不會自動恢復。</p>
             <div className={styles.actions}>
                 <SlideToConfirm
                     label='滑動解除鎖單'
@@ -98,6 +102,7 @@ function RiskUnlockSheet({ open, onClose }: { open: boolean; onClose: () => void
 export function RiskCard() {
     const risk = useRiskSettings();
     const privMoney = usePrivacyMoney();
+    const serverPause = lockPauseText(useLockPause());
     const [unlockOpen, setUnlockOpen] = useState(false);
     useEffect(() => { if (!risk.locked) setUnlockOpen(false); }, [risk.locked]);
 
@@ -112,6 +117,7 @@ export function RiskCard() {
                     <LockOpen size={18} aria-hidden='true' /> 未鎖單
                 </div>
             )}
+            {risk.locked && serverPause && <p className={styles.note} role='status' data-testid='risk-server-pause'>{serverPause}</p>}
             <div className={styles.actions}>
                 {risk.locked ? (
                     <button type='button' className={controls.button.neutral} onClick={() => setUnlockOpen(true)} data-testid='risk-unlock'>解除鎖單…</button>
@@ -120,7 +126,7 @@ export function RiskCard() {
                 )}
             </div>
             <p className={styles.deviceOnly} data-testid='risk-device-only'>
-                此鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用）；不會同步到其他裝置或其他瀏覽器，也沒有伺服器端總開關。
+                新單鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用），不會同步到其他裝置或其他瀏覽器；伺服器條件單會一併暫停，解除鎖單後不會自動恢復。
             </p>
 
             <div className={styles.settingRow}>
@@ -140,7 +146,7 @@ export function RiskCard() {
             />
             <LimitInput
                 label='當日虧損上限（元）'
-                hint={privMoney ? '關閉遮蔽金額後可編輯' : '0＝不限制；達上限後封鎖新單'}
+                hint={privMoney ? '關閉遮蔽金額後可編輯' : `0＝不限制；達上限後封鎖新單${engineSeen() ? '，不影響伺服器條件單' : ''}`}
                 value={risk.maxDailyLoss}
                 masked={privMoney}
                 onCommit={v => setRiskSettings({ maxDailyLoss: v })}
