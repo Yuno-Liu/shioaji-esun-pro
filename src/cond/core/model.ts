@@ -273,6 +273,10 @@ export interface Plan {
     digest: string;
     createdAt: number;
     updatedAt: number;
+    /** 使用者自己填的價格範圍；action.guard 可能是系統自動加上的，修改時只帶回這一份 */
+    inputGuard: PriceGuard;
+    /** 結束後才發生、需要使用者看過的事（例如判定未送出的委託後來出現）；按「我知道了」後清除 */
+    alert: ReasonCode | null;
     /** 跨日比對參考價用（除權息）；沒有觀察到收盤為 null */
     lastClose: { date: string; price: number } | null;
 }
@@ -526,6 +530,7 @@ export type CoreCommand =
     | { op: 'pause' | 'resume' | 'cancel'; planId: string }
     | { op: 'confirm'; planId: string }
     | { op: 'cancelOrder'; intentKey: IntentKey }
+    | { op: 'acknowledge'; planId: string }
     | { op: 'resolve'; intentKey: IntentKey; decision: ResolveDecision }
     | { op: 'pauseAll' | 'resumeAll'; reason: ReasonCode }
     | { op: 'browser'; digest: BrowserDigest }
@@ -636,6 +641,8 @@ export type JournalBody =
     | { t: 'browserDismissed'; clientId: string }
     /** 清除早已結束且沒有不明委託的條件與 intent；歷程仍在 journal */
     | { t: 'pruned'; planIds: string[] }
+    /** null：使用者已看過 */
+    | { t: 'alert'; planId: string; reason: ReasonCode | null }
     | { t: 'note'; planId: string | null; reason: ReasonCode };
 
 /** 一行一筆；crc 涵蓋其餘欄位 */
@@ -702,6 +709,7 @@ export const REASONS = {
     ordersUnreadable: { text: '讀不到委託清單，沒有自動送出', needsAction: true },
     positionUnknown: { text: '讀不到庫存，無法確認可賣數量', needsAction: true },
     exitNotSent: { text: '出場單沒有送出，部位可能沒有保護', needsAction: true },
+    exitUnfilled: { text: '出場單沒有全部成交，剩餘的部位沒有保護；請確認是否再送一次', needsAction: true },
     exitRefused: { text: '出場單被拒絕，部位可能沒有保護', needsAction: true },
     unknownOutcome: { text: '委託可能已成立，請先核對；系統不會重送', needsAction: true },
     lateOrderFound: { text: '先前結案為沒有送出的委託後來出現了，請核對', needsAction: true },
@@ -765,6 +773,8 @@ export const API_ERRORS = {
     FEATURE_NOT_ENABLED: { http: 422, text: '這個功能尚未開放' },
     LIMIT_EXCEEDED: { http: 422, text: '超過上限' },
     INSUFFICIENT_POSITION: { http: 422, text: '可賣數量不足' },
+    /** detail.reason 是 ReasonCode；條件仍停在待確認 */
+    CONFIRM_BLOCKED: { http: 422, text: '沒有送出，請看原因後再確認' },
     NOT_TRADABLE_NOW: { http: 422, text: '目前時段不能送出' },
     SAFE_MODE: { http: 503, text: '引擎狀態異常，只能查看' },
     FEED_UNAVAILABLE: { http: 503, text: '行情尚未就緒' },
@@ -804,6 +814,10 @@ export interface AccountView { account: AccountRef; env: Env | null; usable: boo
 
 export interface EngineStatus {
     rev: number;
+    /** 伺服器時間；畫面用來校正手機時鐘 */
+    now: number;
+    /** 啟動對帳與行情都就緒、正在判斷條件；false 時不可顯示成監看中 */
+    ready: boolean;
     version: string;
     schema: typeof SCHEMA_VERSION;
     send: SendMode;
@@ -832,6 +846,7 @@ export interface PlanView {
     plan: Plan;
     leaves: LeafResult[];
     intents: SendIntent[];
+    cancels: CancelIntent[];
 }
 export interface HistoryItem { seq: number; at: number; planId: string | null; text: string; reason: ReasonCode | null }
 
@@ -873,6 +888,8 @@ export interface ApiRoutes {
     'POST /cond/v1/plans/:id/cancel': { req: { rev: number }; res: PlanView };
     'POST /cond/v1/plans/:id/confirm-offer': { req: { rev: number }; res: ConfirmOffer };
     'POST /cond/v1/plans/:id/confirm': { req: { confirmDigest: string }; res: PlanView };
+    /** 清除 plan.alert */
+    'POST /cond/v1/plans/:id/acknowledge': { req: { rev: number }; res: PlanView };
     'POST /cond/v1/plans/:id/resolve': { req: { intentKey: IntentKey; decision: ResolveDecision }; res: PlanView };
     /** 刪除引擎送出且仍在場上的委託 */
     'POST /cond/v1/plans/:id/cancel-order': { req: { intentKey: IntentKey }; res: PlanView };
@@ -881,7 +898,7 @@ export interface ApiRoutes {
     'POST /cond/v1/resume-all': { req: { rev: number }; res: { rev: number; resumed: number } };
     'POST /cond/v1/leases': {
         req: { clientId: string; label: string; locked: boolean; entryBlocked: boolean; exits: BrowserExit[] | null };
-        res: { leaseUntil: number; watched: ContractRef[]; engineExits: PositionKey[]; conflicts: string[] };
+        res: { leaseUntil: number; watched: ContractRef[]; engineExits: PositionKey[]; conflicts: string[]; pausedAll: boolean; safeMode: boolean };
     };
     /** 使用者確認那個瀏覽器的停損停利已不存在 */
     'POST /cond/v1/browsers/:id/dismiss': { req: Empty; res: { rev: number } };
