@@ -292,6 +292,15 @@ describe('平倉與玉山環境切換（CRITICAL-1／CRITICAL-2；round 3 只擋
     });
 });
 
+describe('股數可能還沒扣掉剛才成交的持倉（上游 stock-holdings doubtful）', () => {
+    it('單筆仍可平倉（只提醒），批次不列入', () => {
+        const p = stockPos({ doubtful: 1000 });
+        expect(typeof closePlanFor(p, stk2330)).toBe('object');
+        expect(batchSelectReason(p, stk2330)).toMatch(/核對數量/);
+        expect(batchSelectReason(stockPos({}), stk2330)).toBeNull();
+    });
+});
+
 describe('待對帳的持倉不平倉（上游 v0.1.62 reconcileReason；同桌面 blockIfReconciling）', () => {
     const plan = (over = {}) => closePlanFor(stockPos(over), stk2330) as ClosePlan;
 

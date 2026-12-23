@@ -45,7 +45,7 @@ import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib
 import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
 import { usePrivacyMode } from '../../lib/privacy';
-import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
+import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
 import { CANCEL_WAIT_MS, CANCEL_WAITING_NOTICE, cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
@@ -361,7 +361,7 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
     const sideText = trade.order.action === 'Buy' ? '買' : '賣';
     const time = orderTimeText(trade.status.order_ts);
     const reservation = esunReservationText(meta);
-    const ordNo = trade.order.ordno || trade.order.seqno;
+    const ordNo = shownOrderNo(trade.order);
     const progress = fillProgress(trade);
     const avg = avgFillText(trade);
     const message = orderMessageText(trade);

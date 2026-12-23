@@ -121,6 +121,23 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 ## 同步紀錄
 
+### 2026-12-23 第二次（上游 69 個提交：賣出後持倉回舊股數、部分成交後刪單、自選清單寫入確認、走勢參考價、指數與期權標誌）
+
+- 上游 `ca06fdf1`（前次為 `c88a5191`），4 個衝突檔，都是兩邊修改並存：`bottom-dock-positions.tsx`（`esun.toggle` 與 `doubtful` 標示）、`use-watchlist.ts`（`removeSymbol` 仍回傳成功與否）、`order-status-label.test.ts`、`trigger-engine.ts`（匯入）。
+- **這次新增的 fork 接點**（下次合併要保留）：
+  - `src/lib/stock-holdings.ts` `settleStockRows` 的 `trim`：玉山帳戶只標 `doubtful`、不減股數，停損張數照券商顯示的股數。玉山重新登入期間可能漏收成交，`mat_qty` 是單筆還是累計、庫存多久反映成交也還沒有實測；真的股數被當成舊的扣掉，停損會少賣。確認後才考慮拿掉。
+  - `src/lib/trading-state.ts`：
+    - `applyDeal` 記玉山成交時用回報自己的 id 當 key（「已含在快照」的成交共用 `:agg` 序號，第二筆會被當成重複）。
+    - 玉山重新登入（`accountsChanged`）先呼叫 `stockDealsMissed()`。
+    - 玉山補讀失敗、下一次已排好時不提出 `query-failed`；再失敗才提出。
+- **全平**：上游以股票代號計算刪單期間成交的股數。同一檔同時有現股與信用部位時 `planFlatten` 本來就略過，所以不會混算。股票全平會先多讀一次持倉當基準。
+- **手機版跟進**：
+  - 持倉可能還沒扣掉成交時標「待對帳」，單筆平倉提醒先核對，批次平倉不列入。
+  - 還沒有書號（全 0 或與 id 相同）時不顯示成書號。
+  - 加入／移出自選沒有收到結果時寫「結果未確認」，不說失敗。
+  - 部分成交後結束的委託寫「成交 n／m，其餘已取消」；券源 0 寫「0（或沒有查到）」。
+- **部署**：`SHIOAJI_VERSION`、`server/`、`deploy/`、`Dockerfile`、compose 都沒有改，只需要重建 web。
+
 ### 2026-12-23（上游 270 個提交，Sinotrade v0.1.67：沒收到回覆的委託改為「結果不確定」、流量用完的說明、環境未知時不送單、Windows 安裝程式）
 
 - 上游 `e68d8207`（前次為 `3fcd0c2d`），11 個衝突檔，解法已由 rerere 記錄。

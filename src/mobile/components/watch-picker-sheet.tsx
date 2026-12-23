@@ -19,6 +19,7 @@ import { useEffect, useState } from 'react';
 import { addWatchlistContracts, removeWatchlistContracts, type ServerWatchlist } from '../../lib/shioaji';
 import { notify } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
+import { watchlistDoubt } from '../../lib/watchlist-confirm';
 import { emitWatchlistChanged } from '../../lib/watchlist-sync';
 import { rowKeyOf } from '../lib/product-key';
 import { orderLists } from '../lib/watch-list-order';
@@ -41,7 +42,8 @@ export interface PickChange {
 export interface PickResult {
     added: number;
     removed: number;
-    failed: { name: string; add: boolean; reason: string }[];
+    /** unsure：送出了但沒有收到結果（可能已寫入），不說成失敗 */
+    failed: { name: string; add: boolean; reason: string; unsure?: boolean }[];
 }
 
 const errText = (e: unknown) => (e instanceof Error && e.message ? e.message : '請稍後再試');
@@ -78,7 +80,7 @@ export async function applyWatchPicks(
             if (c.add) result.added++;
             else result.removed++;
         } catch (e) {
-            result.failed.push({ name: c.list.name, add: c.add, reason: errText(e) });
+            result.failed.push({ name: c.list.name, add: c.add, reason: errText(e), ...(watchlistDoubt(e) === 'unconfirmed' ? { unsure: true } : {}) });
         }
     }
     if (others.length || result.failed.length) emitWatchlistChanged({ source: 'user' });
@@ -89,7 +91,7 @@ export async function applyWatchPicks(
 export function pickSummary(what: string, r: PickResult): { kind: 'ok' | 'err'; title: string; body: string } {
     const done = [r.added ? `已加入 ${r.added} 個清單` : '', r.removed ? `移出 ${r.removed} 個清單` : ''].filter(Boolean).join('、');
     if (!r.failed.length) return { kind: 'ok', title: '自選已更新', body: `${what}：${done}` };
-    const fails = r.failed.map(f => `「${f.name}」${f.add ? '加入' : '移出'}失敗：${f.reason}`).join('；');
+    const fails = r.failed.map(f => `「${f.name}」${f.add ? '加入' : '移出'}${f.unsure ? '結果未確認' : '失敗'}：${f.reason}`).join('；');
     return { kind: 'err', title: done ? '自選部分未更新' : '自選更新失敗', body: `${what}：${done ? `${done}；` : ''}${fails}` };
 }
 
