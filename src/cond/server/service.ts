@@ -13,7 +13,7 @@ import { ApiFailure } from './api-error';
 import { taipei } from './clock';
 import { exposureWritable } from './config';
 import { LIVE_PLAN, positionOf, type Engine } from './engine';
-import { SidecarHttpError } from './sidecar-client';
+import { SidecarHttpError, type StockInfo } from './sidecar-client';
 
 type DraftResponse = ApiResponse<'POST /cond/v1/drafts'>;
 interface Draft {
@@ -26,8 +26,12 @@ interface Draft {
 const EVENTS_PAGE = 200;
 const MAX_DRAFTS = 50;
 const MAX_BROWSERS = 50;
+const DAY_MS = 86_400_000;
 const CONFIRM_WAIT_MS = 3_000;
 const IDS_PER_DRAFT = 40;
+
+/** 與 client/risk-lease.ts 產生的格式相同 */
+const CLIENT_ID = /^(desktop|mobile)-[0-9a-f]{32}$/;
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -199,7 +203,7 @@ export class Service {
 
     private async build(input: ApiRequest<'POST /cond/v1/drafts'>): Promise<Draft> {
         const { core, host } = this.engine;
-        const { plans: inputs, ctx } = await this.context(input.plans);
+        const { plans: inputs, ctx } = await this.context(input.plans, true);
         this.writable();
         const built = core.buildDraft(host.state, { plans: inputs, group: input.group, replaces: input.replaces }, ctx);
         if (!built.ok) throw ApiFailure.from(built);
@@ -219,8 +223,19 @@ export class Service {
         return draft;
     }
 
+    /** 第一批還不能正確處理的股票：建立時就拒絕並說明 */
+    private supported(info: StockInfo, field: string): void {
+        // 核心以 1,000 股為一張計算可賣數量
+        if (info.unit !== 1_000) throw new ApiFailure('FEATURE_NOT_ENABLED', field, '這檔股票一張不是 1,000 股，尚未支援條件單');
+        const interval = info.disposition_match_interval_min;
+        if (interval !== null) {
+            throw new ApiFailure('FEATURE_NOT_ENABLED', field, interval === undefined ? '無法確認這檔股票是不是處置股，請稍後再試'
+                : `這檔是處置股，約每 ${interval} 分鐘才撮合一次，條件無法即時判斷，尚未支援`);
+        }
+    }
+
     /** 讀好核心需要的全部資料；合約內容以 sidecar 為準，不採用用戶端送來的名稱與交易所 */
-    private async context(inputs: PlanInput[]): Promise<{ plans: PlanInput[]; ctx: DraftContext }> {
+    private async context(inputs: PlanInput[], creating: boolean): Promise<{ plans: PlanInput[]; ctx: DraftContext }> {
         const { engine } = this;
         const resolved = new Map<string, ContractRef>();
         const resolve = async (c: ContractRef, field: string): Promise<ContractRef> => {
@@ -236,6 +251,7 @@ export class Service {
             }
             if (info.code !== c.code) throw new ApiFailure('INVALID_INPUT', field, '找不到這個商品');
             if (info.security_type !== c.securityType) throw new ApiFailure('FEATURE_NOT_ENABLED', field);
+            if (creating) this.supported(info, field);
             const ref: ContractRef = {
                 securityType: c.securityType, exchange: info.exchange ?? '', code: info.code, targetCode: info.target_code || null, name: info.name ?? '',
             };
@@ -245,17 +261,15 @@ export class Service {
         const plans: PlanInput[] = [];
         for (const [i, input] of inputs.entries()) {
             const account = engine.accounts.get(input.accountKey);
-            if (!account) throw new ApiFailure('INVALID_INPUT', `plans.${i}.accountKey`, REASONS.accountMissing.text);
-            const contract = await resolve(input.contract, `plans.${i}.contract.code`);
+            if (!account) throw new ApiFailure('INVALID_INPUT', `plans[${i}].accountKey`, REASONS.accountMissing.text);
+            const contract = await resolve(input.contract, `plans[${i}].contract.code`);
             const all = [];
-            for (const [j, leaf] of input.rule.all.entries()) all.push({ ...leaf, contract: await resolve(leaf.contract, `plans.${i}.rule.all.${j}.contract.code`) });
+            for (const [j, leaf] of input.rule.all.entries()) all.push({ ...leaf, contract: await resolve(leaf.contract, `plans[${i}].rule.all[${j}].contract.code`) });
             plans.push({ ...input, contract, rule: { all } });
         }
         const contracts = [...resolved.values()];
         const env = engine.env;
-        const positions = env ? plans.map(p => ({
-            env, accountKey: p.accountKey, code: p.contract.code, cond: p.action.cond, exitSide: p.action.side,
-        })) : [];
+        const positions = env ? plans.map(p => positionOf({ env, account: { key: p.accountKey }, contract: p.contract, action: p.action })) : [];
         const [portfolio] = await Promise.all([
             engine.portfolioFor(positions),
             engine.facts.refreshQuotes(contracts).catch(() => undefined),
@@ -293,7 +307,7 @@ export class Service {
         if (missing) throw new ApiFailure('INVALID_INPUT', 'acknowledged', undefined, { warning: missing });
 
         // 預覽到啟用之間情況可能改變：用最新資料重新檢查一次，不採用新的結果
-        const { plans, ctx } = await this.context(draft.input.plans);
+        const { plans, ctx } = await this.context(draft.input.plans, true);
         this.writable();
         if (find().armed) return done(draft.armed!);
         if (draft.response.expiresAt <= this.now) throw new ApiFailure('DRAFT_EXPIRED');
@@ -392,7 +406,7 @@ export class Service {
         this.writable();
         this.confirmable(this.planAt(id, rev));
         this.sweep();
-        const { ctx } = await this.context([this.asInput(this.plan(id))]);
+        const { ctx } = await this.context([this.asInput(this.plan(id))], false);
         this.writable();
         this.confirmable(this.planAt(id, rev));
         const built = this.engine.core.buildOffer(this.engine.host.state, id, ctx);
@@ -458,7 +472,9 @@ export class Service {
         if (this.engine.env !== intent.position.env) throw new ApiFailure('ENV_MISMATCH');
         // trade_id 換了 sidecar 程序就失效，要先以標記接回
         if (intent.ref.instanceId !== this.engine.instanceId) throw new ApiFailure('BAD_STATE', undefined, REASONS.instanceChanged.text, { reason: 'instanceChanged' });
-        this.run(this.engine.requestCancel(intent));
+        const result = this.engine.requestCancel(intentKey);
+        if (result === 'notSaved') throw new ApiFailure('SAFE_MODE');
+        if (result === 'rejected') throw new ApiFailure('BAD_STATE');
         return this.view(id);
     }
 
@@ -466,11 +482,12 @@ export class Service {
 
     lease(req: ApiRequest<'POST /cond/v1/leases'>): ApiResponse<'POST /cond/v1/leases'> {
         this.writable();
+        if (!CLIENT_ID.test(req.clientId)) throw new ApiFailure('INVALID_INPUT', 'clientId');
         const { now } = this;
         const known = Object.values(this.state.browsers);
         if (!Object.hasOwn(this.state.browsers, req.clientId) && known.length >= MAX_BROWSERS) {
-            // 只清掉已過期、而且沒有停損停利的；有的話必須由使用者解除
-            const old = known.filter(b => b.leaseUntil < now && !b.exits?.length).sort((a, b) => a.receivedAt - b.receivedAt)[0];
+            // 只清掉已過期、而且沒有停損停利與當日虧損上限的；有的話必須由使用者解除
+            const old = known.filter(b => b.leaseUntil < now && !b.exits?.length && !(b.entryBlocked && now - b.receivedAt < DAY_MS)).sort((a, b) => a.receivedAt - b.receivedAt)[0];
             if (!old) throw new ApiFailure('LIMIT_EXCEEDED');
             this.run(this.engine.command({ op: 'dismissBrowser', clientId: old.clientId }));
         }

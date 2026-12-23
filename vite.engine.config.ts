@@ -12,7 +12,6 @@ const shim = (file: string) => path.resolve(root, 'src/cond/server/shims', file)
 /** 上游模組 → 引擎自己的實作；切掉 react、localStorage 與瀏覽器 API 層 */
 const REPLACED: ReadonlyMap<string, string> = new Map([
     [lib('server-info-store.ts'), shim('server-info-store.ts')],
-    [lib('tick-bands.ts'), shim('tick-bands.ts')],
     [lib('number-format-prefs.ts'), shim('number-format-prefs.ts')],
     [lib('trading-state.ts'), shim('trading-state.ts')],
 ]);

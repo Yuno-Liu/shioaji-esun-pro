@@ -13,7 +13,7 @@ import {
 import { sleep, type Clock } from './clock';
 import type { Logger } from './logger';
 import { mapMarketEvent, type MappedEvent } from './market-map';
-import { channelKey, type Channel, type SidecarClient, type SidecarInfo } from './sidecar-client';
+import type { Channel, SidecarClient, SidecarInfo, SubscriptionList } from './sidecar-client';
 import type { SseMessage } from './sse';
 
 export const STREAM_SILENT_MS = 75_000;
@@ -57,8 +57,8 @@ export interface FeedDeps {
     onOrderEvent(raw: string): void;
     onContractsChanged(): void;
     onGapClosed(): void;
-    /** 商品目前有沒有需要核對五檔的條件 */
-    wantsBook(code: string): boolean;
+    /** 監看中的五檔條件看哪些價位；沒有回空陣列，需要全部五檔回 null */
+    bookPrices(code: string): { book: 'bid' | 'ask'; price: number }[] | null;
 }
 
 const channelsOf = (c: ContractRef): Channel[] => (c.securityType === 'IND' ? ['Quote'] : ['Tick', 'BidAsk']);
@@ -66,6 +66,8 @@ const bestLevel = (levels: BookLevel[]): BookLevel | null => levels.find(l => l.
 
 export class Feed {
     private readonly entries = new Map<string, Entry>();
+    /** 曾經監看過的商品；核心還留著當時的報價 */
+    private readonly seen = new Set<string>();
     private readonly gaps = new Map<GapKind, number>();
     private skew: number[] = [];
     private closeStream: (() => void) | null = null;
@@ -110,10 +112,10 @@ export class Feed {
     setWatched(contracts: ContractRef[]): void {
         const wanted = new Map(contracts.map(c => [c.code, c]));
         for (const code of this.entries.keys()) if (!wanted.has(code)) this.entries.delete(code);
-        let added = false;
+        const fresh = new Set<string>();
         for (const [code, contract] of wanted) {
             if (this.entries.has(code)) continue;
-            added = true;
+            fresh.add(code);
             this.entries.set(code, {
                 contract, gapFrom: null, bookAt: 0, bid: null, ask: null,
                 channels: new Map(channelsOf(contract).map(ch => [ch, {
@@ -121,7 +123,12 @@ export class Feed {
                 }])),
             });
         }
-        if (added && !this.stopped) void this.poll();
+        for (const code of fresh) {
+            // 停止監看期間沒有收行情：當成缺口，核心才不會拿當時的舊報價判斷新條件
+            if (this.seen.has(code)) this.openEntryGap(this.entries.get(code)!, this.deps.clock.now());
+            this.seen.add(code);
+        }
+        if (fresh.size && !this.stopped) void this.poll();
     }
 
     watches(code: string): boolean {
@@ -293,7 +300,7 @@ export class Feed {
         const [info, health, list] = await Promise.allSettled([
             client.info(),
             client.health(),
-            this.entries.size ? client.subscriptions() : Promise.resolve(new Set<string>()),
+            this.entries.size ? client.subscriptions() : Promise.resolve(null),
         ]);
         if (this.stopped) return;
         if (info.status === 'fulfilled') this.deps.onInfo(info.value, startedAt);
@@ -317,18 +324,19 @@ export class Feed {
         if (resubscribed) clock.after(CONFIRM_DELAY_MS, () => { void this.poll(); });
     }
 
-    private compare(list: Set<string> | null, startedAt: number): void {
+    private compare(list: SubscriptionList | null, startedAt: number): void {
         for (const entry of this.entries.values()) {
             for (const [channel, s] of entry.channels) {
                 if (s.needed) continue;
                 // 清單查詢比訂閱早開始，看不到是正常的
                 if (s.pendingSince !== null && s.pendingSince >= startedAt) continue;
-                if (list === null) {
+                const { code, targetCode } = entry.contract;
+                const listed = list?.has(targetCode === null ? [code] : [code, targetCode], channel) ?? 'unknown';
+                if (listed === 'unknown') {
                     // 不知道：不補訂。訂閱請求本身已成功，沒有相反的證據就不再等
                     if (s.pendingSince !== null) s.pendingSince = null;
                     s.subscribed = 'unknown';
-                } else if (list.has(channelKey(entry.contract.code, channel))
-                    || (entry.contract.targetCode !== null && list.has(channelKey(entry.contract.targetCode, channel)))) {
+                } else if (listed === 'true') {
                     Object.assign(s, { subscribed: 'true', pendingSince: null, failures: 0, lastVerifiedAt: startedAt });
                 } else {
                     if (s.pendingSince !== null) s.failures += 1;
@@ -377,13 +385,26 @@ export class Feed {
         this.sentInWindow += 1;
     }
 
+    /**
+     * 快照只有最佳一檔：只能證明最佳價位的量，以及更好的價位沒有掛單。
+     * 有任何條件要看其他價位或五檔總量時，不可宣稱已確認。
+     */
+    private provable(e: Entry): boolean {
+        const prices = this.deps.bookPrices(e.contract.code);
+        return !!prices?.length && prices.every(({ book, price }) => {
+            const best = book === 'bid' ? e.bid : e.ask;
+            return best !== null && (book === 'bid' ? price >= best.price : price <= best.price);
+        });
+    }
+
     /** 訂閱確實存在的商品；五檔久沒變動時另外以快照證明沒有過時 */
     private async reportVerified(): Promise<void> {
-        const { client, clock, step, wantsBook } = this.deps;
+        const { client, clock, step } = this.deps;
         if (!this.live || this.gaps.size) return;
         const ok = [...this.entries.values()].filter(e => e.gapFrom === null && [...e.channels.values()].every(s => s.subscribed === 'true'));
-        const quiet = ok.filter(e => (e.bid || e.ask) && clock.now() - e.bookAt >= BOOK_QUIET_MS && wantsBook(e.contract.code));
+        const quiet = ok.filter(e => clock.now() - e.bookAt >= BOOK_QUIET_MS && this.provable(e));
         const confirmed = new Set<string>();
+        const askedAt = clock.now();
         if (quiet.length) {
             try {
                 for (const s of await client.snapshots(quiet.map(e => e.contract))) {
@@ -395,7 +416,9 @@ export class Feed {
         if (this.stopped || !this.live) return;
         for (const e of ok) {
             if (this.entries.get(e.contract.code) !== e || e.gapFrom !== null) continue;
-            step({ type: 'feedVerified', now: clock.now(), contract: e.contract, bookConfirmed: confirmed.has(e.contract.code) });
+            const bookConfirmed = confirmed.has(e.contract.code);
+            // 快照只證明開始查詢那一刻
+            step({ type: 'feedVerified', now: bookConfirmed ? askedAt : clock.now(), contract: e.contract, bookConfirmed });
         }
     }
 }

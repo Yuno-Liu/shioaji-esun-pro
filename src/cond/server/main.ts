@@ -2,7 +2,7 @@
 
 import { systemClock } from './clock';
 import { readConfig } from './config';
-import { core, CORE_IS_PLACEHOLDER } from './core-binding';
+import { core } from './core-binding';
 import { Engine } from './engine';
 import { ApiServer } from './http-api';
 import { consoleLogger } from './logger';
@@ -12,10 +12,6 @@ async function main(): Promise<void> {
     process.umask(0o077);
     const log = consoleLogger();
     const config = readConfig(process.env);
-    if (CORE_IS_PLACEHOLDER) {
-        if (config.send !== 'off') throw new Error('核心尚未整合，只能以 COND_ENGINE_SEND=off 啟動');
-        log.warn('placeholderCore');
-    }
     if (!config.token) log.warn('tokenMissing');
     const engine = new Engine({ config, core, clock: systemClock, log });
     const server = new ApiServer(engine);

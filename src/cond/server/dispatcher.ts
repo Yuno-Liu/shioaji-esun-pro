@@ -7,7 +7,7 @@
 import type { Core } from '../core/contract';
 import {
     INFO_FRESH_MS, REASONS,
-    type CancelIntent, type DispatchOutcome, type Gates, type Intent, type IntentKey, type OrderRef, type ReasonCode, type SendIntent,
+    type CoreInput, type DispatchOutcome, type Gates, type Intent, type IntentKey, type OrderRef, type ReasonCode, type SendIntent,
 } from '../core/model';
 import type { Account } from '../../lib/types/portfolio';
 import { sleep, type Clock } from './clock';
@@ -28,6 +28,7 @@ const INFO_MARGIN_MS = 1_000;
 type Job =
     | { kind: 'dispatch'; intentKey: IntentKey; rank: number }
     | { kind: 'cancel'; cancelKey: string; rank: number };
+type CancelStatus = Extract<CoreInput, { type: 'cancelProgress' }>['status'];
 const RANK = { exit: 0, cancel: 1, entry: 2 } as const;
 
 /** 最近一次 /info；startedAt 是開始查詢的時間 */
@@ -213,25 +214,27 @@ export class Dispatcher {
 
     // ───────── 刪單 ─────────
 
+    /** 刪單由核心管理；這裡只在 dispatchStarted 落盤後送一次，並回報結果 */
     private sendCancel(cancelKey: string): void {
         const { host, clock, client, log } = this.deps;
         const cancel = host.engine.cancels[cancelKey];
         const intent = cancel && host.engine.intents[cancel.intentKey];
-        const ref: OrderRef | null | undefined = intent?.ref;
         if (!cancel || cancel.status !== 'prepared' || !host.writable || this.sent.has(cancelKey)) return;
-        const save = (status: CancelIntent['status']) => host.record([{ t: 'cancel', cancel: { ...cancel, status, at: clock.now() } }]);
+        const report = (status: CancelStatus) => host.step({ type: 'cancelProgress', now: clock.now(), cancelKey, status });
+        const ref: OrderRef | null | undefined = intent?.ref;
+        // trade_id 只在同一個 sidecar 程序內有效
         const guard = () => (!intent || !ref?.tradeId ? 'instanceChanged' as const
             : this.simulationGuard({ env: intent.position.env, planEnv: host.engine.plans[intent.planId]?.env ?? '', instanceId: ref.instanceId }));
-        if (guard()) { save('notSent'); return; }
-        if (!save('dispatchStarted')) return;
-        const reason = guard();
-        if (reason) { save('notSent'); return; }
+        if (guard()) { report('notSent'); return; }
+        // 沒有落盤、或核心不同意開始，就不送
+        if (!report('dispatchStarted') || host.engine.cancels[cancelKey]?.status !== 'dispatchStarted') return;
+        if (guard()) { report('notSent'); return; }
         this.sent.add(cancelKey);
         this.sentAt.push(clock.now());
         log.info('cancelSent', { cancel: cancelKey });
-        const done = (status: CancelIntent['status']) => {
+        const done = (status: CancelStatus) => {
             log.info('cancelResult', { cancel: cancelKey, status });
-            save(status);
+            report(status);
             this.deps.onCancelSettled();
         };
         this.track(client.cancelOrder(ref!.tradeId!), reply => {

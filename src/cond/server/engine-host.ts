@@ -11,8 +11,6 @@ import { ROTATE_BYTES, type Journal } from './journal';
 import type { Logger } from './logger';
 
 const HISTORY_LIMIT = 2_000;
-/** 結束超過這麼久的條件不再寫進 snapshot；封存的日誌仍保留 30 天 */
-const PRUNE_AFTER_MS = 30 * 86_400_000;
 
 export type SafeReason = 'corrupt' | 'writeFailed' | 'superseded';
 export type NonJournalEffect = Exclude<CoreEffect, { type: 'journal' }>;
@@ -125,7 +123,7 @@ export class EngineHost {
         return true;
     }
 
-    /** 伺服器自己產生的紀錄（世代、刪單）：落盤後以 applyJournal 套用到目前狀態 */
+    /** 伺服器自己產生的紀錄（世代）：落盤後以 applyJournal 套用到目前狀態 */
     record(bodies: JournalBody[]): boolean {
         const records = this.persist(bodies, this.deps.clock.now());
         if (!records) return false;
@@ -143,33 +141,11 @@ export class EngineHost {
         if (!daily && journal.size <= ROTATE_BYTES) return;
         if (!this.deps.lock.held()) { this.enterSafeMode('superseded'); return; }
         try {
-            journal.rotate(prune(this.engine, now), this.history, now);
+            journal.rotate(this.engine, this.history, now);
             if (daily) this.rotatedOn = date;
             this.deps.log.info('journalRotated', { seq: journal.seq });
         } catch {
             this.enterSafeMode('writeFailed');
         }
     }
-}
-
-/** 只影響 snapshot：執行中的狀態不變，下次啟動才會少掉這些已結束的條件 */
-export function prune(engine: EngineState, now: number): EngineState {
-    const intents = Object.values(engine.intents);
-    const old = new Set(Object.values(engine.plans)
-        .filter(p => ['done', 'expired', 'cancelled'].includes(p.status) && now - p.updatedAt > PRUNE_AFTER_MS)
-        .filter(p => !intents.some(i => i.planId === p.id && (i.dispatch === 'unknown' || i.dispatch === 'dispatchStarted'
-            || (i.dispatch === 'accepted' && !i.progress.terminal) || (engine.reservations[i.key] && !engine.reservations[i.key]!.released))))
-        .map(p => p.id));
-    if (!old.size) return engine;
-    const keep = <T>(items: Record<string, T>, gone: (key: string, item: T) => boolean): Record<string, T> =>
-        Object.fromEntries(Object.entries(items).filter(([key, item]) => !gone(key, item)));
-    const goneIntents = new Set(intents.filter(i => old.has(i.planId)).map(i => i.key));
-    return {
-        ...engine,
-        plans: keep(engine.plans, id => old.has(id)),
-        intents: keep(engine.intents, key => goneIntents.has(key)),
-        reservations: keep(engine.reservations, key => goneIntents.has(key)),
-        cancels: keep(engine.cancels, (_key, c) => goneIntents.has(c.intentKey)),
-        groups: keep(engine.groups, (_key, g) => g.planIds.every(id => old.has(id))),
-    };
 }

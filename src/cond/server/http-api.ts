@@ -2,47 +2,65 @@
 
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { ApiRoute } from '../core/model';
+import type { ApiRequest, ApiRoute } from '../core/model';
+import { parseRequest } from '../core/schema';
 import { checkHost, checkJsonBody, checkOrigin, checkToken, MAX_BODY } from './access-policy';
 import { ApiFailure } from './api-error';
 import type { Engine } from './engine';
-import * as schema from './schema';
 import { Service } from './service';
 import { interceptUnsubscribe } from './unsubscribe';
 
-interface Call { id: string; query: URLSearchParams; body: unknown }
-type Handler = (service: Service, call: Call) => unknown;
-interface Route { handler: Handler; /** 網站開放給其他裝置又沒有密碼時拒絕 */ guarded: boolean }
+type Handlers = { [R in ApiRoute]: (service: Service, req: ApiRequest<R>, id: string) => unknown };
 
-const { body, query, pathId } = schema;
-const open = (handler: Handler): Route => ({ handler, guarded: false });
-const guarded = (handler: Handler): Route => ({ handler, guarded: true });
-
-export const ROUTES: Readonly<Record<ApiRoute, Route>> = {
-    'GET /cond/v1/status': open((s, c) => { query.none(c.query); return s.status(); }),
-    'GET /cond/v1/plans': open((s, c) => s.plans(query.plans(c.query))),
-    'GET /cond/v1/plans/:id': open((s, c) => { query.none(c.query); return s.planDetail(c.id); }),
-    'GET /cond/v1/events': open((s, c) => s.events(query.events(c.query))),
-    'GET /cond/v1/closable': open((s, c) => s.closable(query.closable(c.query))),
-    'POST /cond/v1/drafts': open((s, c) => s.draft(body.draft(c.body))),
-    'POST /cond/v1/drafts/:id/arm': guarded((s, c) => s.arm(c.id, body.arm(c.body))),
-    'POST /cond/v1/plans/:id/pause': open((s, c) => s.pause(c.id, body.rev(c.body).rev)),
-    'POST /cond/v1/plans/:id/resume': guarded((s, c) => s.resume(c.id, body.resume(c.body))),
-    'POST /cond/v1/plans/:id/cancel': open((s, c) => s.cancel(c.id, body.rev(c.body).rev)),
-    'POST /cond/v1/plans/:id/confirm-offer': open((s, c) => s.confirmOffer(c.id, body.rev(c.body).rev)),
-    'POST /cond/v1/plans/:id/confirm': guarded((s, c) => s.confirm(c.id, body.confirm(c.body).confirmDigest)),
-    'POST /cond/v1/plans/:id/resolve': guarded((s, c) => s.resolve(c.id, body.resolve(c.body))),
-    'POST /cond/v1/plans/:id/cancel-order': open((s, c) => s.cancelOrder(c.id, body.cancelOrder(c.body).intentKey)),
-    'POST /cond/v1/pause-all': open((s, c) => s.pauseAll(body.pauseAll(c.body))),
-    'POST /cond/v1/resume-all': guarded((s, c) => s.resumeAll(body.rev(c.body).rev)),
-    'POST /cond/v1/leases': open((s, c) => s.lease(body.lease(c.body))),
-    'POST /cond/v1/browsers/:id/dismiss': guarded((s, c) => { body.empty(c.body); return s.dismissBrowser(c.id); }),
+const HANDLERS: Handlers = {
+    'GET /cond/v1/status': s => s.status(),
+    'GET /cond/v1/plans': (s, req) => s.plans(req),
+    'GET /cond/v1/plans/:id': (s, _req, id) => s.planDetail(id),
+    'GET /cond/v1/events': (s, req) => s.events(req),
+    'GET /cond/v1/closable': (s, req) => s.closable(req),
+    'POST /cond/v1/drafts': (s, req) => s.draft(req),
+    'POST /cond/v1/drafts/:id/arm': (s, req, id) => s.arm(id, req),
+    'POST /cond/v1/plans/:id/pause': (s, req, id) => s.pause(id, req.rev),
+    'POST /cond/v1/plans/:id/resume': (s, req, id) => s.resume(id, req),
+    'POST /cond/v1/plans/:id/cancel': (s, req, id) => s.cancel(id, req.rev),
+    'POST /cond/v1/plans/:id/confirm-offer': (s, req, id) => s.confirmOffer(id, req.rev),
+    'POST /cond/v1/plans/:id/confirm': (s, req, id) => s.confirm(id, req.confirmDigest),
+    'POST /cond/v1/plans/:id/resolve': (s, req, id) => s.resolve(id, req),
+    'POST /cond/v1/plans/:id/cancel-order': (s, req, id) => s.cancelOrder(id, req.intentKey),
+    'POST /cond/v1/pause-all': (s, req) => s.pauseAll(req),
+    'POST /cond/v1/resume-all': (s, req) => s.resumeAll(req.rev),
+    'POST /cond/v1/leases': (s, req) => s.lease(req),
+    'POST /cond/v1/browsers/:id/dismiss': (s, _req, id) => s.dismissBrowser(id),
 };
+export const ROUTES = Object.keys(HANDLERS) as ApiRoute[];
 
-const TABLE = Object.entries(ROUTES).map(([key, route]) => {
-    const [method, path] = key.split(' ') as [string, string];
-    return { key, method, route, pattern: new RegExp(`^${path.replace(':id', '([^/]+)')}$`) };
+/** 網站開放給其他裝置又沒有密碼時拒絕：會讓引擎開始送單或解除保護的動作 */
+export const GUARDED: ReadonlySet<ApiRoute> = new Set<ApiRoute>([
+    'POST /cond/v1/drafts/:id/arm', 'POST /cond/v1/plans/:id/resume', 'POST /cond/v1/plans/:id/confirm',
+    'POST /cond/v1/plans/:id/resolve', 'POST /cond/v1/resume-all', 'POST /cond/v1/browsers/:id/dismiss',
+]);
+
+const TABLE = ROUTES.map(route => {
+    const [method, path] = route.split(' ') as [string, string];
+    return { route, method, pattern: new RegExp(`^${path.replace(':id', '([^/]+)')}$`) };
 });
+
+const NUMERIC_QUERY = new Set(['rev', 'after']);
+/** 查詢參數轉成物件交給 parseRequest；重複的參數拒絕 */
+function queryObject(q: URLSearchParams): Record<string, unknown> {
+    const out: [string, unknown][] = [];
+    for (const [key, value] of q) {
+        if (q.getAll(key).length > 1) throw new ApiFailure('INVALID_INPUT', key);
+        out.push([key, NUMERIC_QUERY.has(key) && /^\d{1,15}$/.test(value) ? Number(value) : value]);
+    }
+    return Object.fromEntries(out);
+}
+
+function run<R extends ApiRoute>(route: R, service: Service, input: unknown, id: string): unknown {
+    const parsed = parseRequest(route, input);
+    if (!parsed.ok) throw ApiFailure.from(parsed);
+    return HANDLERS[route](service, parsed.value, id);
+}
 
 function send(res: ServerResponse, status: number, text: string, contentType = 'application/json; charset=utf-8'): void {
     if (res.headersSent || res.destroyed) return;
@@ -139,32 +157,32 @@ export class ApiServer {
         if (pathname === '/cond/healthz' && req.method === 'GET') {
             return send(res, 200, JSON.stringify({ ok: true, ready: engine.ready, safeMode: !engine.host.writable }));
         }
+        checkToken(req.headers, engine.config.token);
+        checkOrigin(req.headers);
         if (pathname === '/api/v1/stream/unsubscribe' && req.method === 'POST') {
-            // 與直接呼叫 sidecar 的權限相同，所以不要求 token；其他檢查照舊
-            checkOrigin(req.headers);
             checkJsonBody(req.headers);
             return this.unsubscribe(await readBody(req), res);
         }
-
-        checkToken(req.headers, engine.config.token);
-        checkOrigin(req.headers);
         const matches = TABLE.filter(r => r.pattern.test(pathname));
         if (!matches.length) throw new ApiFailure('NOT_FOUND');
         const found = matches.find(r => r.method === req.method);
         if (!found) throw new ApiFailure('INVALID_INPUT', 'method');
-        let payload: unknown = null;
-        if (found.method === 'POST') {
+        const { route, method, pattern } = found;
+        let input: unknown;
+        if (method === 'POST') {
             checkJsonBody(req.headers);
-            payload = parseJson(await readBody(req));
+            input = parseJson(await readBody(req));
+        } else {
+            input = queryObject(url.searchParams);
         }
-        if (found.route.guarded) service.exposed();
-        const raw = found.pattern.exec(pathname)![1];
+        if (GUARDED.has(route)) service.exposed();
+        const raw = pattern.exec(pathname)![1];
         let id = '';
         if (raw !== undefined) {
-            try { id = pathId(decodeURIComponent(raw)); } catch { throw new ApiFailure('NOT_FOUND'); }
+            try { id = decodeURIComponent(raw); } catch { throw new ApiFailure('NOT_FOUND'); }
+            if (!/^[\w.:#-]{1,100}$/.test(id)) throw new ApiFailure('NOT_FOUND');
         }
-        const result = await found.route.handler(service, { id, query: url.searchParams, body: payload });
-        send(res, 200, JSON.stringify(result));
+        send(res, 200, JSON.stringify(await run(route, service, input, id)));
     }
 
     private async unsubscribe(raw: string, res: ServerResponse): Promise<void> {

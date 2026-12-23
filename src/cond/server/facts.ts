@@ -1,12 +1,11 @@
 // src/cond/server/facts.ts — fork：合約、參考價、交易時段與最新報價。
 
-import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
 import type { ContractFacts } from '../core/contract';
 import type { ContractRef, EngineState, SessionInfo } from '../core/model';
 import { stockTradingDay, taipei, taipeiTimestamp, type Clock } from './clock';
 import type { MappedEvent } from './market-map';
-import type { SidecarClient } from './sidecar-client';
+import type { SidecarClient, StockInfo } from './sidecar-client';
 
 const OPEN = 9 * 60;
 const AUCTION = 13 * 60 + 25;
@@ -18,7 +17,8 @@ const INFO_MAX_AGE_MS = 30 * 60_000;
 interface Quote { last: number | null; bid1: number | null; ask1: number | null; at: number }
 
 const positive = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
-const infoDay = (info: ContractInfo): string => String(info.update_date ?? '').slice(0, 10).replaceAll('/', '-');
+/** YYYY-MM-DD；其他格式視為不知道，參考價與漲跌停就不採用 */
+const infoDay = (info: StockInfo): string | null => (/^\d{4}-\d{2}-\d{2}$/.test(info.update_date) ? info.update_date : null);
 
 export function stockPhase(now: number): SessionInfo['phase'] {
     const { minutes, dow } = taipei(now);
@@ -27,7 +27,7 @@ export function stockPhase(now: number): SessionInfo['phase'] {
 }
 
 export class FactsStore {
-    private readonly infos = new Map<string, { info: ContractInfo; fetchedAt: number }>();
+    private readonly infos = new Map<string, { info: StockInfo; fetchedAt: number }>();
     private readonly quotes = new Map<string, Quote>();
     /** 商品 → 最近一次看到真實成交的日期 */
     private readonly traded = new Map<string, string>();
@@ -66,7 +66,7 @@ export class FactsStore {
         return age > (infoDay(known.info) === stockTradingDay(this.clock.now()) ? INFO_MAX_AGE_MS : STALE_RETRY_MS);
     }
 
-    async ensureInfo(contract: Pick<ContractRef, 'code' | 'securityType'>): Promise<ContractInfo> {
+    async ensureInfo(contract: Pick<ContractRef, 'code' | 'securityType'>): Promise<StockInfo> {
         if (this.stale(contract.code)) {
             const info = await this.client.contractInfo(contract.code, contract.securityType);
             this.infos.set(contract.code, { info, fetchedAt: this.clock.now() });
@@ -99,8 +99,6 @@ export class FactsStore {
         const tradingDay = stockTradingDay(now);
         const current = infoDay(known) === tradingDay;
         const reference = current ? positive(known.reference) : null;
-        // SessionInfo 沒有暫停交易的欄位：以收盤表示，核心就不會判斷與送單
-        const halted = known.trading_suspended === true || this.suspended.has(contract.code);
         return {
             tradingDay,
             reference,
@@ -108,7 +106,8 @@ export class FactsStore {
             limitDown: current ? positive(known.limit_down) : null,
             referenceCheck: this.referenceCheck(contract.code, reference, tradingDay, engine),
             tradedToday: this.traded.get(contract.code) === taipei(now).date,
-            phase: halted ? 'closed' : stockPhase(now),
+            phase: stockPhase(now),
+            suspended: this.suspended.has(contract.code) ? true : known.trading_suspended ?? null,
         };
     }
 

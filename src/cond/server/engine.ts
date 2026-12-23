@@ -51,8 +51,10 @@ const REFRESH_UNTIL = 13 * 60 + 15;
 
 export const LIVE_PLAN: ReadonlySet<Plan['status']> = new Set(['armed', 'paused', 'held', 'suspended', 'needsConfirm', 'firing']);
 
-export const positionOf = (plan: Plan): PositionKey => ({
-    env: plan.env, accountKey: plan.account.key, code: plan.contract.code, cond: plan.action.cond, exitSide: plan.action.side,
+/** 條件對應的部位；進場條件是它會建立的那個部位 */
+export const positionOf = ({ env, account, contract, action }: Pick<Plan, 'env' | 'contract' | 'action'> & { account: Pick<Plan['account'], 'key'> }): PositionKey => ({
+    env, accountKey: account.key, code: contract.code, cond: action.cond,
+    exitSide: action.intent === 'exit' ? action.side : action.side === 'Buy' ? 'Sell' : 'Buy',
 });
 
 /** 同時間的多個需求共用一次讀取，但一定是在提出需求之後才開始的讀取 */
@@ -155,8 +157,7 @@ export class Engine {
                 this.facts.invalidate();
                 void this.refreshPortfolio();
             },
-            wantsBook: code => Object.values(this.host.engine.plans).some(p => p.status === 'armed'
-                && p.rule.all.some(l => l.contract.code === code && (l.kind === 'bookLevel' || l.kind === 'bookDrop' || l.kind === 'bookRatio'))),
+            bookPrices: code => this.bookPrices(code),
         }, this.host.lastRecordAt);
         this.dispatcher = new Dispatcher({
             core, host: this.host, client: this.client, facts: this.facts, clock, log, config, readyAt,
@@ -171,7 +172,6 @@ export class Engine {
         log.info('started', { epoch: this.lock.epoch, seq: this.host.rev, send: config.send, safeMode: !writable });
         if (!writable) return;
         this.host.onEffects = effects => this.execute(effects);
-        this.closeInterruptedCancels();
         void this.connect(early);
     }
 
@@ -300,6 +300,12 @@ export class Engine {
         this.host.step({ type: 'gates', now: this.clock.now(), gates: this.gates() });
     }
 
+    private bookPrices(code: string): { book: 'bid' | 'ask'; price: number }[] | null {
+        const leaves = Object.values(this.host.engine.plans).filter(p => p.status === 'armed').flatMap(p => p.rule.all).filter(l => l.contract.code === code);
+        if (leaves.some(l => l.kind === 'bookRatio')) return null;
+        return leaves.flatMap(l => (l.kind === 'bookLevel' || l.kind === 'bookDrop' ? [{ book: l.params.book, price: l.params.price }] : []));
+    }
+
     // ───────── 每秒 ─────────
 
     private every(key: string, ms: number, now: number): boolean {
@@ -317,7 +323,6 @@ export class Engine {
         const watched = this.core.watched(this.host.state);
         for (const contract of watched) this.syncSession(contract);
         this.host.step({ type: 'clock', now });
-        this.confirmCancels();
         this.maybeRefresh(now);
         if (this.every('contracts', INFO_REFRESH_MS, now)) for (const c of watched) void this.loadContract(c, false);
         const { minutes, dow } = taipei(now);
@@ -368,7 +373,7 @@ export class Engine {
     private interestedPositions(): PositionKey[] {
         const { plans, reservations } = this.host.engine;
         return [
-            ...Object.values(plans).filter(p => LIVE_PLAN.has(p.status) && p.action.intent === 'exit').map(positionOf),
+            ...Object.values(plans).filter(p => LIVE_PLAN.has(p.status)).map(positionOf),
             ...Object.values(reservations).filter(r => !r.released).map(r => r.position),
             ...this.requested.values(),
         ];
@@ -573,31 +578,11 @@ export class Engine {
 
     // ───────── 刪單 ─────────
 
-    /** 使用者刪除引擎送出的委託；已有刪單在處理時不重複送 */
-    requestCancel(intent: SendIntent): boolean {
-        const previous = Object.values(this.host.engine.cancels).filter(c => c.intentKey === intent.key);
-        if (previous.some(c => ['prepared', 'dispatchStarted', 'accepted', 'confirmed'].includes(c.status))) return true;
-        const key = `${intent.key}#c${previous.length + 1}`;
-        const saved = this.host.record([{ t: 'cancel', cancel: { key, intentKey: intent.key, cause: 'user', status: 'prepared', at: this.clock.now() } }]);
-        if (saved) this.dispatcher.cancel(key);
-        return saved;
-    }
-
-    /** 委託終結後，刪單也有了結果 */
-    private confirmCancels(): void {
-        const { cancels, intents } = this.host.engine;
-        const done = Object.values(cancels).filter(c => (c.status === 'accepted' || c.status === 'unknown') && intents[c.intentKey]?.progress.terminal);
-        if (done.length) this.host.record(done.map(c => ({ t: 'cancel' as const, cancel: { ...c, status: 'confirmed' as const, at: this.clock.now() } })));
-    }
-
-    /** 重啟時停在中途的刪單：還沒開始的算沒送出，開始了的算不明 */
-    private closeInterruptedCancels(): void {
-        const open = Object.values(this.host.engine.cancels).filter(c => c.status === 'prepared' || c.status === 'dispatchStarted');
-        if (!open.length) return;
-        this.host.record(open.map(c => ({
-            t: 'cancel' as const,
-            cancel: { ...c, status: c.status === 'prepared' ? 'notSent' as const : 'unknown' as const, at: this.clock.now() },
-        })));
+    /** 使用者刪除引擎送出的委託；核心已有進行中的刪單時不會重複送。回傳是否有刪單在處理 */
+    requestCancel(intentKey: IntentKey): 'ok' | 'rejected' | 'notSaved' {
+        if (!this.command({ op: 'cancelOrder', intentKey })) return 'notSaved';
+        const active = Object.values(this.host.engine.cancels).some(c => c.intentKey === intentKey && c.status !== 'refused' && c.status !== 'notSent');
+        return active ? 'ok' : 'rejected';
     }
 
     // ───────── 指令 ─────────
