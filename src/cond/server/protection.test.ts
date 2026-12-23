@@ -572,6 +572,8 @@ describe('17 過時的行情與狀態', () => {
         await start();
         const plan = await rig.arm(input());
         for (let i = 0; i < 3; i++) await rig.trade('2330', 1_000);
+        // 比上一筆成交新，但送到時已經過時
+        await run(30_000);
         await lateTick(940, 12_000, 1_000);
         await run(6_000);
         expect(status(plan.id)).toEqual(['armed', null]);
