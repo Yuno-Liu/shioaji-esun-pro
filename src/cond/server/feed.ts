@@ -165,6 +165,9 @@ export class Feed {
     }
 
     /** 連線正常而且沒有全域缺口 */
+    /** 這檔的行情訂閱正常，沒有未結束的缺口 */
+    covers(code: string): boolean { return this.entries.get(code)?.gapFrom === null; }
+
     get watching(): boolean { return !this.stopped && this.live && this.gaps.size === 0; }
 
     health(): FeedHealth[] {
@@ -539,23 +542,23 @@ export class Feed {
         if (!this.live || this.gaps.size) return;
         const ok = [...this.entries.values()].filter(e => e.gapFrom === null && [...e.channels.values()].every(s => s.subscribed === 'true'));
         // 盤外沒有條件要判斷，也沒有會變動的五檔
-        const quiet = !inStockSession(clock.now()) ? [] : ok.filter(e => clock.now() - e.bookAt >= BOOK_QUIET_MS && this.provable(e));
-        const confirmed = new Set<string>();
+        const quiet = !inStockSession(clock.now()) ? [] : ok.filter(e => clock.now() - e.bookAt >= BOOK_QUIET_MS && this.deps.bookPrices(e.contract.code)?.length !== 0);
+        const matched = new Set<string>();
         const askedAt = clock.now();
         if (quiet.length) {
             try {
                 for (const s of await client.snapshots(quiet.map(e => e.contract))) {
                     const e = this.entries.get(s.code);
-                    if (e && same(e.bid, s.buy_price, s.buy_volume) && same(e.ask, s.sell_price, s.sell_volume)) confirmed.add(s.code);
+                    if (e && same(e.bid, s.buy_price, s.buy_volume) && same(e.ask, s.sell_price, s.sell_volume)) matched.add(s.code);
                 }
             } catch { /* 沒有快照就不能證明，維持未核對 */ }
         }
         if (this.stopped || !this.live) return;
         for (const e of ok) {
             if (this.entries.get(e.contract.code) !== e || e.gapFrom !== null) continue;
-            const bookConfirmed = confirmed.has(e.contract.code);
+            const bookFresh = matched.has(e.contract.code);
             // 快照只證明開始查詢那一刻
-            step({ type: 'feedVerified', now: bookConfirmed ? askedAt : clock.now(), contract: e.contract, bookConfirmed });
+            step({ type: 'feedVerified', now: bookFresh ? askedAt : clock.now(), contract: e.contract, bookFresh, bookConfirmed: bookFresh && this.provable(e) });
         }
     }
 }

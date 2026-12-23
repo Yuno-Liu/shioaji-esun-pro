@@ -31,22 +31,26 @@ export class FactsStore {
     private readonly quotes = new Map<string, Quote>();
     /** 商品 → 最近一次看到真實成交的日期 */
     private readonly traded = new Map<string, string>();
-    private readonly suspended = new Set<string>();
+    /** 帶暫停旗標的商品，成交與五檔分開記：其中一種沒有旗標不代表已解除 */
+    private readonly suspended = { trade: new Set<string>(), book: new Set<string>() };
 
     constructor(private readonly client: SidecarClient, private readonly clock: Clock) {}
 
     noteEvent({ event, suspended }: MappedEvent): void {
         const now = this.clock.now();
         const q = this.quotes.get(event.code) ?? { last: null, bid1: null, ask1: null, at: 0 };
+        if (event.type !== 'index') {
+            const flagged = this.suspended[event.type];
+            if (suspended) flagged.add(event.code); else flagged.delete(event.code);
+        }
         if (event.type === 'trade') {
-            if (suspended) this.suspended.add(event.code); else this.suspended.delete(event.code);
             if (event.simulated || suspended) return;
             q.last = event.close;
             this.traded.set(event.code, taipei(event.at).date);
         } else if (event.type === 'index') {
             q.last = event.close;
         } else {
-            if (event.simulated) return;
+            if (event.simulated || suspended) return;
             q.bid1 = event.bids.find(l => l.price > 0)?.price ?? null;
             q.ask1 = event.asks.find(l => l.price > 0)?.price ?? null;
         }
@@ -107,7 +111,7 @@ export class FactsStore {
             referenceCheck: this.referenceCheck(contract.code, reference, tradingDay, engine),
             tradedToday: this.traded.get(contract.code) === taipei(now).date,
             phase: stockPhase(now),
-            suspended: this.suspended.has(contract.code) ? true : known.trading_suspended ?? null,
+            suspended: this.suspended.trade.has(contract.code) || this.suspended.book.has(contract.code) ? true : known.trading_suspended ?? null,
         };
     }
 

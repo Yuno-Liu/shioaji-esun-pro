@@ -516,7 +516,7 @@ export type CoreInput =
     | { type: 'market'; now: number; event: MarketEvent }
     | { type: 'session'; now: number; contract: ContractRef; info: SessionInfo }
     | { type: 'gapOpened' | 'gapClosed'; now: number; contract: ContractRef | null; gap: FeedGap }
-    | { type: 'feedVerified'; now: number; contract: ContractRef; bookConfirmed: boolean }
+    | { type: 'feedVerified'; now: number; contract: ContractRef; bookFresh: boolean; bookConfirmed: boolean }
     | { type: 'positions'; now: number; snapshots: PositionSnapshot[] }
     | { type: 'gates'; now: number; gates: Gates }
     | { type: 'clock'; now: number }

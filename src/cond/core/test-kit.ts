@@ -146,7 +146,10 @@ export class World {
         const levels = (x: [number, number][]): BookLevel[] => x.map(([price, volume]) => ({ price, volume }));
         return this.step({ type: 'market', now: this.now, event: { type: 'book', code: '2330', at: this.now, bids: levels(bids), asks: levels(asks), simulated } });
     }
-    verified(bookConfirmed = false): CoreEffect[] { return this.step({ type: 'feedVerified', now: this.now, contract: TSMC, bookConfirmed }); }
+    /** bookFresh：快照的最佳買賣與手上五檔一致；bookConfirmed：而且足以證明條件要看的價位 */
+    verified(bookConfirmed = false, bookFresh = bookConfirmed): CoreEffect[] {
+        return this.step({ type: 'feedVerified', now: this.now, contract: TSMC, bookFresh, bookConfirmed });
+    }
     gapOpen(kind: FeedGap['kind'], from = this.now, contract: ContractRef | null = null): CoreEffect[] {
         return this.step({ type: 'gapOpened', now: this.now, contract, gap: { kind, from, to: null } });
     }

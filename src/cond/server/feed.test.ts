@@ -143,6 +143,28 @@ describe('五檔快照核對', () => {
         expect(rig.sidecar.placed).toHaveLength(0);
         expect(rig.plan(planId).status).toBe('armed');
     });
+
+    it.each([[true, 1], [false, 0]])('久沒變動的五檔搭配到價：快照最佳買賣一致（%s）才算數', async (matched, sent) => {
+        rig = await Rig.create();
+        rig.hold('2330', 5_000);
+        await rig.boot();
+        const input = book(998);
+        input.rule.all[0]!.params.holdSec = 0;
+        input.rule.all.push({ ...priceInput({ accountKey: ACCOUNT_KEY }).rule.all[0]!, id: 'b' } as never);
+        planId = (await rig.arm(input)).id;
+        await rig.trade('2330', 1_000);
+        rig.sidecar.book('2330', [[999, 50], [998, 40]], [[1_001, 60]], quoteTime(rig.clock.now()));
+        await rig.settle();
+        await new Promise(resolve => { setTimeout(resolve, 20); });
+        if (!matched) rig.sidecar.stocks.get('2330')!.bid = [997, 50];
+        for (let i = 0; i < 20; i++) await rig.clock.advance(1_000);
+        // rig.trade 會連快照一起改，這裡只送成交
+        rig.sidecar.tick('2330', 940, quoteTime(rig.clock.now()));
+        await rig.settle();
+        await new Promise(resolve => { setTimeout(resolve, 20); });
+        await rig.clock.advance(1_000);
+        expect(rig.sidecar.placed).toHaveLength(sent);
+    });
 });
 
 describe('缺口', () => {

@@ -250,6 +250,20 @@ describe('7、8 瀏覽器續租', () => {
     const exits = async (body: object = LEASE) => (await api('POST /cond/v1/leases', '', body as typeof LEASE)).body.engineExits.map(x => x.code);
     const conflict = () => ({ ...LEASE, exits: [{ id: 't1', source: 'trigger', env: 'simulation', accountKey: ACCOUNT_KEY, code: '2330', side: 'Sell', lot: 'IntradayOdd', cond: 'Cash' }] });
 
+    it('單一商品的行情中斷時不列，恢復後才列', async () => {
+        await start();
+        await rig.arm(input());
+        expect(await exits()).toEqual(['2330']);
+        rig.sidecar.subscribeIgnored = true;
+        rig.sidecar.subscriptions.clear();
+        await run(6_000);
+        expect(rig.engine.feed.health()[0]!.gap).not.toBeNull();
+        expect(await exits()).toEqual([]);
+        rig.sidecar.subscribeIgnored = false;
+        await run(8_000);
+        expect(await exits()).toEqual(['2330']);
+    });
+
     it('只列真的在保護的：送出未終結的列入；一般待確認、全部暫停、尚未就緒不列', async () => {
         await start();
         await rig.arm(input());

@@ -24,13 +24,15 @@ export interface Quote {
     emptySince: number | null;
     /** 最近一次核對到訂閱存在 */
     verifiedAt: number | null;
+    /** 最近一次快照的最佳買賣與手上五檔一致 */
+    bookVerifiedAt: number | null;
     /** 最近一次以快照證明五檔沒有過時 */
     confirmedAt: number | null;
     /** 最近一筆真實成交的時間；換日不清除 */
     lastTradeAt: number | null;
 }
 export const emptyQuote = (): Quote => ({
-    trade: null, book: null, tradeTrial: false, bookTrial: false, emptySince: null, verifiedAt: null, confirmedAt: null, lastTradeAt: null,
+    trade: null, book: null, tradeTrial: false, bookTrial: false, emptySince: null, verifiedAt: null, bookVerifiedAt: null, confirmedAt: null, lastTradeAt: null,
 });
 
 export interface LeafMem {

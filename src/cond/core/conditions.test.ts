@@ -71,6 +71,16 @@ describe('到價、突破、跌破', () => {
         w.verified();
         expect(val(w, id).value).toBe('false');
     });
+
+    it('五檔：只核對到訂閱存在不夠，快照的最佳買賣也要一致', () => {
+        const [w, id] = watch(leaf('bookLevel', { book: 'bid', price: 99, cmp: 'lte', volume: 10, holdSec: 0 }));
+        w.book([[100, 1], [99, 30]], [[101, 5]]);
+        w.now += 16_000;
+        w.verified();
+        expect(val(w, id)).toMatchObject({ value: 'unknown', reason: 'feedDown' });
+        w.verified(false, true);
+        expect(val(w, id).value).toBe('false');
+    });
 });
 
 describe('漲跌幅', () => {
@@ -269,7 +279,7 @@ describe('某價位掛單量快速減少', () => {
         }
         const [w2, id2] = watch(drop());
         w2.book(five(200), asks);
-        for (let i = 0; i < 12; i++) { w2.now += 5000; w2.verified(); }
+        for (let i = 0; i < 12; i++) { w2.now += 5000; w2.verified(false, true); }
         expect(prepares(w2.book(five(20), asks))).toEqual([id2]);
     });
 

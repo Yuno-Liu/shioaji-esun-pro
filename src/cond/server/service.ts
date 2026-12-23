@@ -144,8 +144,8 @@ export class Service {
     /** 真的正在保護部位的出場條件；瀏覽器會因此拒絕設定同一部位的停損，所以不確定的一律不列 */
     private protecting(p: Plan): boolean {
         if (p.action.intent !== 'exit') return false;
-        // 沒有當日合約資料時不會判斷；觸發後先問的不會自動送單
-        if (p.status === 'armed') return p.onFire === 'send' && this.engine.hasSession(p.contract);
+        // 沒有當日合約資料或這檔行情中斷時不會判斷；觸發後先問的不會自動送單
+        if (p.status === 'armed') return p.onFire === 'send' && this.engine.hasSession(p.contract) && this.engine.feed.covers(p.contract.code);
         return (p.status === 'firing' || p.status === 'needsConfirm') && this.intents(p.id).some(i =>
             i.dispatch === 'prepared' || i.dispatch === 'dispatchStarted' || i.dispatch === 'unknown' || (i.dispatch === 'accepted' && !i.progress.terminal));
     }

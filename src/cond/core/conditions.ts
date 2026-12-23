@@ -155,7 +155,8 @@ export function evalLeaf(leaf: Leaf, prev: LeafMem | undefined, env: LeafEnv): L
     if (!data || data.day !== today) return blind('warmingUp');
     const proven = Math.max(data.arrived, isBook ? q.confirmedAt ?? 0 : 0);
     if (gap && proven <= gap.to) return blind('feedDown');
-    if (now - Math.max(proven, q.verifiedAt ?? 0) > EVIDENCE_MS) return blind('feedDown', true);
+    // 訂閱清單只說「想要訂閱」：五檔久沒變動時，要有快照佐證才算沒有過時
+    if (now - Math.max(proven, (isBook ? q.bookVerifiedAt : q.verifiedAt) ?? 0) > EVIDENCE_MS) return blind('feedDown', true);
 
     switch (leaf.kind) {
         case 'bookLevel':

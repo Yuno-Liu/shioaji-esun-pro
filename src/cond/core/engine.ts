@@ -412,7 +412,9 @@ export function step(state: State, input: CoreInput): CoreResult<Runtime> {
         case 'gapOpened':
         case 'gapClosed': onGap(tx, input); break;
         case 'feedVerified':
-            tx.setQuote(input.contract.code, { verifiedAt: tx.now, ...(input.bookConfirmed ? { confirmedAt: tx.now } : {}) });
+            tx.setQuote(input.contract.code, {
+                verifiedAt: tx.now, ...(input.bookFresh ? { bookVerifiedAt: tx.now } : {}), ...(input.bookConfirmed ? { confirmedAt: tx.now } : {}),
+            });
             evaluateAll(tx, input.contract.code);
             return tx.finish();
         case 'positions': applyPositions(tx, input.snapshots); break;
