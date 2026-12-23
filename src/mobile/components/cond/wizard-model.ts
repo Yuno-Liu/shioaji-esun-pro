@@ -204,7 +204,7 @@ function numberProblem(text: string, s: Extract<FieldSpec, { type: 'number' }>):
     if (n === null) return text.trim() ? '請輸入數字' : `請輸入${s.label}`;
     if (s.decimals === 0 && !Number.isInteger(n)) return '請輸入整數';
     if (Number(n.toFixed(s.decimals)) !== n) return `最多 ${s.decimals} 位小數`;
-    if (n < s.min || n > s.max) return `請輸入 ${fmtInt(s.min)} 到 ${fmtInt(s.max)}${s.unit}`;
+    if (n < s.min || n > s.max) return `請輸入 ${fmtInt(s.min)} 到 ${fmtInt(s.max)}${s.unit === '%' ? '%' : ` ${s.unit}`}`;
     return null;
 }
 
@@ -386,6 +386,7 @@ export function stepProblems(form: WizardForm, step: Step, ctx: CheckContext): P
         for (const l of form.leaves) Object.assign(out, leafProblems(l, ctx));
     }
     if (step === 'action') {
+        if (form.side === 'Sell' && form.all && ctx.closableLots === 0) out.all = '目前沒有整張可以賣';
         if (!(form.side === 'Sell' && form.all)) {
             const n = parseNumber(form.lots);
             const max = ctx.limits?.lotsPerOrder ?? null;

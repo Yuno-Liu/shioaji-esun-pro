@@ -8,6 +8,7 @@
 import { useSyncExternalStore } from 'react';
 import { engineSeen, subscribeEngineLink } from '../../../cond/client/engine-link';
 import type { ContractRef, PlanView } from '../../../cond/core/model';
+import type { ContractInfo } from '../../../lib/types/contract';
 
 export interface CondLink {
     /** 需要使用者處理的筆數 */
@@ -21,13 +22,17 @@ export interface CondLink {
 export interface CondWizardRequest {
     contract?: ContractRef | null;
     purpose?: 'entry' | 'exit' | 'flatten' | 'custom';
-    /** 持倉帶入：帳戶末三碼（與伺服器帳戶清單比對） */
-    accountTail?: string;
+    /** 持倉帶入：帳戶 key（src/cond/client/account-key 的 condAccountKey） */
+    accountKey?: string;
     /** 不能設定的原因：面板只顯示說明 */
     problem?: string | null;
     /** 修改既有的條件：啟用後取代它 */
     edit?: PlanView;
 }
+
+/** 合約 → 條件單的商品格式 */
+export const contractRefOf = (c: Pick<ContractInfo, 'security_type' | 'exchange' | 'code' | 'target_code' | 'name'>): ContractRef =>
+    ({ securityType: c.security_type as ContractRef['securityType'], exchange: c.exchange ?? '', code: c.code, targetCode: c.target_code, name: c.name });
 
 const NONE: CondLink = { attention: 0, unknown: false, counts: {} };
 let link: CondLink = NONE;

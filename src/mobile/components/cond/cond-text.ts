@@ -47,7 +47,7 @@ export const sideWord = (side: 'Buy' | 'Sell'): string => (side === 'Buy' ? '買
 export function reasonText(code: ReasonCode): string {
     return (REASONS as Record<string, { text: string } | undefined>)[code]?.text ?? `這個頁面還不認得的原因（${code}），請重新整理頁面`;
 }
-const needsAction = (code: ReasonCode | null): boolean =>
+export const reasonNeedsAction = (code: ReasonCode | null): boolean =>
     code !== null && ((REASONS as Record<string, { needsAction: boolean } | undefined>)[code]?.needsAction ?? true);
 
 /** 價格：去掉多餘的 0，最多兩位 */
@@ -63,7 +63,7 @@ export function leafText(l: Leaf): string {
     switch (l.kind) {
         case 'price': {
             const p = `${priceText(l.params.price)} 元`;
-            return { touchGte: `漲到 ${p} 以上`, touchLte: `跌到 ${p} 以下`, crossUp: `向上突破 ${p}`, crossDown: `向下跌破 ${p}` }[l.params.mode];
+            return { touchGte: `漲到 ${p}以上`, touchLte: `跌到 ${p}以下`, crossUp: `向上突破 ${p}`, crossDown: `向下跌破 ${p}` }[l.params.mode];
         }
         case 'changePct': {
             const { cmp, pct } = l.params;
@@ -169,7 +169,7 @@ export function planGroup(v: PlanView): PlanGroup {
     const { plan, intents } = v;
     if (plan.status === 'needsConfirm') return 'attention';
     if (intents.some(i => i.dispatch === 'unknown' || (i.progress.reserved && !i.progress.terminal))) return 'attention';
-    if (needsAction(plan.reason)) return 'attention';
+    if (reasonNeedsAction(plan.reason)) return 'attention';
     return isEnded(plan.status) ? 'ended' : 'watching';
 }
 export function groupPlans(plans: readonly PlanView[]): Record<PlanGroup, PlanView[]> {

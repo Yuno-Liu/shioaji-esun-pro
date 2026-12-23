@@ -5,7 +5,7 @@
 import { condFailureText } from '../../../cond/client/api';
 import type { CondSnapshot } from '../../../cond/client/store';
 import {
-    API_ERRORS, CLOCK_SKEW_MS, FIRST_BATCH_SCOPE, WARNINGS, type AccountView, type EngineStatus, type PositionKey,
+    API_ERRORS, CLOCK_SKEW_MS, FIRST_BATCH_SCOPE, WARNINGS, type AccountView, type BrowserDigest, type EngineStatus, type Plan, type PositionKey,
 } from '../../../cond/core/model';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtInt } from '../../lib/num-format';
@@ -74,15 +74,17 @@ export const usableAccounts = (st: EngineStatus | null): AccountView[] =>
     (st?.accounts ?? []).filter(a => a.usable && a.env === FIRST_BATCH_SCOPE.env && a.account.broker === FIRST_BATCH_SCOPE.broker && a.account.kind === 'S');
 
 const digits = (mask: string) => mask.replace(/\D/g, '').slice(-3);
-export const accountText = (a: AccountView): string => `永豐模擬 ···${digits(a.account.mask)}`;
-/** 以末三碼對應持倉帳戶 */
-export const accountByTail = (list: readonly AccountView[], tail: string): AccountView | undefined => {
-    const hit = list.filter(a => digits(a.account.mask) === tail.slice(-3));
-    return hit.length === 1 ? hit[0] : undefined;
-};
+export const accountText = (a: Pick<AccountView, 'account'>): string => `永豐模擬 ···${digits(a.account.mask)}`;
+
+/** 回報了同一部位停損停利的瀏覽器（衝突時讓使用者確認是哪一個） */
+export function conflictBrowsers(st: EngineStatus | null, p: Plan): BrowserDigest[] {
+    return (st?.browsers ?? []).filter(b => b.exits?.some(e => e.env === p.env && e.accountKey === p.account.key
+        && (e.code === null || e.code === p.contract.code || e.code === p.contract.targetCode) && (e.side === null || e.side === p.action.side)
+        && (e.cond === null || e.cond === p.action.cond)));
+}
 
 /** 現在不能建立的原因；可以時回 null */
-export function createProblem(s: CondSnapshot): string | null {
+export function createProblem(s: CondSnapshot, editing = false): string | null {
     if (failed(s) && s.failure) return condFailureText(s.failure);
     if (isUnknown(s)) return '正在讀取條件單伺服器的狀態，請稍候';
     const st = s.status!;
@@ -91,7 +93,7 @@ export function createProblem(s: CondSnapshot): string | null {
     if (st.env === null) return '還讀不到目前是模擬還是正式環境，請稍候再試';
     if (st.env !== FIRST_BATCH_SCOPE.env) return '目前是正式環境。條件單第一批只能在永豐模擬環境使用';
     if (usableAccounts(st).length === 0) return '找不到可以使用的永豐模擬證券帳戶。條件單第一批只支援永豐模擬帳戶，玉山和正式帳戶還沒開放';
-    if (st.usage && st.limits && st.usage.activePlans >= st.limits.activePlans) return `啟用中的條件已到上限（${fmtInt(st.limits.activePlans)} 個），請先取消不需要的`;
+    if (!editing && st.usage && st.limits && st.usage.activePlans >= st.limits.activePlans) return `啟用中的條件已到上限（${fmtInt(st.limits.activePlans)} 個），請先取消不需要的`;
     return null;
 }
 
