@@ -162,6 +162,85 @@ class EsunLocationTest(unittest.TestCase):
         self.assertFalse([ln for ln in lines if ln.startswith("proxy_set_header Origin")])
 
 
+UNSUBSCRIBE = "/api/v1/stream/unsubscribe"
+
+
+class CondLocationTest(unittest.TestCase):
+    """伺服器端條件單引擎的代理（docs/fork/conditional-orders.md §8.1）。"""
+
+    def setUp(self) -> None:
+        self.lines = directives(location_block("/cond/"))
+        self.text = "\n".join(self.lines)
+
+    def test_checks_run_before_proxying(self) -> None:
+        for check in ("cross_origin", "cross_site", "api_bad_type"):
+            self.assertLess(self.text.index(f"if ($shioaji_pro_{check}) {{"), self.text.index("proxy_pass "))
+        self.assertIn("limit_except GET POST {", self.lines)
+        self.assertIn("client_max_body_size 64k;", self.lines)
+
+    def test_engine_is_optional_and_never_retried(self) -> None:
+        # 上游放在變數裡才會在執行期連線；送單請求不可由 nginx 重送
+        self.assertIn("proxy_pass $cond_engine_upstream;", self.lines)
+        self.assertIn("proxy_next_upstream off;", self.lines)
+        self.assertNotIn("error_page", self.text)
+
+    def test_headers(self) -> None:
+        for line in (
+            "proxy_set_header Host $http_host;", 'proxy_set_header X-Cond-Engine-Token "${COND_ENGINE_TOKEN}";',
+            'proxy_set_header Authorization "";', 'proxy_set_header Cookie "";',
+            'add_header Cache-Control "no-store" always;', SECURITY_INCLUDE,
+        ):
+            self.assertIn(line, self.lines)
+        # 引擎自己比對 Origin，不可清除
+        self.assertNotIn("proxy_set_header Origin", self.text)
+
+
+class UnsubscribeInterceptTest(unittest.TestCase):
+    """退訂先問引擎，連不到才改送 sidecar（§6.2）；實際行為見 test_nginx_container.py。"""
+
+    def setUp(self) -> None:
+        self.engine = directives(location_block(UNSUBSCRIBE, "="))
+        self.fallback = directives(dict(all_locations())["@cond_unsubscribe_sidecar"])
+        self.api = directives(location_block("/api/"))
+
+    def test_repeats_every_api_check(self) -> None:
+        text = "\n".join(self.engine)
+        for check, code in (("cross_origin", 403), ("cross_site", 403), ("api_bad_type", 415)):
+            block = f"if ($shioaji_pro_{check}) {{\nreturn {code};\n}}"
+            self.assertIn(block, "\n".join(self.api))
+            self.assertIn(block, text)
+            self.assertLess(text.index(block), text.index("return 418;"))
+
+    def test_repeats_every_api_header_and_limit(self) -> None:
+        shared = [ln for ln in self.api if ln.startswith(("proxy_set_header ", "add_header ", "include ", "client_max_body_size ",
+                                                          "proxy_http_version ", "proxy_buffering ", "proxy_next_upstream "))]
+        self.assertGreaterEqual(len(shared), 12)
+        for name, lines in (("engine", self.engine), ("fallback", self.fallback)):
+            for line in shared:
+                self.assertIn(line, lines, name)
+            self.assertIn("limit_except POST {", lines, name)
+
+    def test_falls_back_only_when_engine_is_unreachable_or_disabled(self) -> None:
+        self.assertIn("error_page 418 502 504 = @cond_unsubscribe_sidecar;", self.engine)
+        # 引擎自己回的錯誤不可觸發備援，否則明確拒絕後又會送一次
+        self.assertIn("proxy_intercept_errors off;", self.engine)
+        self.assertIn('if ($cond_unsubscribe_token = "") {', self.engine)
+        self.assertIn("proxy_connect_timeout 1s;", self.engine)
+        self.assertIn("proxy_read_timeout 3s;", self.engine)
+        self.assertIn("proxy_pass ${SHIOAJI_API_UPSTREAM};", self.fallback)
+
+
+class CondTokenScopeTest(unittest.TestCase):
+    def test_token_only_reaches_the_engine(self) -> None:
+        text = re.sub(r"(?m)#.*$", "", _read(TEMPLATE))
+        self.assertEqual(text.count("${COND_ENGINE_TOKEN}"), 2)
+        holders = {arg for arg, body in all_locations() if "COND_ENGINE_TOKEN" in "\n".join(directives(body))}
+        self.assertEqual(holders, {"^~ /cond/", f"= {UNSUBSCRIBE}"})
+        users = {arg for arg, body in all_locations() if "$cond_unsubscribe_token" in body}
+        self.assertEqual(users, {f"= {UNSUBSCRIBE}"})
+        self.assertIn('proxy_set_header X-Cond-Engine-Token "";', directives(dict(all_locations())["@cond_unsubscribe_sidecar"]))
+
+
 class HostAllowlistTest(unittest.TestCase):
     def test_unknown_hosts_are_dropped_and_origin_must_match_host(self) -> None:
         text = _read(TEMPLATE)
