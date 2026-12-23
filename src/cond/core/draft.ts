@@ -247,7 +247,7 @@ export function buildDraft(
             // 條件商品與下單商品相同（otherSymbol 尚未開放），統一用伺服器讀到的商品資料
             rule: { all: p.rule.all.map(l => ({ ...l, contract: facts.contract }) as Leaf) },
             onFire: p.onFire, action, protect: null, group: null, replaces: input.replaces, note: p.note, digest: '',
-            createdAt: now, updatedAt: now,
+            createdAt: now, updatedAt: now, inputGuard: p.action.guard, alert: null,
             lastClose: offHours && facts.last !== null ? { date: taipeiDate(now), price: facts.last } : null,
         });
     }
@@ -260,7 +260,7 @@ export function buildDraft(
 
     const previews: OrderPreview[] = [];
     for (const [i, plan] of plans.entries()) {
-        if (plan.action.intent === 'exit' && browserConflicts(state.engine, planPosition(plan))) return no('BROWSER_CONFLICT', `plans[${i}]`);
+        if (plan.action.intent === 'exit' && browserConflicts(state.engine, planPosition(plan), gates)) return no('BROWSER_CONFLICT', `plans[${i}]`);
         const r = previewOf(tx, plan, ctx.contracts.find(c => c.contract.code === plan.contract.code)!, ctx, plans);
         if (!r.ok) return { ...r, ...(r.field ? { field: `plans[${i}].${r.field}` } : {}) };
         previews.push(r.preview);
@@ -276,7 +276,7 @@ function stable(v: unknown): unknown {
 }
 
 export function canonicalPlan(p: Plan): string {
-    const { id, env, account, contract, validity, rule, onFire, action, protect, group, replaces, note } = p;
-    return JSON.stringify(stable({ id, env, account, contract, validity, rule, onFire, action, protect, group, replaces, note }));
+    const { id, env, account, contract, validity, rule, onFire, action, inputGuard, protect, group, replaces, note } = p;
+    return JSON.stringify(stable({ id, env, account, contract, validity, rule, onFire, action, inputGuard, protect, group, replaces, note }));
 }
 

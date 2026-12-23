@@ -35,7 +35,8 @@ class Sim {
     listDirty = true;
     readonly listLag: number;
     readonly keepsTag: boolean;
-    stats = { sent: 0, unknown: 0, restarts: 0, sold: 0 };
+    entryBlocked = false;
+    stats = { sent: 0, unknown: 0, restarts: 0, sold: 0, cancels: 0, blocked: 0, unfilled: 0, resold: 0 };
 
     constructor(seed: number) {
         this.rnd = mulberry32(seed);
@@ -163,6 +164,15 @@ class Sim {
         }
         expect(w.gates.env).toBe('simulation');
         expect(w.state.engine.pausedAll.on).toBe(false);
+        if (i.order.side === 'Buy') expect(this.entryBlocked, '當日虧損上限後不可進場').toBe(false);
+        // 未成交後再確認：加上先前成交的，不可超過原本要賣的數量
+        const { quantity } = w.plan(i.planId).action;
+        const target = quantity === 'allClosable' ? w.intents(i.planId).find(x => x.dispatch === 'accepted')?.order.quantity : quantity;
+        if (target !== undefined && i.order.side === 'Sell') {
+            const done = this.real.filter(o => o.tag !== null && w.intents(i.planId).some(x => x.tag === o.tag)).reduce((s, o) => s + o.filled, 0);
+            expect(done + i.order.quantity, `${key} 超過原本要賣的數量`).toBeLessThanOrEqual(target);
+            if (done > 0) this.stats.resold += 1;
+        }
         // 同一個條件還有不明或在場上的委託時不可再送
         for (const other of w.intents(i.planId)) if (other.key !== key) expect(['notSent', 'refused', 'accepted']).toContain(other.dispatch);
         if (i.order.side === 'Sell') {
@@ -177,7 +187,17 @@ class Sim {
             return o;
         };
         const outcome = (status: 'refused' | 'notSent' | 'unknown'): DispatchOutcome => ({ status, code: 'x', message: '', ref: null });
-        if (roll < 0.1) return void w.result(key, outcome('refused'));
+        if (roll < 0.1) {
+            // 被拒的委託常留在清單裡，回報也可能比回應早到
+            const o = this.chance(0.6) ? place() : null;
+            if (o) o.dead = true;
+            const report = () => { if (o) w.report({ eventId: null, instanceId: w.instanceId, accountKey: ACCOUNT.key, kind: 'refused', tag: o.tag, ref: w.ref(o.id), fill: null }); };
+            const early = this.chance(0.3);
+            if (early) report();
+            w.result(key, outcome('refused'));
+            if (!early && this.chance(0.3)) report();
+            return;
+        }
         if (roll < 0.18) return void w.result(key, outcome('notSent'));
         if (roll < 0.35) {
             this.stats.unknown += 1;
@@ -192,6 +212,47 @@ class Sim {
         // 早到的回報
         if (this.chance(0.3)) this.fill(o, 1, true);
         w.result(key, { status: 'accepted', ref: w.ref(o.id), reserved: false, instanceId: w.instanceId });
+    }
+
+    /** 使用者從條件單頁刪單；結果可能是成功、拒絕、不明或沒有送出，期間也可能成交 */
+    cancelOrder(): void {
+        const { w } = this;
+        const live = Object.values(w.state.engine.intents).filter(i => i.dispatch === 'accepted' && !i.progress.terminal);
+        if (!live.length) return;
+        const i = this.pick(live);
+        const effect = w.command({ op: 'cancelOrder', intentKey: i.key }).find(e => e.type === 'cancelOrder');
+        if (effect?.type !== 'cancelOrder') return;
+        const { cancelKey } = effect;
+        const status = (s: 'dispatchStarted' | 'accepted' | 'refused' | 'unknown' | 'notSent') => w.step({ type: 'cancelProgress', now: w.now, cancelKey, status: s });
+        if (this.chance(0.1)) return void status('notSent');
+        status('dispatchStarted');
+        this.stats.cancels += 1;
+        const o = this.real.find(r => r.tag === i.tag)!;
+        const open = () => o.quantity - o.filled - o.cancelled;
+        if (open() > 0 && this.chance(0.2)) this.fill(o, 1, this.chance(0.7));
+        const roll = this.rnd();
+        if (roll < 0.6 || roll >= 0.85) {
+            o.cancelled += open();
+            this.listDirty = true;
+        }
+        if (this.chance(0.05)) return this.crash();
+        status(roll < 0.6 ? 'accepted' : roll < 0.85 ? 'refused' : 'unknown');
+        if (o.cancelled > 0 && this.chance(0.6)) w.report({ eventId: null, instanceId: w.instanceId, accountKey: ACCOUNT.key, kind: 'cancel', tag: o.tag, ref: w.ref(o.id), fill: null });
+    }
+
+    browser(): void {
+        this.entryBlocked = !this.entryBlocked;
+        this.stats.blocked += 1;
+        this.w.command({ op: 'browser', digest: { clientId: `desktop-${'a'.repeat(32)}`, label: '', locked: false, entryBlocked: this.entryBlocked, exits: [], receivedAt: this.w.now, leaseUntil: this.w.now + 90_000 } });
+    }
+
+    /** 這裡判定為沒有送出或被拒的都是事實：不可變成已接受，也不可出現「後來出現」的提醒 */
+    checkJudged(): void {
+        for (const i of Object.values(this.w.state.engine.intents)) {
+            const o = this.real.find(r => r.tag === i.tag);
+            if (!o || o.dead) expect(i.dispatch, `${i.key} 沒有成立的委託`).not.toBe('accepted');
+        }
+        for (const id of this.ids) expect(this.w.plan(id)?.alert ?? null, `${id} 假的提醒`).toBeNull();
     }
 
     /** 重啟：完整 journal，或最後一批只寫到一半（該批的動作還沒執行） */
@@ -273,9 +334,16 @@ class Sim {
         for (const id of prepares(effects)) this.server(id, false);
         if (this.chance(0.15)) {
             const asking = this.ids.filter(id => w.plan(id)?.status === 'needsConfirm');
-            if (asking.length) this.server(this.pick(asking), true);
+            if (asking.length) {
+                const id = this.pick(asking);
+                if (w.plan(id).reason === 'exitUnfilled') this.stats.unfilled += 1;
+                this.server(id, true);
+            }
         }
         if (this.chance(0.05)) this.resolveUnknown();
+        if (this.chance(0.05)) this.cancelOrder();
+        if (this.chance(0.02)) this.browser();
+        this.checkJudged();
         for (const i of Object.values(w.state.engine.intents)) if (i.planId && !this.ids.includes(i.planId)) this.ids.push(i.planId);
     }
 
@@ -292,7 +360,7 @@ class Sim {
 
 describe('亂數事件序列', () => {
     it('自動最多送一次、不明不重送、賣出不超過庫存、試撮不觸發、重播等價', () => {
-        const total = { sent: 0, unknown: 0, restarts: 0, sold: 0 };
+        const total = { sent: 0, unknown: 0, restarts: 0, sold: 0, cancels: 0, blocked: 0, unfilled: 0, resold: 0 };
         for (let seed = 1; seed <= 150; seed++) {
             const sim = new Sim(seed);
             try {
@@ -308,6 +376,10 @@ describe('亂數事件序列', () => {
         expect(total.unknown).toBeGreaterThan(50);
         expect(total.restarts).toBeGreaterThan(200);
         expect(total.sold).toBeGreaterThan(200);
+        expect(total.cancels).toBeGreaterThan(50);
+        expect(total.blocked).toBeGreaterThan(200);
+        expect(total.unfilled).toBeGreaterThan(50);
+        expect(total.resold).toBeGreaterThan(3);
         if (process.env.COND_STATS) throw new Error(JSON.stringify(total));
     }, 20_000);
 });

@@ -7,6 +7,7 @@ import type { Core, PrepareFacts } from '../core/contract';
 import type {
     ConfirmOffer, ContractRef, CoreInput, DispatchOutcome, Env, Gates, IntentKey, OrderRow, Plan, PositionKey, PositionSnapshot, ReasonCode, SendIntent,
 } from '../core/model';
+import type { StockPosition } from '../../lib/types/portfolio';
 import { AccountBook } from './accounts';
 import { sleep, taipei, type Clock } from './clock';
 import type { EngineConfig } from './config';
@@ -17,8 +18,9 @@ import { FactsStore } from './facts';
 import { Feed } from './feed';
 import { HttpClient } from './http-request';
 import { Journal } from './journal';
+import { LastGood } from './last-good';
 import type { Logger } from './logger';
-import { mapOrderEvent, mapPositions, mapTrades } from './order-map';
+import { dealOf, mapOrderEvent, mapPositions, mapTrades } from './order-map';
 import { SidecarClient, type SidecarInfo } from './sidecar-client';
 
 export interface EngineOptions {
@@ -43,6 +45,14 @@ const ROTATE_CHECK_MS = 60_000;
 const REPORT_SETTLE_MS = 300;
 /** 券商在成交後約 0.5 秒內可能還回舊庫存；核心要求晚於 1 秒 */
 const FILL_SETTLE_MS = 1_300;
+/** 庫存查詢的最短間隔；出場送單前的讀取除外 */
+const POSITIONS_GAP_MS = 1_500;
+/** 庫存突然變成 0：至少隔這麼久再讀一次才相信 */
+const ZERO_RECHECK_MS = 1_000;
+/** 觸發後的其他讀取超過這麼久，/info 就要重讀；核心只接受 2 秒內的 */
+const INFO_RECHECK_MS = 1_000;
+/** 讀不到 /info 時，隔多久再試一次觸發流程 */
+const PREPARE_RETRY_MS = 500;
 /** 送出結果不明後，向券商對帳的時間；之後每 5 分鐘 */
 const REFRESH_STEPS_MS = [15_000, 60_000];
 const REFRESH_EVERY_MS = 5 * 60_000;
@@ -81,6 +91,9 @@ class SharedRead<T> {
     }
 }
 
+/** 部位的識別 */
+const keyOf = (p: PositionKey): string => [p.env, p.accountKey, p.code, p.cond, p.exitSide].join('|');
+
 export class Engine {
     readonly config: EngineConfig;
     readonly core: Core;
@@ -113,6 +126,15 @@ export class Engine {
     private readonly issuedTags = new Set<string>();
     private readonly refreshSteps = new Map<IntentKey, number>();
     private readonly reportSubscribed = new Set<string>();
+    /** 上一份庫存的原始內容，間隔太短的查詢直接沿用 */
+    private lastPositions: { env: Env; startedAt: number; rows: Map<string, StockPosition[]> } | null = null;
+    private positionsAt = -Infinity;
+    private positionsLater: Promise<void> | null = null;
+    private readonly held = new Map<string, number>();
+    /** 突然變成 0、還沒確認的部位，與第一次讀到 0 的時間 */
+    private readonly doubtful = new Map<string, number>();
+    /** 還沒反映在庫存裡的成交回報：`帳戶|商品|買賣` 與時間 */
+    private readonly dealtAt = new Map<string, number>();
     private readonly orderReads = new SharedRead(() => this.readOrders(false));
     private readonly positionReads = new SharedRead(() => this.readPositions());
     private infoReading: Promise<void> | null = null;
@@ -123,7 +145,7 @@ export class Engine {
         this.clock = options.clock;
         this.log = options.log;
         this.http = new HttpClient(options.clock);
-        this.client = new SidecarClient(this.http, options.config.sidecarUrl, options.config.send);
+        this.client = new SidecarClient(this.http, options.config.sidecarUrl, options.config.send, options.clock);
         this.facts = new FactsStore(this.client, options.clock);
     }
 
@@ -140,6 +162,8 @@ export class Engine {
         // recover 會產生 effects，要先接好
         const early: NonJournalEffect[] = [];
         this.host.onEffects = effects => { early.push(...effects); };
+        const lastGood = new LastGood(config.stateDir);
+        const lastGoodAt = lastGood.read(clock.now());
         const writable = this.host.boot(randomUUID());
         this.feed = new Feed({
             client: this.client, clock, log,
@@ -157,8 +181,9 @@ export class Engine {
                 this.facts.invalidate();
                 void this.refreshPortfolio();
             },
+            onGood: at => lastGood.write(at),
             bookPrices: code => this.bookPrices(code),
-        }, this.host.lastRecordAt);
+        }, lastGoodAt ?? this.host.previousRecordAt);
         this.dispatcher = new Dispatcher({
             core, host: this.host, client: this.client, facts: this.facts, clock, log, config, readyAt,
             gates: () => this.gates(),
@@ -167,7 +192,7 @@ export class Engine {
             account: key => this.accounts.get(key),
             scrub: text => this.accounts.scrub(text),
             onSettled: (intent, outcome) => this.settled(intent, outcome),
-            onCancelSettled: () => this.later(REPORT_SETTLE_MS, () => { void this.refreshPortfolio(); }),
+            onCancelSettled: () => this.later(REPORT_SETTLE_MS, () => this.refreshOrders()),
         });
         log.info('started', { epoch: this.lock.epoch, seq: this.host.rev, send: config.send, safeMode: !writable });
         if (!writable) return;
@@ -269,11 +294,8 @@ export class Engine {
         const changed = known !== null && info.instanceId !== null && known !== info.instanceId;
         this.host.step({ type: 'gates', now: this.clock.now(), gates: this.gates() });
         if (!changed) return;
+        // 是否全部暫停由核心依時段與未結的委託決定
         this.log.warn('instanceChanged');
-        const live = Object.values(this.host.engine.plans).some(p => LIVE_PLAN.has(p.status));
-        if (live && !this.host.engine.pausedAll.on) {
-            this.host.step({ type: 'command', now: this.clock.now(), command: { op: 'pauseAll', reason: 'instanceChanged' } });
-        }
         this.reportSubscribed.clear();
         this.facts.invalidate();
         void this.refreshAccounts().then(() => this.refreshPortfolio(), () => undefined);
@@ -360,12 +382,21 @@ export class Engine {
 
     // ───────── 委託與庫存 ─────────
 
-    /** 條件單、未釋放的保留帳與使用者正在查詢的帳戶 */
+    /** 條件單、還可能有變化的委託、未釋放的保留帳與使用者正在查詢的帳戶 */
     private relevantAccounts(): string[] {
-        const { plans, reservations } = this.host.engine;
+        const { plans, reservations, intents } = this.host.engine;
+        const now = this.clock.now();
+        const today = taipei(now).date;
         const keys = new Set<string>();
         for (const p of Object.values(plans)) if (LIVE_PLAN.has(p.status)) keys.add(p.account.key);
         for (const r of Object.values(reservations)) if (!r.released) keys.add(r.position.accountKey);
+        for (const i of Object.values(intents)) {
+            const open = i.dispatch === 'accepted' ? !i.progress.terminal : i.dispatch === 'unknown' || i.dispatch === 'dispatchStarted';
+            // 判定沒有送出的，當天仍可能出現在券商的清單
+            const mayAppear = i.dispatch === 'closedNotSent' ? (i.watchTagUntil ?? 0) >= now
+                : (i.dispatch === 'notSent' || i.dispatch === 'refused') && i.dispatchedAt !== null && taipei(i.dispatchedAt).date === today;
+            if (open || mayAppear) keys.add(i.position.accountKey);
+        }
         for (const p of this.requested.values()) keys.add(p.accountKey);
         return [...keys].filter(key => this.accounts.get(key)?.account_type === 'S');
     }
@@ -404,20 +435,84 @@ export class Engine {
         if (!env) throw new Error('env');
         const startedAt = this.clock.now();
         const keys = this.relevantAccounts();
+        if (keys.length) this.positionsAt = startedAt;
         const lists = await Promise.all(keys.map(key => this.client.positions(this.accounts.get(key)!)));
         if (this.stopped || this.env !== env) throw new Error('env');
+        const rows = new Map(keys.map((key, i) => [key, lists[i]!]));
+        this.lastPositions = { env, startedAt, rows };
+        return this.applyPositions(env, startedAt, rows);
+    }
+
+    private applyPositions(env: Env, startedAt: number, rows: Map<string, StockPosition[]>): PositionSnapshot[] {
         const now = this.clock.now();
         const interested = this.interestedPositions();
-        const snapshots = lists.flatMap((rows, i) => mapPositions(rows, keys[i]!, env, interested, startedAt, now));
+        const snapshots = [...rows].flatMap(([key, list]) => {
+            const mapped = mapPositions(list, key, env, interested, startedAt, now);
+            if (mapped.unreadable.length && this.every(`unreadable|${key}`, ROTATE_CHECK_MS, now)) this.log.warn('positionUnreadable', { codes: mapped.unreadable.join(',') });
+            return mapped.snapshots;
+        }).filter(s => this.believable(s, startedAt));
+        for (const [id, at] of this.dealtAt) if (at + ZERO_RECHECK_MS < startedAt) this.dealtAt.delete(id);
         if (snapshots.length) this.host.step({ type: 'positions', now, snapshots });
         return snapshots;
     }
 
-    /** 查詢或建立條件用：確保這個部位的庫存與委託是剛讀的；讀不到為 null */
-    async portfolioFor(positions: PositionKey[]): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
+    /** 上一份大於 0、這次突然是 0 而且沒有成交回報：可能只是短暫漏列，再讀一次仍是 0 才相信 */
+    private believable({ position, quantity }: PositionSnapshot, startedAt: number): boolean {
+        const id = keyOf(position);
+        const before = this.held.get(id) ?? 0;
+        if (quantity === 0 && before > 0) {
+            const first = this.doubtful.get(id);
+            const dealt = this.dealtAt.has(`${position.accountKey}|${position.code}|${position.exitSide}`);
+            if (!dealt && (first === undefined || startedAt - first < ZERO_RECHECK_MS)) {
+                if (first === undefined) {
+                    this.doubtful.set(id, startedAt);
+                    this.log.warn('positionVanished', { code: position.code });
+                    this.later(ZERO_RECHECK_MS, () => { void this.refreshPositions(); });
+                }
+                return false;
+            }
+        }
+        this.doubtful.delete(id);
+        this.held.set(id, quantity);
+        return true;
+    }
+
+    /** 不急的庫存更新：與上次讀取至少間隔 POSITIONS_GAP_MS，期間的需求合併成一次 */
+    private refreshPositions(): Promise<void> {
+        const wait = this.positionsAt + POSITIONS_GAP_MS - this.clock.now();
+        if (wait <= 0) return this.positionReads.request().then(() => undefined, () => undefined);
+        this.positionsLater ??= sleep(this.clock, wait).then(() => {
+            this.positionsLater = null;
+            // 等待期間可能剛好又讀過
+            return this.stopped ? undefined : this.refreshPositions();
+        });
+        return this.positionsLater;
+    }
+
+    /** 查詢用的庫存：剛讀過而且之後沒有成交就沿用 */
+    private async recentPositions(): Promise<PositionSnapshot[]> {
+        const last = this.lastPositions;
+        const now = this.clock.now();
+        // 還沒讀過的帳戶不必等
+        if (!last || last.env !== this.env || !this.relevantAccounts().every(key => last.rows.has(key))) return this.positionReads.request();
+        if (now - last.startedAt < POSITIONS_GAP_MS && !this.dealtAt.size) {
+            return this.applyPositions(last.env, last.startedAt, last.rows);
+        }
+        if (now - this.positionsAt < POSITIONS_GAP_MS) await sleep(this.clock, this.positionsAt + POSITIONS_GAP_MS - now);
+        return this.positionReads.request();
+    }
+
+    /** 讀這些部位的庫存與委託；讀不到為 null。exact：一定在呼叫之後才開始讀（出場送單前） */
+    async portfolioFor(positions: PositionKey[], exact = false): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
         const added = positions.map(p => { const id = randomUUID(); this.requested.set(id, p); return id; });
         try {
-            const [orders, held] = await Promise.allSettled([this.orderReads.request(), this.positionReads.request()]);
+            const read = async () => {
+                const first = await (exact ? this.positionReads.request() : this.recentPositions());
+                if (!positions.some(p => this.doubtful.has(keyOf(p)))) return first;
+                await sleep(this.clock, ZERO_RECHECK_MS);
+                return this.positionReads.request();
+            };
+            const [orders, held] = await Promise.allSettled([this.orderReads.request(), read()]);
             return {
                 orders: orders.status === 'fulfilled' ? orders.value : null,
                 positions: held.status === 'fulfilled' ? held.value : null,
@@ -429,7 +524,12 @@ export class Engine {
 
     async refreshPortfolio(): Promise<void> {
         void this.subscribeReports();
-        await Promise.allSettled([this.orderReads.request(), this.positionReads.request()]);
+        await Promise.allSettled([this.orderReads.request(), this.refreshPositions()]);
+    }
+
+    private refreshOrders(): void {
+        void this.subscribeReports();
+        void this.orderReads.request().catch(() => undefined);
     }
 
     /** 委託回報要先訂閱帳戶；沒有頁面開著時只有引擎會做。同一個 sidecar 程序每帳戶一次 */
@@ -451,11 +551,12 @@ export class Engine {
         const report = mapOrderEvent(raw, instanceId, this.clock.now());
         if (report) this.host.step({ type: 'orderReport', now: this.clock.now(), report });
         if (!this.relevantAccounts().length) return;
-        // 刪單與改量的數量不在回報型別裡，以委託清單補上；一陣密集的回報只讀一次
-        if (this.every('reports', REPORT_SETTLE_MS, this.clock.now())) this.later(REPORT_SETTLE_MS, () => { void this.refreshPortfolio(); });
-        if (report?.kind === 'deal' && this.every('fills', FILL_SETTLE_MS, this.clock.now())) {
-            this.later(FILL_SETTLE_MS * 2, () => { void this.positionReads.request().catch(() => undefined); });
-        }
+        // 刪單與改量的數量不在回報型別裡，以委託清單補上；一陣密集的回報只讀一次。只有成交會改變庫存
+        if (this.every('reports', REPORT_SETTLE_MS, this.clock.now())) this.later(REPORT_SETTLE_MS, () => this.refreshOrders());
+        if (report?.kind !== 'deal') return;
+        const deal = dealOf(raw);
+        if (deal) this.dealtAt.set(`${report.accountKey}|${deal.code}|${deal.side}`, this.clock.now());
+        if (this.every('fills', FILL_SETTLE_MS, this.clock.now())) this.later(FILL_SETTLE_MS * 2, () => { void this.refreshPositions(); });
     }
 
     // ───────── effects ─────────
@@ -488,11 +589,15 @@ export class Engine {
             if (!plan) return;
             this.log.info('prepare', { plan: planId, attempt });
             const [portfolio] = await Promise.all([
-                this.portfolioFor([positionOf(plan)]),
+                this.portfolioFor([positionOf(plan)], plan.action.intent === 'exit'),
                 this.facts.ensureInfo(plan.contract).catch(() => undefined),
                 this.facts.quote(plan.contract.code) ? undefined : this.facts.refreshQuotes([plan.contract]).catch(() => undefined),
                 this.refreshInfo(),
             ]);
+            // 其他讀取可能比 /info 久得多：送出前環境一定要是剛確認的
+            const infoAge = () => this.clock.now() - (this.info?.startedAt ?? -Infinity);
+            if (!this.stopped && infoAge() > INFO_RECHECK_MS) await this.refreshInfo();
+            if (!this.stopped && infoAge() > INFO_RECHECK_MS) await sleep(this.clock, PREPARE_RETRY_MS);
             if (this.stopped || !this.host.writable) return;
             const contract = this.facts.facts(plan.contract, this.host.engine);
             if (!contract) { this.log.warn('prepareNoContract', { plan: planId }); return; }
@@ -503,6 +608,8 @@ export class Engine {
             };
             this.offers.delete(planId);
             const result = this.core.prepare(this.host.state, planId, facts);
+            // /info 仍過期時核心會要求再 prepare 一次
+            this.preparing.delete(key);
             if (!this.host.apply(result, facts.now)) return;
             this.dispatcher.dispatch(result.intentKeys, plan.action.intent);
         } finally {
@@ -516,12 +623,13 @@ export class Engine {
         return this.host.step({ type: 'command', now: this.clock.now(), command: { op: 'confirm', planId: offer.planId } });
     }
 
-    /** 等確認後的 prepare 做完，讓回應反映結果；最久 ms */
-    async prepared(planId: string, ms: number): Promise<void> {
+    /** 等確認後的 prepare 做完，讓回應反映結果；最久 ms。回傳是否做完 */
+    async prepared(planId: string, ms: number): Promise<boolean> {
         for (const until = this.clock.now() + ms; !this.stopped && this.clock.now() < until;) {
-            if (![...this.preparing].some(key => key.startsWith(`${planId}#`))) return;
+            if (![...this.preparing].some(key => key.startsWith(`${planId}#`))) return true;
             await sleep(this.clock, 50);
         }
+        return false;
     }
 
     private newTags(count: number): string[] {
@@ -544,7 +652,7 @@ export class Engine {
         // 等回應期間 sidecar 可能換了程序
         void this.refreshInfo();
         if (outcome.status === 'accepted' || outcome.status === 'unknown') {
-            this.later(REPORT_SETTLE_MS, () => { void this.refreshPortfolio(); });
+            this.later(REPORT_SETTLE_MS, () => this.refreshOrders());
         }
         if (outcome.status === 'unknown') this.log.warn('unknownOutcome', { intent: intent.key });
     }

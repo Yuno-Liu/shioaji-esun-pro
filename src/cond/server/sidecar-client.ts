@@ -7,6 +7,7 @@ import type { Account, StockPosition } from '../../lib/types/portfolio';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
 import type { ContractRef, SendMode, Tri } from '../core/model';
+import type { Clock } from './clock';
 import type { HttpClient, HttpReply } from './http-request';
 import { openSse, type SseHandlers } from './sse';
 
@@ -71,7 +72,7 @@ export interface StockInfo extends ContractInfo {
 }
 
 export class SidecarClient {
-    constructor(private readonly http: HttpClient, private readonly base: string, private readonly send: SendMode) {}
+    constructor(private readonly http: HttpClient, private readonly base: string, private readonly send: SendMode, private readonly clock: Pick<Clock, 'after'>) {}
 
     private async json<T>(method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = READ_TIMEOUT_MS, accept: number[] = []): Promise<T> {
         const reply = await this.http.send({
@@ -187,6 +188,6 @@ export class SidecarClient {
     }
 
     openStream(handlers: SseHandlers): () => void {
-        return openSse(`${this.base}/api/v1/stream/data?region=TW`, handlers);
+        return openSse(`${this.base}/api/v1/stream/data?region=TW`, handlers, this.clock);
     }
 }

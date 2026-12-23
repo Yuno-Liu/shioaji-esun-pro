@@ -49,7 +49,7 @@ export class Rig {
 
     static async create(options: RigOptions = {}): Promise<Rig> {
         const clock = new ManualClock(options.at ?? OPEN_AT);
-        const sidecar = await FakeSidecar.start({ today: () => quoteTime(clock.now()).date });
+        const sidecar = await FakeSidecar.start({ time: () => quoteTime(clock.now()) });
         const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cond-engine-'));
         const rig = new Rig(clock, sidecar, stateDir, options);
         clock.settle = () => rig.settle();

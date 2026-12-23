@@ -4,13 +4,17 @@
 // - 訂閱清單回「不知道」時，不當成沒有訂閱，也不據此補訂。
 // - 重新訂閱後，要在清單看到它、收到它的事件，或清單仍然不知道，才結束缺口；
 //   只有「訂閱成功」的回應不算，否則訂閱一直被丟掉時缺口會反覆開關。
+// - 清單一直讀不到、又很久沒有任何行情時，不能再當成有訂閱：開啟缺口，並重新訂閱（重複訂閱沒有副作用）。
+// - 缺口結束後讀一次快照，補上缺口中的最後成交；否則缺口中穿價又沒有新成交時，會一直等下去。
+// - 慢太多的成交不用來觸發，改以快照證明目前價。
 // - 全域缺口（重啟、維護、睡眠、斷線）結束時，還沒恢復的商品改以自己的訂閱缺口接續。
 
 import {
     FEED_VERIFY_MS, GAP_PRIORITY,
     type BookLevel, type ContractRef, type CoreInput, type FeedGap, type FeedHealth, type GapKind, type Tri,
 } from '../core/model';
-import { sleep, type Clock } from './clock';
+import { inStockSession, inWatchHours } from '../core/time';
+import { sleep, taipei, taipeiTimestamp, type Clock } from './clock';
 import type { Logger } from './logger';
 import { mapMarketEvent, type MappedEvent } from './market-map';
 import type { Channel, SidecarClient, SidecarInfo, SubscriptionList } from './sidecar-client';
@@ -26,6 +30,14 @@ const CONFIRM_DELAY_MS = 500;
 const BOOK_QUIET_MS = 3_000;
 const SKEW_SAMPLES = 20;
 const FAILURES_TO_REPORT = 3;
+/** 訂閱狀態不知道，又這麼久沒有任何行情 */
+export const SILENT_MS = 45_000;
+/** 成交比本機慢超過這麼久（扣掉時鐘偏差）就是過時的 */
+export const LATE_TRADE_MS = 10_000;
+/** 缺口結束後稍等再讀快照：核心只採用缺口結束之後才到的資料 */
+const PRICE_DELAY_MS = 50;
+/** 同一種警告最多多久記一次 */
+const LOG_EVERY_MS = 60_000;
 
 interface ChannelState {
     subscribed: Tri;
@@ -44,6 +56,14 @@ interface Entry {
     bookAt: number;
     bid: BookLevel | null;
     ask: BookLevel | null;
+    /** 最近一筆交給核心的真實成交 */
+    trade: { at: number; close: number; total: number } | null;
+    lastEventAt: number;
+    unknownSince: number | null;
+    /** 訂閱狀態不知道而且很久沒有行情；要收到行情或在清單看到才解除 */
+    silent: boolean;
+    /** 要以這個時間之後的快照證明目前價 */
+    needPrice: number | null;
 }
 
 export interface FeedDeps {
@@ -57,6 +77,8 @@ export interface FeedDeps {
     onOrderEvent(raw: string): void;
     onContractsChanged(): void;
     onGapClosed(): void;
+    /** 這個時間點行情完整、沒有任何缺口 */
+    onGood(at: number): void;
     /** 監看中的五檔條件看哪些價位；沒有回空陣列，需要全部五檔回 null */
     bookPrices(code: string): { book: 'bid' | 'ask'; price: number }[] | null;
 }
@@ -83,6 +105,9 @@ export class Feed {
     private sentInWindow = 0;
     private windowStart = 0;
     private stopped = true;
+    private proving = false;
+    private priceTimer = false;
+    private readonly loggedAt = new Map<string, number>();
 
     constructor(private readonly deps: FeedDeps, restartFrom: number | null) {
         this.lastActivity = deps.clock.now();
@@ -117,7 +142,7 @@ export class Feed {
             if (this.entries.has(code)) continue;
             fresh.add(code);
             this.entries.set(code, {
-                contract, gapFrom: null, bookAt: 0, bid: null, ask: null,
+                contract, gapFrom: null, bookAt: 0, bid: null, ask: null, trade: null, lastEventAt: 0, unknownSince: null, silent: false, needPrice: null,
                 channels: new Map(channelsOf(contract).map(ch => [ch, {
                     subscribed: 'unknown', needed: true, pendingSince: null, failures: 0, lastEventAt: null, lastVerifiedAt: null,
                 }])),
@@ -135,6 +160,9 @@ export class Feed {
         for (const e of this.entries.values()) if (e.contract.code === code || e.contract.targetCode === code) return true;
         return false;
     }
+
+    /** 連線正常而且沒有全域缺口 */
+    get watching(): boolean { return !this.stopped && this.live && this.gaps.size === 0; }
 
     health(): FeedHealth[] {
         const global = [...this.gaps].sort((a, b) => GAP_PRIORITY[a[0]] - GAP_PRIORITY[b[0]])[0];
@@ -167,12 +195,13 @@ export class Feed {
     }
 
     private closeEntryGap(entry: Entry): void {
-        if (entry.gapFrom === null || [...entry.channels.values()].some(s => s.needed || s.pendingSince !== null)) return;
+        if (entry.gapFrom === null || entry.silent || [...entry.channels.values()].some(s => s.needed || s.pendingSince !== null)) return;
         const from = entry.gapFrom;
         const now = this.deps.clock.now();
         entry.gapFrom = null;
         this.deps.log.info('gapClosed', { kind: 'subscription', code: entry.contract.code, ms: now - from });
         this.deps.step({ type: 'gapClosed', now, contract: entry.contract, gap: { kind: 'subscription', from, to: now } });
+        this.askPrice([entry]);
         this.deps.onGapClosed();
     }
 
@@ -188,6 +217,7 @@ export class Feed {
             this.deps.log.info('gapClosed', { kind, ms: now - from });
             this.deps.step({ type: 'gapClosed', now, contract: null, gap: { kind, from, to: now } });
         }
+        this.askPrice(this.entries.values());
         this.deps.onGapClosed();
     }
 
@@ -222,6 +252,7 @@ export class Feed {
             },
             onActivity: () => { this.lastActivity = this.deps.clock.now(); },
             onMessage: message => this.message(message),
+            onFailed: event => this.messageFailed(event),
             onClose: () => this.disconnected('closed'),
         });
     }
@@ -238,6 +269,18 @@ export class Feed {
         this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
     }
 
+    /** 處理失敗的事件略過；記下種類，同一種每分鐘最多一次 */
+    private messageFailed(event: string): void {
+        if (this.logDue(event)) this.deps.log.warn('streamMessageFailed', { kind: event.slice(0, 40) });
+    }
+
+    private logDue(key: string): boolean {
+        const now = this.deps.clock.now();
+        if (now - (this.loggedAt.get(key) ?? -Infinity) < LOG_EVERY_MS) return false;
+        this.loggedAt.set(key, now);
+        return true;
+    }
+
     private message({ event, data }: SseMessage): void {
         if (event === 'heartbeat') { this.retryDelay = 1_000; return; }
         if (event === 'order_event') { this.deps.onOrderEvent(data); return; }
@@ -246,6 +289,8 @@ export class Feed {
         const entry = mapped && this.entryFor(mapped.event.code);
         if (!mapped || !entry) return;
         const now = this.deps.clock.now();
+        entry.lastEventAt = now;
+        entry.silent = false;
         const state = entry.channels.get(mapped.channel);
         if (state) {
             state.lastEventAt = now;
@@ -261,13 +306,27 @@ export class Feed {
             entry.bid = bestLevel(mapped.event.bids);
             entry.ask = bestLevel(mapped.event.asks);
         }
-        if (mapped.event.type !== 'index') {
-            this.skew.push(now - mapped.event.at);
+        const ev = mapped.event;
+        let late = false;
+        if (ev.type !== 'index') {
+            // 偏差取最近幾筆中最小的：時鐘固定偏差時很快就會跟上，只有突然變慢的才算過時
+            late = ev.type === 'trade' && !ev.simulated && now - ev.at - (this.clockSkewMs() ?? 0) > LATE_TRADE_MS;
+            this.skew.push(now - ev.at);
             if (this.skew.length > SKEW_SAMPLES) this.skew.shift();
+        }
+        if (late) {
+            if (this.logDue(`late|${ev.code}`)) this.deps.log.warn('lateTrade', { code: ev.code, ms: now - ev.at });
+            this.askPrice([entry]);
+            return;
+        }
+        if (ev.type === 'trade' && !ev.simulated && !mapped.suspended) {
+            entry.trade = { at: ev.at, close: ev.close, total: ev.totalVolume };
+            // 與缺口結束同一毫秒到的，核心不會採用
+            if (entry.needPrice !== null && now > entry.needPrice) entry.needPrice = null;
         }
         this.deps.beforeMarket(mapped);
         if (mapped.suspended) return;
-        this.deps.step({ type: 'market', now, event: mapped.event });
+        this.deps.step({ type: 'market', now, event: ev });
     }
 
     private entryFor(code: string): Entry | undefined {
@@ -318,7 +377,9 @@ export class Feed {
         if (this.live && info.status === 'fulfilled' && info.value.instanceId !== null && health.status === 'fulfilled' && !recovering) {
             this.closeGlobalGaps();
             this.lastGoodAt = startedAt;
+            if ([...this.entries.values()].every(e => e.gapFrom === null && e.needPrice === null)) this.deps.onGood(startedAt);
         }
+        await this.provePrices();
         await this.reportVerified();
         // 補訂後馬上再核對一次，不等下一個五秒
         if (resubscribed) clock.after(CONFIRM_DELAY_MS, () => { void this.poll(); });
@@ -345,8 +406,23 @@ export class Feed {
                     if (s.failures === FAILURES_TO_REPORT) this.deps.log.warn('subscribeLost', { code: entry.contract.code, channel });
                 }
             }
+            if ([...entry.channels.values()].every(s => s.subscribed === 'true')) entry.silent = false;
+            this.checkSilence(entry, startedAt);
             this.closeEntryGap(entry);
         }
+    }
+
+    /** 清單可讀、訂閱還在的冷門股不會走到這裡：它的狀態是 true */
+    private checkSilence(entry: Entry, now: number): void {
+        const unknown = [...entry.channels.values()].some(s => !s.needed && s.subscribed === 'unknown');
+        if (!unknown || !this.watching || !inStockSession(now)) { entry.unknownSince = null; return; }
+        entry.unknownSince ??= now;
+        if (now - Math.max(entry.unknownSince, entry.lastEventAt) <= SILENT_MS) return;
+        if (!entry.silent) this.deps.log.warn('subscriptionSilent', { code: entry.contract.code });
+        entry.silent = true;
+        this.openEntryGap(entry, entry.lastEventAt || entry.unknownSince);
+        entry.unknownSince = now;
+        for (const s of entry.channels.values()) Object.assign(s, { needed: true, pendingSince: null });
     }
 
     private async subscribeNeeded(): Promise<boolean> {
@@ -385,6 +461,52 @@ export class Feed {
         this.sentInWindow += 1;
     }
 
+    private askPrice(entries: Iterable<Entry>): void {
+        const now = this.deps.clock.now();
+        for (const e of entries) if (e.contract.securityType !== 'IND') e.needPrice = now;
+        if (this.priceTimer) return;
+        this.priceTimer = true;
+        this.deps.clock.after(PRICE_DELAY_MS, () => { this.priceTimer = false; void this.provePrices(); });
+    }
+
+    /** 以快照的最新成交價與總量當成一筆成交交給核心；沒有比手上的新，就代表之後沒有成交 */
+    private async provePrices(): Promise<void> {
+        const { client, clock, log } = this.deps;
+        const askedAt = clock.now();
+        if (this.proving || !this.watching) return;
+        const due = [...this.entries.values()].filter(e => e.needPrice !== null && e.needPrice < askedAt && e.gapFrom === null);
+        if (!due.length) return;
+        // 盤外沒有錯過成交
+        if (!inWatchHours(askedAt)) { for (const e of due) e.needPrice = null; return; }
+        this.proving = true;
+        try {
+            const today = taipei(askedAt).date;
+            for (const s of await client.snapshots(due.map(e => e.contract))) {
+                const e = this.entries.get(s.code);
+                // 期間收到新的成交，或又有新的缺口
+                if (!e || e.needPrice === null || e.needPrice >= askedAt || e.gapFrom !== null || !this.watching) continue;
+                const at = taipeiTimestamp(s.datetime?.slice(0, 10), s.datetime?.slice(11));
+                if (at === null || taipei(at).date !== today || !inWatchHours(at) || !(s.total_volume > 0) || !(s.close > 0)) { e.needPrice = null; continue; }
+                const known = e.trade && taipei(e.trade.at).date === today ? e.trade : null;
+                // 快照比手上的還舊：下次再讀
+                if (known && s.total_volume < known.total) continue;
+                const same = known?.total === s.total_volume;
+                const event = {
+                    type: 'trade' as const, code: s.code, at: Math.max(at, known?.at ?? 0), close: same ? known!.close : s.close, volume: 0, totalVolume: s.total_volume,
+                    high: s.high, low: s.low, avgPrice: s.average_price ?? 0, tickSide: 'unknown' as const, simulated: false,
+                };
+                e.needPrice = null;
+                e.trade = { at: event.at, close: event.close, total: event.totalVolume };
+                this.deps.beforeMarket({ event, channel: 'Tick', suspended: false });
+                this.deps.step({ type: 'market', now: clock.now(), event });
+            }
+        } catch {
+            log.warn('priceUnproven', { count: due.length });
+        } finally {
+            this.proving = false;
+        }
+    }
+
     /**
      * 快照只有最佳一檔：只能證明最佳價位的量，以及更好的價位沒有掛單。
      * 有任何條件要看其他價位或五檔總量時，不可宣稱已確認。
@@ -402,7 +524,8 @@ export class Feed {
         const { client, clock, step } = this.deps;
         if (!this.live || this.gaps.size) return;
         const ok = [...this.entries.values()].filter(e => e.gapFrom === null && [...e.channels.values()].every(s => s.subscribed === 'true'));
-        const quiet = ok.filter(e => clock.now() - e.bookAt >= BOOK_QUIET_MS && this.provable(e));
+        // 盤外沒有條件要判斷，也沒有會變動的五檔
+        const quiet = !inStockSession(clock.now()) ? [] : ok.filter(e => clock.now() - e.bookAt >= BOOK_QUIET_MS && this.provable(e));
         const confirmed = new Set<string>();
         const askedAt = clock.now();
         if (quiet.length) {

@@ -221,6 +221,7 @@ const REQUESTS: { [R in ApiRoute]: Parser<ApiRequest<R>> } = {
     'POST /cond/v1/plans/:id/cancel': byRev,
     'POST /cond/v1/plans/:id/confirm-offer': byRev,
     'POST /cond/v1/plans/:id/confirm': obj({ confirmDigest: digest }),
+    'POST /cond/v1/plans/:id/acknowledge': byRev,
     'POST /cond/v1/plans/:id/resolve': obj({ intentKey: token(120), decision }),
     'POST /cond/v1/plans/:id/cancel-order': obj({ intentKey: token(120) }),
     'POST /cond/v1/pause-all': obj({ reason: oneOf('userPaused', 'riskLocked') }),

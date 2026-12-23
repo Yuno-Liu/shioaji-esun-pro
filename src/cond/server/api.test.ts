@@ -43,6 +43,7 @@ const BODIES: Partial<Record<ApiRoute, unknown>> = {
     'POST /cond/v1/plans/:id/confirm': { confirmDigest: HEX },
     'POST /cond/v1/plans/:id/resolve': { intentKey: 'x#1#1', decision: { result: 'notSent' } },
     'POST /cond/v1/plans/:id/cancel-order': { intentKey: 'x#1#1' },
+    'POST /cond/v1/plans/:id/acknowledge': { rev: 1 },
     'POST /cond/v1/pause-all': { reason: 'userPaused' },
     'POST /cond/v1/resume-all': { rev: 0 },
     'POST /cond/v1/leases': { clientId: CLIENT, label: '桌面', locked: false, entryBlocked: false, exits: null },
@@ -254,6 +255,8 @@ describe('查詢', () => {
     it('可賣數量；讀不到時回 null，不用舊數字', async () => {
         await start();
         expect((await hit('GET /cond/v1/closable')).json).toMatchObject({ held: 5_000, available: 5_000 });
+        // 剛讀過的會沿用
+        await rig.clock.advance(2_000);
         const release = rig.sidecar.hold('/api/v1/portfolio/position_unit');
         const pending = hit('GET /cond/v1/closable');
         await rig.until(() => rig.sidecar.held > 0);
@@ -369,7 +372,7 @@ describe('操作', () => {
         await start();
         await arm();
         rig.engine.host.enterSafeMode('writeFailed');
-        for (const route of posts) expect([503, 400, 404], route).toContain((await hit(route)).status);
+        for (const route of posts) expect(route.endsWith('/leases') ? [200] : [503, 400, 404], route).toContain((await hit(route)).status);
         expect(code(await hit('POST /cond/v1/pause-all'))).toEqual([503, 'SAFE_MODE']);
         expect((await ok('GET /cond/v1/status', '')).safeMode).toBe(true);
         expect((await ok('GET /cond/v1/plans', '')).plans).toHaveLength(1);
@@ -394,7 +397,7 @@ describe('瀏覽器回報', () => {
         await start();
         const { plan } = await arm();
         const first = await lease(CLIENT, [trigger]);
-        expect(first).toMatchObject({ conflicts: [plan.id], watched: [{ code: '2330' }], engineExits: [{ code: '2330', exitSide: 'Sell' }] });
+        expect(first).toMatchObject({ conflicts: [plan.id], watched: [{ code: '2330' }], engineExits: [] });
         await lease(MOBILE, null);
         const { browsers } = await ok('GET /cond/v1/status', '');
         expect(browsers.find(b => b.clientId === CLIENT)?.exits).toHaveLength(1);
@@ -445,7 +448,7 @@ describe('退訂攔截', () => {
 
     it('沒有 token、跨站與非 JSON 拒絕；sidecar 連不上回 502', async () => {
         await start();
-        expect(code(await unsubscribe({ code: '1' }, { 'X-Cond-Engine-Token': '' }))).toEqual([403, 'FORBIDDEN']);
+        expect((await unsubscribe({ code: '1' }, { 'X-Cond-Engine-Token': '' })).status).toBe(502);
         expect(code(await unsubscribe({ code: '1' }, { Origin: 'http://evil.example' }))).toEqual([403, 'FORBIDDEN']);
         expect(code(await unsubscribe({ code: '1' }, { 'Content-Type': 'text/plain' }))).toEqual([400, 'INVALID_INPUT', 'Content-Type']);
         await rig.sidecar.close();

@@ -435,6 +435,7 @@ describe('雙實例', () => {
         await start();
         const plan = await rig.arm(exit());
         const old = rig.engine;
+        rig.sidecar.stock('2330', 940);
         const next = await rig.boot({ sendDelayMs: 15_000 });
         await fire();
         await rig.clock.advance(20_000);

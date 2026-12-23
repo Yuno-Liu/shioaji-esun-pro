@@ -25,6 +25,7 @@ const HANDLERS: Handlers = {
     'POST /cond/v1/plans/:id/cancel': (s, req, id) => s.cancel(id, req.rev),
     'POST /cond/v1/plans/:id/confirm-offer': (s, req, id) => s.confirmOffer(id, req.rev),
     'POST /cond/v1/plans/:id/confirm': (s, req, id) => s.confirm(id, req.confirmDigest),
+    'POST /cond/v1/plans/:id/acknowledge': (s, req, id) => s.acknowledge(id, req.rev),
     'POST /cond/v1/plans/:id/resolve': (s, req, id) => s.resolve(id, req),
     'POST /cond/v1/plans/:id/cancel-order': (s, req, id) => s.cancelOrder(id, req.intentKey),
     'POST /cond/v1/pause-all': (s, req) => s.pauseAll(req),
@@ -157,9 +158,18 @@ export class ApiServer {
         if (pathname === '/cond/healthz' && req.method === 'GET') {
             return send(res, 200, JSON.stringify({ ok: true, ready: engine.ready, safeMode: !engine.host.writable }));
         }
-        checkToken(req.headers, engine.config.token);
+        const unsubscribing = pathname === '/api/v1/stream/unsubscribe' && req.method === 'POST';
+        try {
+            checkToken(req.headers, engine.config.token);
+        } catch (error) {
+            if (!unsubscribing) throw error;
+            // 兩個容器的 token 不一致時不可讓全站退訂失敗：nginx 收到 502 會改送 sidecar
+            await drain(req);
+            if (!req.complete) res.setHeader('Connection', 'close');
+            return send(res, 502, JSON.stringify({ success: false, message: 'engine unavailable' }));
+        }
         checkOrigin(req.headers);
-        if (pathname === '/api/v1/stream/unsubscribe' && req.method === 'POST') {
+        if (unsubscribing) {
             checkJsonBody(req.headers);
             return this.unsubscribe(await readBody(req), res);
         }

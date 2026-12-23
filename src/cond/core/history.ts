@@ -54,6 +54,7 @@ export function historyOf(record: JournalRecord, engine: EngineState): HistoryIt
         case 'cancel': return item(byIntent(b.cancel.intentKey), CANCEL[b.cancel.status]);
         case 'pauseAll': return item(null, b.on ? `全部暫停：${REASONS[b.reason].text}` : '已恢復全部', b.on ? b.reason : null);
         case 'entryStopped': return item(null, b.on ? REASONS.entryStopped.text : '已恢復進場', b.on ? b.reason : null);
+        case 'alert': return b.reason ? item(b.planId, REASONS[b.reason].text, b.reason) : item(b.planId, '你已看過提醒');
         case 'note': return item(b.planId, REASONS[b.reason].text, b.reason);
         default: return null;
     }

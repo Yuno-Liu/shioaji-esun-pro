@@ -160,15 +160,28 @@ export function mapOrderEvent(raw: string, instanceId: string, now: number): Ord
     return report.opType === 'Cancel' ? { ...base, kind: 'cancel', fill: null } : null;
 }
 
+/** 成交回報的商品與買賣；OrderReport 沒有這兩個欄位 */
+export function dealOf(raw: string): { code: string; side: string } | null {
+    let payload: unknown;
+    try { payload = JSON.parse(raw); } catch { return null; }
+    const deal = rec(rec(rec(payload).data).StockDeal);
+    const code = text(deal.code);
+    const side = text(deal.action);
+    return code && side ? { code, side } : null;
+}
+
 const CONDS: Record<string, CreditCond> = { Cash: 'Cash', MarginTrading: 'MarginTrading', ShortSelling: 'ShortSelling' };
 
 /**
  * 庫存快照。清單裡沒有的部位代表 0 股，但核心只看得到有列出的，
  * 所以對 interested（條件單與保留帳用到的部位）補上數量 0 的列。
+ * 有任何一列看不懂的商品整檔不列出，視為讀不到：補 0 會讓停損當成沒有庫存而結束。
  */
 export function mapPositions(
     rows: StockPosition[], ownerKey: string, env: Env, interested: PositionKey[], queryStartedAt: number, receivedAt: number,
-): PositionSnapshot[] {
+): { snapshots: PositionSnapshot[]; unreadable: string[] } {
+    const unreadable = new Set<string>();
+    let nameless = false;
     const out = new Map<string, PositionSnapshot>();
     const add = (position: PositionKey, quantity: number, cost: number | null) => {
         const key = `${position.code}|${position.cond}|${position.exitSide}`;
@@ -177,11 +190,13 @@ export function mapPositions(
     };
     for (const row of rows) {
         const cond = CONDS[row.cond || 'Cash'];
+        if (!row.code) { nameless = true; continue; }
         // 不認得的信用條件不猜
-        if (!cond || !row.code || (row.direction !== 'Buy' && row.direction !== 'Sell') || !Number.isFinite(row.quantity)) continue;
+        if (!cond || (row.direction !== 'Buy' && row.direction !== 'Sell') || !Number.isInteger(row.quantity) || row.quantity < 0) { unreadable.add(row.code); continue; }
         add({ env, accountKey: ownerKey, code: row.code, cond, exitSide: row.direction === 'Buy' ? 'Sell' : 'Buy' },
-            Math.abs(row.quantity), Number.isFinite(row.price) ? row.price : null);
+            row.quantity, Number.isFinite(row.price) ? row.price : null);
     }
-    for (const position of interested) if (position.accountKey === ownerKey && position.env === env) add(position, 0, null);
-    return [...out.values()];
+    // 連商品代碼都沒有的列可能是任何一檔，全部不補 0
+    if (!nameless) for (const position of interested) if (position.accountKey === ownerKey && position.env === env) add(position, 0, null);
+    return { snapshots: [...out.values()].filter(s => !unreadable.has(s.position.code)), unreadable: [...unreadable, ...(nameless ? ['?'] : [])] };
 }

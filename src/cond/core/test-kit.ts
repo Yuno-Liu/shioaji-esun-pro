@@ -183,7 +183,8 @@ export class World {
             op: 'arm', draftId: 'x', plans: [{
                 id, rev: 0, env: 'simulation', account: ACCOUNT, contract: TSMC, status: 'draft', reason: null, askUntil: null, result: null,
                 validity: { kind: 'today', endAt: stockDayEnd(this.now), session: 'day' }, rule: { all }, onFire: 'send', action: EXIT, protect: null, group: null,
-                replaces: null, note: '', digest: 'd', createdAt: this.now, updatedAt: this.now, lastClose: null, ...patch,
+                replaces: null, note: '', digest: 'd', createdAt: this.now, updatedAt: this.now,
+                inputGuard: { min: null, max: null }, alert: null, lastClose: null, ...patch,
             }],
         });
         return id;
