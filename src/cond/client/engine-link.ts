@@ -3,8 +3,8 @@
 // 只存狀態、不發請求、不匯入 src/lib：trigger-engine（經 exit-guard）、手機首屏與 store 都會載入它。
 //
 // 兩個層次要分清楚：
-// - connectedThisSession()：這個頁面載入後，曾經成功讀到伺服器的條件單清單。exit-guard 只看這個；
-//   重新整理就歸零，所以停用伺服器後不會一直擋住瀏覽器的停損停利。
+// - getEngineList()：這個頁面最近一次成功讀到的清單與它是否還可信（failed、safeMode、時間）。exit-guard 只看這個，
+//   不可信時一律放行，所以停用伺服器後不會擋住瀏覽器的停損停利。
 // - engineSeen()：這個瀏覽器最近 7 天連上過。只用來決定要不要顯示「尚未暫停」這類文字與輪詢的間隔。
 
 import type { ContractRef, PositionKey } from '../core/model';
@@ -19,9 +19,17 @@ export interface EngineList {
     engineExits: readonly PositionKey[];
     /** 伺服器認定有衝突的條件（plan id） */
     conflicts: readonly string[];
+    pausedAll: boolean;
+    safeMode: boolean;
+    /** 之後的讀取失敗：引擎可能已停止，清單不可再當成現況 */
+    failed?: boolean;
 }
 
+/** 引擎最近一次回報的「全部暫停」；at 是請求送出的時間 */
+export interface EnginePause { on: boolean; at: number }
+
 let list: EngineList | null = null;
+let pause: EnginePause | null = null;
 let contacted = false;
 let refresh: (() => void) | null = null;
 const listeners = new Set<() => void>();
@@ -75,16 +83,31 @@ export function recordEngineList(next: EngineList): void {
     // 較早送出的請求晚到時不可蓋掉較新的清單（清單時間在未來＝時鐘往回調過，不比較）
     if (list && next.requestedAt < list.requestedAt && list.requestedAt <= Date.now()) return;
     list = next;
+    notePausedAll(next.pausedAll, next.requestedAt, false);
     emit();
+}
+
+/** 最近一次讀清單失敗（連不到或被拒絕） */
+export function noteEngineListFailed(): void {
+    if (!list || list.failed) return;
+    list = { ...list, failed: true };
+    emit();
+}
+
+/** leases 與 status 回應的 pausedAll；較早送出的請求晚到時不採用 */
+export function notePausedAll(on: boolean, requestedAt: number, notify = true): void {
+    if (pause && requestedAt < pause.at && pause.at <= Date.now()) return;
+    const changed = pause?.on !== on;
+    pause = { on, at: requestedAt };
+    if (changed && notify) emit();
+}
+
+export function getEnginePause(): EnginePause | null {
+    return pause;
 }
 
 export function getEngineList(): EngineList | null {
     return list;
-}
-
-/** 這個頁面載入後曾成功讀到清單 */
-export function connectedThisSession(): boolean {
-    return list !== null;
 }
 
 /** 清單內容多久以前；時鐘倒退時視為不可用 */
@@ -110,6 +133,7 @@ export function subscribeEngineLink(listener: () => void): () => void {
 /** 只給測試用 */
 export function resetEngineLinkForTest(): void {
     list = null;
+    pause = null;
     contacted = false;
     refresh = null;
     seenAt = readSeen();

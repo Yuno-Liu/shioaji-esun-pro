@@ -30,7 +30,8 @@ const notice = vi.fn();
 const down: CondFailure = { kind: 'unknownOutcome', cause: 'gateway', status: 502 };
 const absent: CondFailure = { kind: 'unreachable', cause: 'notDeployed', status: 404 };
 const paused = (n: number, already: string[] = []) => ({ ok: true, value: { rev: 1, paused: n, alreadyDispatched: already } });
-const leased = { ok: true, value: { leaseUntil: 0, watched: [], engineExits: [], conflicts: [] } };
+const lease = (pausedAll: boolean, safeMode = false) => ({ ok: true, value: { leaseUntil: 0, watched: [], engineExits: [], conflicts: [], pausedAll, safeMode } });
+const leased = lease(false);
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const setLocked = async (v: boolean) => { m.locked = v; for (const l of [...m.risk]) l(); await flush(); };
 const seen = () => m.store.set('sj-cond-engine-seen', String(Date.now()));
@@ -186,6 +187,56 @@ describe('鎖單 → 暫停伺服器條件單', () => {
     });
 });
 
+describe('鎖單中，引擎的全部暫停已被解除', () => {
+    const text = () => mod.lockPauseText(mod.getLockPause());
+    const begin = async () => {
+        seen();
+        await load();
+        m.lease.mockImplementation(async () => lease(true));
+        mod.startLockPause({ notice });
+        mod.startLease({ role: 'mobile', label: 'x', exits: () => null });
+        await setLocked(true);
+        await vi.advanceTimersByTimeAsync(mod.LEASE_RENEW_MS);
+        expect(text()).toBe('伺服器條件單已暫停 3 筆');
+        notice.mockClear();
+    };
+    it('續租回應沒有暫停：不再說已暫停，通知一次，不自動再暫停；再次暫停後改回', async () => {
+        await begin();
+        m.lease.mockImplementation(async () => lease(false));
+        await vi.advanceTimersByTimeAsync(mod.LEASE_RENEW_MS * 3);
+        expect(mod.getLockPause()).toMatchObject({ phase: 'resumed' });
+        expect(text()).toContain('目前沒有暫停');
+        expect(text()).not.toContain('已暫停');
+        expect(notice).toHaveBeenCalledExactlyOnceWith('err', expect.stringContaining('目前沒有暫停'));
+        expect(m.pauseAll).toHaveBeenCalledTimes(1);
+        m.lease.mockImplementation(async () => lease(true));
+        await vi.advanceTimersByTimeAsync(mod.LEASE_RENEW_MS);
+        expect(text()).toBe('伺服器條件單已全部暫停');
+    });
+    it('條件單頁讀到的狀態也算；暫停之前就送出的讀取不算', async () => {
+        await begin();
+        link.notePausedAll(false, (mod.getLockPause() as { at: number }).at - 1);
+        expect(mod.getLockPause().phase).toBe('paused');
+        vi.advanceTimersByTime(10);
+        link.notePausedAll(false, Date.now());
+        expect(mod.getLockPause().phase).toBe('resumed');
+        await setLocked(false);
+        expect(text()).toBeNull();
+    });
+    it('重新整理：讀到引擎狀態之前只說正在確認', async () => {
+        await begin();
+        await load();
+        let answer!: (v: unknown) => void;
+        m.lease.mockImplementation(() => new Promise(r => { answer = r; }));
+        mod.startLockPause({ notice });
+        mod.startLease({ role: 'mobile', label: 'x', exits: () => null });
+        expect(text()).toBe('鎖單時已送出暫停，正在確認伺服器條件單目前的狀態…');
+        answer(lease(false));
+        await flush();
+        expect(text()).toContain('目前沒有暫停');
+    });
+});
+
 describe('續租', () => {
     const exit: BrowserExit = { id: 'a', source: 'trigger', env: 'simulation', accountKey: 'k', code: '2330', side: 'Sell', lot: 'Common', cond: 'Cash' };
 
@@ -194,7 +245,7 @@ describe('續租', () => {
         mod.startLease({ role: 'desktop', label: '桌面網頁', exits: () => exits });
         await flush();
         expect(m.lease).toHaveBeenCalledTimes(1);
-        expect(link.connectedThisSession()).toBe(true);
+        expect(link.getEngineList()).toMatchObject({ engineExits: [], pausedAll: false, safeMode: false });
         mod.leaseChanged();
         expect(m.lease).toHaveBeenCalledTimes(1);
         exits = [exit];
@@ -303,8 +354,13 @@ describe('續租', () => {
         m.lease.mockResolvedValue({ ok: false, failure: down });
         await vi.advanceTimersByTimeAsync(mod.LEASE_RENEW_MS + 2_000);
         expect(m.lease).toHaveBeenCalledTimes(3);
+        expect(link.getEngineList()!.failed).toBe(true);
         link.requestEngineRefresh();
         expect(m.lease).toHaveBeenCalledTimes(4);
+        m.lease.mockResolvedValue(lease(false, true));
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(link.getEngineList()).toMatchObject({ safeMode: true });
+        expect(link.getEngineList()!.failed).toBeUndefined();
     });
 });
 
@@ -331,6 +387,6 @@ describe('沒有部署引擎', () => {
         expect(notice).not.toHaveBeenCalled();
         expect(m.lease.mock.calls.length).toBeLessThan(10);
         expect(m.pauseAll.mock.calls.length).toBeLessThan(16);
-        expect(link.connectedThisSession()).toBe(false);
+        expect(link.getEngineList()).toBeNull();
     });
 });

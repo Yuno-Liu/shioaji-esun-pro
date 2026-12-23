@@ -1,12 +1,12 @@
-// 瀏覽器停損停利的事前檢查與摘要：每一種觸價單指令、括號單、收盤前平倉、待確認都被擋下或列入摘要；沒有引擎時全部放行
+// 瀏覽器停損停利的事前檢查與摘要：只有新鮮的引擎清單裡確實有同一部位才擋；其他情況一律放行
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BracketPlan } from '../../lib/bracket-core';
 import type { NewTrigger, TriggerOrder } from '../../lib/trigger-engine';
 import type { PositionKey } from '../core/model';
 import { condAccountKey } from './account-key';
-import { recordEngineList, resetEngineLinkForTest, setEngineRefresh } from './engine-link';
-import { assertNoServerExit, CHECKED_OPS, ENGINE_LIST_MAX_AGE_MS, STALE_LIST_TEXT, UNCHECKED_OPS, type GuardCommand } from './exit-guard';
+import { noteEngineListFailed, recordEngineList, resetEngineLinkForTest, setEngineRefresh, type EngineList } from './engine-link';
+import { assertNoServerExit, CHECKED_OPS, ENGINE_LIST_MAX_AGE_MS, UNCHECKED_OPS, type GuardCommand } from './exit-guard';
 import { bracketExit, triggerExit } from './exit-shape';
 
 const account = { account_type: 'S', broker_id: '9A95', account_id: '0012345' } as const;
@@ -19,7 +19,8 @@ const stop: TriggerOrder = {
 const without = ({ id: _id, ...rest }: TriggerOrder): NewTrigger => rest;
 const engineExit = (over: Partial<PositionKey> = {}): PositionKey =>
     ({ env: 'simulation', accountKey: condAccountKey(account), code: '2330', cond: 'Cash', exitSide: 'Sell', ...over });
-const list = (engineExits: PositionKey[], requestedAt = Date.now()) => recordEngineList({ requestedAt, watched: [], engineExits, conflicts: [] });
+const list = (engineExits: PositionKey[], requestedAt = Date.now(), over: Partial<EngineList> = {}) =>
+    recordEngineList({ requestedAt, watched: [], engineExits, conflicts: [], pausedAll: false, safeMode: false, ...over });
 const run = (cmd: GuardCommand, triggers: TriggerOrder[] = [stop]) => () => assertNoServerExit(cmd, triggers);
 
 beforeEach(() => {
@@ -43,7 +44,6 @@ const STARTS: [string, GuardCommand, TriggerOrder[]?][] = [
     ['新增停利', { op: 'add', trigger: { ...n, kind: 'take', condition: 'above' } }],
     ['新增指定時間送單', { op: 'add', trigger: { ...n, time: { kind: 'send', at: NOW + 1000 } } }],
     ['新增收盤前平倉（此商品）', { op: 'add', trigger: flatten('code') }],
-    ['新增收盤前平倉（此帳戶）', { op: 'add', trigger: flatten('account') }],
     ['新增賣出現股的觸價單（role entry）', { op: 'add', trigger: { ...n, role: 'entry' } }],
     ['整組新增：只有一邊衝突', { op: 'add-group', triggers: [{ ...n, action: 'Buy' }, n] }],
     ['圖表停損停利', { op: 'add-chart-exit', trigger: { ...n, closeOnly: true } }],
@@ -53,8 +53,9 @@ const STARTS: [string, GuardCommand, TriggerOrder[]?][] = [
     ['整組恢復', { op: 'group', action: 'resume', ids: ['z1'] }, [paused]],
     ['待確認送出', { op: 'resolve-pending', id: 'p1', choice: 'send' }, [pending]],
 ];
-/** 停止、減少或只是顯示 */
+/** 停止、減少、只是顯示，或不是單一部位 */
 const HARMLESS: [string, GuardCommand, TriggerOrder[]?][] = [
+    ['新增收盤前平倉（此帳戶）', { op: 'add', trigger: flatten('account') }],
     ['刪除', { op: 'remove', id: 't1' }],
     ['暫停', { op: 'pause', id: 't1' }],
     ['整組刪除', { op: 'group', action: 'remove', ids: ['t1'] }],
@@ -101,41 +102,94 @@ describe('伺服器有同一部位的出場條件', () => {
             list([engineExit(other)]);
             expect(run({ op: 'add', trigger: n })).not.toThrow();
         }
-        // 收盤前平倉不分方向與信用別
+        // 收盤前平倉（此商品）不分方向與信用別，一定會賣到引擎的那一筆
         list([engineExit({ cond: 'MarginTrading' })]);
         expect(run({ op: 'add', trigger: flatten('code') })).toThrow();
         list([engineExit({ code: '2317' })]);
         expect(run({ op: 'add', trigger: flatten('code') })).not.toThrow();
-        expect(run({ op: 'add', trigger: flatten('account') })).toThrow();
     });
 });
 
-describe('連上過但清單逾時', () => {
-    it.each(STARTS)('%s：拒絕並立刻重讀', (_name, cmd, triggers) => {
+describe('無法確定引擎正在保護：一律放行（重複時由摘要讓引擎暫停自己那一邊）', () => {
+    const LOST: [string, () => void][] = [
+        ['清單逾時', () => { list([engineExit()]); vi.advanceTimersByTime(ENGINE_LIST_MAX_AGE_MS + 1); }],
+        ['引擎停止後 90 秒', () => { list([engineExit()]); vi.advanceTimersByTime(90_001); }],
+        ['最近一次讀取失敗', () => { list([engineExit()]); vi.advanceTimersByTime(30_000); noteEngineListFailed(); }],
+        ['安全模式', () => list([engineExit()], NOW, { safeMode: true })],
+        ['時鐘往回調', () => { list([engineExit()]); vi.setSystemTime(NOW - 3600_000); }],
+    ];
+    describe.each(LOST)('%s', (_why, lose) => {
+        it.each([...STARTS, ...HARMLESS])('%s', (_name, cmd, triggers) => {
+            lose();
+            expect(run(cmd, triggers)).not.toThrow();
+        });
+    });
+    it('逾時時請續租立刻重讀；讀到新的清單後恢復檢查', () => {
         const refresh = vi.fn();
-        list([]);
         setEngineRefresh(refresh);
-        expect(run(cmd, triggers)).not.toThrow();
-        vi.advanceTimersByTime(ENGINE_LIST_MAX_AGE_MS + 1);
-        expect(run(cmd, triggers)).toThrow(STALE_LIST_TEXT);
+        list([engineExit()]);
+        noteEngineListFailed();
+        expect(run({ op: 'add', trigger: n })).not.toThrow();
         expect(refresh).toHaveBeenCalled();
-        list([]);
-        expect(run(cmd, triggers)).not.toThrow();
-    });
-    it.each(HARMLESS)('%s：放行', (_name, cmd, triggers) => {
-        list([]);
-        vi.advanceTimersByTime(ENGINE_LIST_MAX_AGE_MS + 1);
-        expect(run(cmd, triggers)).not.toThrow();
-    });
-    it('只改價（不增量）放行', () => {
-        list([]);
-        vi.advanceTimersByTime(ENGINE_LIST_MAX_AGE_MS + 1);
-        expect(run({ op: 'modify', id: 't1', patch: { price: 880 } })).not.toThrow();
+        vi.advanceTimersByTime(1000);
+        list([engineExit()]);
+        expect(run({ op: 'add', trigger: n })).toThrow();
     });
     it('較早送出的回應晚到，不會蓋掉較新的清單', () => {
         list([engineExit()], NOW);
         list([], NOW - 5000);
         expect(run({ op: 'add', trigger: n })).toThrow();
+    });
+});
+
+describe('引擎監看永豐模擬的 2330 時，其他部位都不受影響', () => {
+    const futures = { ...account, account_type: 'F' } as const;
+    const OTHERS: [string, Partial<TriggerOrder>][] = [
+        ['永豐正式環境', { env: '|production' }],
+        ['玉山正式', { account: { ...account, broker_id: '8840' } }],
+        ['玉山正式（永豐伺服器在正式環境）', { env: '|production', account: { ...account, broker_id: '8840' } }],
+        ['期貨', { code: 'TXFR1', orderCode: 'TXFA7', account: futures, octype: 'Cover' }],
+        ['其他帳戶', { account: { ...account, account_id: '9999999' } }],
+        ['融資', { orderCond: 'MarginTrading' }],
+        ['其他股票的零股', { code: '2317', orderCode: '2317', orderLot: 'IntradayOdd' }],
+        ['看不出信用別', { orderCond: 'Unknown' as never }],
+    ];
+    it.each(OTHERS)('%s：新增、恢復、送出都放行', (_name, over) => {
+        list([engineExit()]);
+        const mine: TriggerOrder = { ...stop, ...over };
+        expect(run({ op: 'add', trigger: without(mine) })).not.toThrow();
+        expect(run({ op: 'resume', id: 't1' }, [{ ...mine, paused: true }])).not.toThrow();
+        expect(run({ op: 'resolve-pending', id: 't1', choice: 'send' }, [{ ...mine, pending: { price: 1, at: NOW } }])).not.toThrow();
+    });
+    it('同一部位的零股：引擎賣的是同一筆庫存，仍擋下', () => {
+        list([engineExit()]);
+        expect(run({ op: 'add', trigger: { ...n, orderLot: 'IntradayOdd' } })).toThrow(/2330/);
+    });
+    it('期貨：同一月份、同一方向才擋', () => {
+        const mine: TriggerOrder = { ...stop, code: 'TXFR1', orderCode: 'TXFA7', account: futures, octype: 'Cover' };
+        const theirs = (over: Partial<PositionKey> = {}) => engineExit({ accountKey: condAccountKey(futures), code: 'TXFA7', ...over });
+        list([theirs()]);
+        expect(run({ op: 'add', trigger: without(mine) })).toThrow(/TXFA7/);
+        list([theirs({ code: 'TXFB7' }), theirs({ exitSide: 'Buy' })]);
+        expect(run({ op: 'add', trigger: without(mine) })).not.toThrow();
+    });
+    it('整個帳戶的收盤前平倉：不因為一檔重複就擋住其他部位的保護', () => {
+        list([engineExit()]);
+        expect(run({ op: 'add', trigger: flatten('account') })).not.toThrow();
+        expect(run({ op: 'add', trigger: flatten('code') })).toThrow();
+    });
+});
+
+describe('被擋時說明目前由誰保護', () => {
+    const send: [GuardCommand, TriggerOrder[]] = [{ op: 'resolve-pending', id: 'p1', choice: 'send' }, [pending]];
+    it('已觸發待確認的送出：明說沒有送出', () => {
+        list([engineExit()]);
+        expect(run(...send)).toThrow(/^沒有送出：.*2330.*目前由伺服器條件單保護/);
+    });
+    it('引擎全部暫停中：不可說成有保護', () => {
+        list([engineExit()], NOW, { pausedAll: true });
+        expect(run(...send)).toThrow(/全部暫停中.*沒有保護/);
+        expect(run(...send)).not.toThrow(/目前由伺服器條件單保護/);
     });
 });
 

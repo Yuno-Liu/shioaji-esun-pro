@@ -6,11 +6,12 @@ const m = vi.hoisted(() => ({
     seen: true,
     status: vi.fn(),
     plans: vi.fn(),
+    pausedAll: vi.fn(),
 }));
 vi.mock('./api', () => ({ condApi: { status: m.status, plans: m.plans } }));
-vi.mock('./engine-link', () => ({ engineSeen: () => m.seen }));
+vi.mock('./engine-link', () => ({ engineSeen: () => m.seen, notePausedAll: m.pausedAll }));
 
-import { applyPlanView, COND_POLL_MS, COND_STALE_MS, getCondSnapshot, refreshCond, resetCondStoreForTest, startCondPolling, subscribeCond } from './store';
+import { applyPlanView, COND_POLL_MS, COND_STALE_MS, condNow, getCondSnapshot, refreshCond, resetCondStoreForTest, startCondPolling, subscribeCond } from './store';
 
 let visibility: 'visible' | 'hidden' = 'visible';
 let onChange: (() => void) | null = null;
@@ -18,8 +19,8 @@ const setVisibility = (v: typeof visibility) => { visibility = v; onChange?.(); 
 
 const ok = <T,>(value: T): CondResult<T> => ({ ok: true, value });
 const down: CondFailure = { kind: 'unreachable', cause: 'gateway', status: 502 };
-const view = (id: string, status: string, rev = 1) => ({ plan: { id, status, rev }, leaves: [], intents: [] }) as never;
-const statusBody = (rev: number, attention = 0) => ({ rev, attention }) as never;
+const view = (id: string, status: string, rev = 1) => ({ plan: { id, status, rev }, leaves: [], intents: [], cancels: [] }) as never;
+const statusBody = (rev: number, attention = 0, over: object = {}) => ({ rev, attention, now: Date.now(), pausedAll: { on: false }, ...over }) as never;
 let server: { rev: number; attention: number; plans: unknown[] };
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
@@ -137,11 +138,31 @@ describe('失敗', () => {
     });
 });
 
+it('用伺服器時間校正手機時鐘；讀到之前用手機的時間', async () => {
+    expect(condNow()).toBe(Date.now());
+    m.status.mockImplementation(async () => ok(statusBody(1, 0, { now: Date.now() + 300_000 })));
+    startCondPolling('page');
+    await flush();
+    expect(condNow() - Date.now()).toBe(300_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(condNow() - Date.now()).toBe(300_000);
+});
+
+it('把引擎的全部暫停狀態告訴鎖單連動', async () => {
+    m.status.mockImplementation(async () => ok(statusBody(1, 0, { pausedAll: { on: true } })));
+    const at = Date.now();
+    startCondPolling('page');
+    await flush();
+    expect(m.pausedAll).toHaveBeenLastCalledWith(true, at);
+});
+
 describe('寫入之後', () => {
     it('套用回傳的 PlanView；較舊的 rev 不蓋掉', async () => {
         startCondPolling('page');
         await flush();
-        applyPlanView(view('a', 'paused', 5));
+        const cancels = [{ key: 'c' }];
+        applyPlanView({ ...(view('a', 'paused', 5) as object), cancels } as never);
+        expect(getCondSnapshot().plans![0]!.cancels).toBe(cancels);
         expect(getCondSnapshot().plans![0]!.plan.status).toBe('paused');
         applyPlanView(view('a', 'armed', 4));
         expect(getCondSnapshot().plans![0]!.plan.status).toBe('paused');

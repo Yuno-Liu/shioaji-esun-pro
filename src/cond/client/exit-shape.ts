@@ -66,10 +66,12 @@ export function bracketExit(p: BracketPlan): BrowserExit | null {
     };
 }
 
-/** 同一部位（或無法排除）；null 表示不限 */
+/**
+ * 確定是同一部位：環境、帳戶、商品、方向、信用別都相同（期權沒有信用別）。無法確定時回 false，由引擎依摘要處理。
+ * 收盤前平倉（此商品）會平掉這個商品的全部部位，所以不比方向與信用別；整個帳戶的（code 為 null）不算單一部位。
+ */
 export function samePosition(e: BrowserExit, p: PositionKey): boolean {
-    return e.env === p.env && e.accountKey === p.accountKey
-        && (e.code === null || e.code === p.code)
-        && (e.side === null || e.side === p.exitSide)
-        && (e.cond === null || e.cond === p.cond);
+    if (e.env !== p.env || e.accountKey !== p.accountKey || e.code !== p.code) return false;
+    if (e.source === 'flatten') return true;
+    return e.side === p.exitSide && (e.lot === 'Contract' || e.cond === p.cond);
 }

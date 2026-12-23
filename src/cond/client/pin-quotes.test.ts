@@ -15,7 +15,7 @@ import { recordEngineList, resetEngineLinkForTest } from './engine-link';
 import { NEW_PIN_HOLD_MS, pinPlanQuotes, resetPinQuotesForTest, startPinQuotes } from './pin-quotes';
 
 const c = (code: string, over: Partial<ContractRef> = {}): ContractRef => ({ securityType: 'STK', exchange: 'TSE', code, targetCode: null, name: code, ...over });
-const list = (watched: ContractRef[]) => recordEngineList({ requestedAt: Date.now(), watched, engineExits: [], conflicts: [] });
+const list = (watched: ContractRef[]) => recordEngineList({ requestedAt: Date.now(), watched, engineExits: [], conflicts: [], pausedAll: false, safeMode: false });
 
 beforeEach(() => {
     vi.useFakeTimers({ now: Date.UTC(2026, 11, 23, 2, 0) });
