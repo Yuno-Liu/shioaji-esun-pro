@@ -16,12 +16,14 @@ import { inStockSession, minuteOfDay, STOCK_AUCTION, STOCK_CLOSE, taipeiDate } f
 /** 確認報價的有效價格範圍：現價上下各 1% */
 const OFFER_RANGE_PCT = 1;
 
+const infoStale = (g: Gates, now: number): boolean => g.infoCheckedAt === null || Math.abs(now - g.infoCheckedAt) > INFO_FRESH_MS;
+
 /** 環境與帳戶的三道保護：任一不符或未知都不送 */
 function envBlock(plan: Plan, g: Gates, now: number): ReasonCode | null {
     if (g.safeMode) return 'safeMode';
     if (plan.env !== FIRST_BATCH_SCOPE.env || plan.account.broker !== FIRST_BATCH_SCOPE.broker) return 'productionBlocked';
     if (g.env !== plan.env || g.instanceId === null) return 'envMismatch';
-    if (g.infoCheckedAt === null || now - g.infoCheckedAt > INFO_FRESH_MS || g.infoCheckedAt > now + INFO_FRESH_MS) return 'envMismatch';
+    if (infoStale(g, now)) return 'envMismatch';
     if (!g.webReachable) return 'webUnreachable';
     return null;
 }
@@ -52,25 +54,33 @@ function limitBlock(tx: Tx, plan: Plan, order: ResolvedOrder, last: number | nul
 
 type Sized = { kind: 'ok'; lots: number; reduced: boolean } | { kind: 'none' } | { kind: 'ask'; reason: ReasonCode };
 
+/** 刪單回報不含數量：剛終結的委託要等委託清單說明成交與刪除各多少，才知道還剩多少要賣 */
+const LIST_SETTLE_MS = 60_000;
+
 /** 出場數量：扣除先前已成交的部分，不超過可送量 */
 function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
     const { quantity, intent } = plan.action;
-    const filled = intentsOf(tx.engine, plan.id).reduce((s, i) => s + i.progress.filled, 0);
+    const prior = intentsOf(tx.engine, plan.id);
+    const filled = prior.reduce((s, i) => s + i.progress.filled, 0);
     if (intent === 'entry') {
         if (typeof quantity !== 'number') return { kind: 'ask', reason: 'positionUnknown' };
         return quantity - filled > 0 ? { kind: 'ok', lots: quantity - filled, reduced: false } : { kind: 'none' };
     }
     const position = planPosition(plan);
     const snap = own(tx.rt.positions, positionId(position));
-    if (!tx.rt.orders) return { kind: 'ask', reason: 'ordersUnreadable' };
+    // 「全部可賣」曾經送達券商的，再送一次時只補那一次沒賣掉的，不含之後買進的
+    const target = quantity !== 'allClosable' ? quantity : prior.find(i => i.dispatch === 'accepted')?.order.quantity ?? null;
+    const unsettled = tx.now - plan.updatedAt < LIST_SETTLE_MS && prior.some(i => i.dispatch === 'accepted' && i.progress.terminalKind === 'cancelled'
+        && i.progress.filled + i.progress.cancelled < i.order.quantity);
+    if (!tx.rt.orders || unsettled) return { kind: 'ask', reason: 'ordersUnreadable' };
     if (!snap || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
-    if (snap.quantity <= 0 || (quantity !== 'allClosable' && quantity <= filled)) return { kind: 'none' };
+    if (snap.quantity <= 0 || (target !== null && target <= filled)) return { kind: 'none' };
     const available = closableOf(tx.engine, tx.rt, position).available ?? 0;
     const max = Math.floor(available / LOT_SHARES);
     // 部位還在卻一張都不能賣（被其他賣單占用，或只剩零股）：不可當成沒有庫存而結束
     if (max <= 0) return { kind: 'ask', reason: available < snap.quantity ? 'positionOccupied' : 'exitNotSent' };
-    const want = quantity === 'allClosable' ? max : Math.min(max, quantity - filled);
-    return { kind: 'ok', lots: want, reduced: quantity !== 'allClosable' && want < quantity - filled };
+    const want = target === null ? max : Math.min(max, target - filled);
+    return { kind: 'ok', lots: want, reduced: target !== null && want < target - filled };
 }
 
 /** 讀到的資料併入狀態；可能使條件暫停或改為暫時無法監看 */
@@ -124,13 +134,20 @@ function prepareOne(tx: Tx, planId: string, facts: PrepareFacts, pending: Pendin
     };
 
     if (tx.engine.pausedAll.on || gates.pausedAll) {
-        if (!pending.confirmed) tx.move(planId, 'paused', 'pausedAll');
+        if (pending.confirmed) tx.note(planId, 'pausedAll');
+        else tx.move(planId, 'paused', 'pausedAll');
         return [];
     }
     const env = envBlock(plan, gates, now);
     if (env === 'safeMode') return [];
+    // 只是 /info 讀得太久以前：留在觸發流程，請伺服器重讀；一直讀不到時由 PREPARE_TIMEOUT_MS 轉成先問
+    if (env && !pending.confirmed && infoStale(gates, now) && !envBlock(plan, { ...gates, infoCheckedAt: now }, now)) {
+        tx.setMem(planId, { pending });
+        tx.effect({ type: 'prepare', planId, attempt: pending.attempt, priority: action.intent });
+        return [];
+    }
     if (env) return hold(env);
-    if (exit && browserConflicts(tx.engine, planPosition(plan))) return hold('browserConflict');
+    if (exit && browserConflicts(tx.engine, planPosition(plan), gates)) return hold('browserConflict');
     if (!exit && entryBlocked(tx.engine, now)) return hold('entryBlocked');
     if (contract.contract.code !== plan.contract.code) return ask('planChanged');
 
@@ -214,7 +231,7 @@ function startBlock(tx: Tx, intent: SendIntent, plan: Plan, f: Pick<PrepareFacts
     if (g.epoch !== intent.epoch) return 'safeMode';
     if (g.instanceId !== intent.instanceId) return 'instanceChanged';
     if (g.send !== 'simulation') return 'sendOff';
-    if (intent.intent === 'exit' && browserConflicts(tx.engine, intent.position)) return 'browserConflict';
+    if (intent.intent === 'exit' && browserConflicts(tx.engine, intent.position, g)) return 'browserConflict';
     if (intent.intent === 'entry' && tx.engine.entryStopped.on) return 'entryStopped';
     if (intent.intent === 'entry' && entryBlocked(tx.engine, tx.now)) return 'entryBlocked';
     const closed = sessionBlock(tx, tx.now, contract);
@@ -277,12 +294,11 @@ export function buildOffer(state: State, planId: string, ctx: DraftContext): { o
     if (plan.status !== 'needsConfirm' || tx.engine.pausedAll.on || g.pausedAll) return no('BAD_STATE');
     if (plan.env !== FIRST_BATCH_SCOPE.env) return no('PRODUCTION_DISABLED');
     if (g.env !== plan.env || g.instanceId === null) return no('ENV_MISMATCH');
-    if (g.send !== 'simulation') return no('SEND_DISABLED');
     if (now >= (plan.askUntil ?? plan.validity.endAt)) return no('BAD_STATE');
     const exit = plan.action.intent === 'exit';
     if (!exit && tx.engine.entryStopped.on) return no('BAD_STATE', '已停止進場，請先恢復全部');
     if (!exit && entryBlocked(tx.engine, now)) return no('BAD_STATE', REASONS.entryBlocked.text);
-    if (exit && browserConflicts(tx.engine, planPosition(plan))) return no('BROWSER_CONFLICT');
+    if (exit && browserConflicts(tx.engine, planPosition(plan), g)) return no('BROWSER_CONFLICT');
     if (!facts) return no('FEED_UNAVAILABLE');
     if (sessionBlock(tx, now, facts)) return no('NOT_TRADABLE_NOW');
 

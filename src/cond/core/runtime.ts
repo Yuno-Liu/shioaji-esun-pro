@@ -6,6 +6,7 @@ import type {
     PositionKey, PositionSnapshot, ReasonCode, SendIntent, SessionInfo, DoneResult,
 } from './model';
 import { canPlanMove, isOver, own, reduce } from './reducer';
+import { inWatchHours, watchMs } from './time';
 
 export interface TradeQuote {
     seq: number; day: string; at: number; arrived: number;
@@ -25,9 +26,11 @@ export interface Quote {
     verifiedAt: number | null;
     /** 最近一次以快照證明五檔沒有過時 */
     confirmedAt: number | null;
+    /** 最近一筆真實成交的時間；換日不清除 */
+    lastTradeAt: number | null;
 }
 export const emptyQuote = (): Quote => ({
-    trade: null, book: null, tradeTrial: false, bookTrial: false, emptySince: null, verifiedAt: null, confirmedAt: null,
+    trade: null, book: null, tradeTrial: false, bookTrial: false, emptySince: null, verifiedAt: null, confirmedAt: null, lastTradeAt: null,
 });
 
 export interface LeafMem {
@@ -86,7 +89,8 @@ export interface Runtime {
     otherFills: OtherFill[];
     /** ordno 還不知道的成交，等對上委託再計入 */
     orphans: OrderReport[];
-    refusedRun: number;
+    /** 連續被拒從這個時間之後的委託開始算 */
+    refusedFrom: number;
     unknownRun: number;
     watchedKey: string;
     /** 最近一次清除舊條件的日期 */
@@ -94,7 +98,7 @@ export interface Runtime {
 }
 export const emptyRuntime = (): Runtime => ({
     gates: null, instanceId: null, quotes: {}, sessions: {}, mem: {}, gaps: [], positions: {}, orders: null,
-    otherSeen: {}, otherFills: [], orphans: [], refusedRun: 0, unknownRun: 0, watchedKey: '', prunedOn: null,
+    otherSeen: {}, otherFills: [], orphans: [], refusedFrom: 0, unknownRun: 0, watchedKey: '', prunedOn: null,
 });
 
 export type State = CoreState<Runtime>;
@@ -158,6 +162,8 @@ export class Tx {
         const cur = this.mem(planId).gap;
         const to = gap.to ?? this.now;
         this.resetVolatile(planId);
+        // 全在盤外的缺口沒有錯過任何成交；仍跨到盤中的，結束時會以完整的起訖再記一次
+        if (gap.kind !== 'resume' && !inWatchHours(to) && watchMs(gap.from, to) === 0) return;
         this.setMem(planId, {
             gap: cur
                 ? { kinds: [...new Set([...cur.kinds, gap.kind])], from: Math.min(cur.from, gap.from), to: Math.max(cur.to, to) }

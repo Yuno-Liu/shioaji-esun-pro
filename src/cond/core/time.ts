@@ -74,6 +74,16 @@ export function inStockSession(ms: number): boolean {
     return isWeekday(ms) && m >= STOCK_OPEN && m < STOCK_CLOSE;
 }
 
+/** from 到 to 之間屬於交易時段（平日 09:00–13:35）的毫秒數；假日沒有行事曆，當成交易日 */
+export function watchMs(from: number, to: number): number {
+    let total = 0;
+    for (let day = instantOf(taipeiDate(from), 0); day < to; day += DAY_MS) {
+        if (!isWeekday(day)) continue;
+        total += Math.max(0, Math.min(to, day + STOCK_GRACE * MINUTE_MS) - Math.max(from, day + STOCK_OPEN * MINUTE_MS));
+    }
+    return total;
+}
+
 /** 平日 09:00–13:35：可以判斷條件的時間（含收盤成交） */
 export function inWatchHours(ms: number): boolean {
     const m = minuteOfDay(ms);

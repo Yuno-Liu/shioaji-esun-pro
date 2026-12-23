@@ -184,7 +184,7 @@ describe('回報', () => {
         const { w, id, key, tag } = sent(3);
         w.accept(key, 'o1');
         w.report({ eventId: null, instanceId: 'i1', accountKey: ACCOUNT.key, kind: 'cancel', tag, ref: w.ref('o1'), fill: null });
-        expect(w.plan(id)).toMatchObject({ status: 'done', result: 'none' });
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'exitUnfilled' });
         w.deal('o1', 1, 's1', tag);
         expect(intent(w, key).progress).toMatchObject({ filled: 1, terminalKind: 'cancelled' });
         w.expectReplayEqual();
@@ -253,7 +253,7 @@ describe('委託清單對帳', () => {
         w.orderList([w.row({ tag })]);
         expect(intent(w, key).dispatch).toBe('accepted');
         expect(w.state.engine.reservations[key]).toMatchObject({ released: false, matched: true, listRemaining: 1000 });
-        expect(w.journal.some(r => r.body.t === 'note' && r.body.reason === 'lateOrderFound')).toBe(true);
+        expect(w.journal.some(r => r.body.t === 'alert' && r.body.reason === 'lateOrderFound')).toBe(true);
         w.expectReplayEqual();
 
         const late = unknown();
@@ -294,7 +294,7 @@ describe('委託清單對帳', () => {
         a.w.accept(a.key, 'o1');
         a.w.deal('o1', 1, 's1');
         a.w.goto(at('14:30'));
-        expect(a.w.plan(a.id)).toMatchObject({ status: 'done', result: 'partial' });
+        expect(a.w.plan(a.id)).toMatchObject({ status: 'needsConfirm', reason: 'exitUnfilled' });
         const b = unknown();
         b.w.goto(at('14:30'));
         b.w.goto(at('09:30', NEXT_DAY));

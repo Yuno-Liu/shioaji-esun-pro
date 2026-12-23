@@ -20,12 +20,23 @@ const NOT_LIVE = ['refused', 'notSent', 'closedNotSent'] as const;
 const judgedNotSent = (i: SendIntent): boolean => (NOT_LIVE as readonly string[]).includes(i.dispatch);
 const settled = (i: SendIntent): boolean => judgedNotSent(i) || i.dispatch === 'shadow' || (i.dispatch === 'accepted' && i.progress.terminal);
 
+/** 最近連續被拒的筆數，含接受後才被拒的；沒有送出與不明的不影響 */
+function refusedRun(tx: Tx): number {
+    let run = 0;
+    for (const i of Object.values(tx.engine.intents).reverse()) {
+        if (i.preparedAt < tx.rt.refusedFrom) break;
+        if (i.dispatch === 'refused' || i.progress.terminalKind === 'refusedLater') run += 1;
+        else if (i.dispatch === 'accepted') break;
+    }
+    return run;
+}
+
 function stopEntries(tx: Tx): void {
-    if (!tx.engine.entryStopped.on && (tx.rt.refusedRun >= REFUSED_LIMIT || tx.rt.unknownRun >= UNKNOWN_LIMIT)) {
+    if (!tx.engine.entryStopped.on && (refusedRun(tx) >= REFUSED_LIMIT || tx.rt.unknownRun >= UNKNOWN_LIMIT)) {
         tx.emit({ t: 'entryStopped', on: true, reason: 'entryStopped' });
     }
 }
-const countAccepted = (tx: Tx): void => tx.patch({ refusedRun: 0, unknownRun: 0 });
+const countAccepted = (tx: Tx): void => tx.patch({ unknownRun: 0 });
 
 const canCancelMove = (from: CancelIntent['status'], to: CancelIntent['status']): boolean => CANCEL_TRANSITIONS[from].includes(to);
 const moveCancel = (tx: Tx, c: CancelIntent, status: CancelIntent['status']): void => tx.emit({ t: 'cancel', cancel: { ...c, status, at: tx.now } });
@@ -50,8 +61,14 @@ export function sync(tx: Tx, key: string, stoppedByUser = false): void {
 
 export function settle(tx: Tx, planId: string, stoppedByUser = false): void {
     const plan = tx.plan(planId);
-    if (!plan || plan.status !== 'firing') return;
+    if (!plan) return;
     const all = intentsOf(tx.engine, planId);
+    // 已提醒沒有全部成交，之後剩下的成交回報才到
+    if (plan.status === 'needsConfirm' && plan.reason === 'exitUnfilled' && all.every(i => i.dispatch !== 'accepted' || i.progress.filled >= i.order.quantity)) {
+        tx.move(planId, 'firing', null);
+        tx.move(planId, 'done', null, 'filled');
+    }
+    if (tx.plan(planId)!.status !== 'firing') return;
     if (!all.every(settled)) return;
     const exit = plan.action.intent === 'exit';
     const attempt = all.at(-1)?.attempt;
@@ -71,8 +88,15 @@ export function settle(tx: Tx, planId: string, stoppedByUser = false): void {
     const refused = last.some(i => i.dispatch === 'refused' || (i.dispatch === 'accepted' && i.progress.terminalKind === 'refusedLater'));
     const notSent = last.some(i => i.dispatch === 'notSent');
     if (exit && !stoppedByUser && (refused || notSent)) return void tx.move(planId, 'needsConfirm', refused ? 'exitRefused' : 'exitNotSent');
+    const closed = last.some(i => i.dispatch === 'closedNotSent');
+    // 只有從條件單頁刪單才是使用者決定不要保護；在別處刪掉或收盤失效都要提醒
+    const byUser = (i: SendIntent): boolean => i.progress.terminalKind === 'cancelled'
+        && Object.values(tx.engine.cancels).some(c => c.intentKey === i.key && c.status === 'confirmed');
+    if (exit && !stoppedByUser && !closed && !last.every(i => i.progress.filled >= i.order.quantity || byUser(i))) {
+        return void tx.move(planId, 'needsConfirm', 'exitUnfilled');
+    }
     if (filled > 0) return void tx.move(planId, 'done', null, 'partial');
-    if (last.some(i => i.dispatch === 'closedNotSent')) return void tx.move(planId, 'done', null, 'closedUnknown');
+    if (closed) return void tx.move(planId, 'done', null, 'closedUnknown');
     tx.move(planId, 'done', stoppedByUser ? 'userPaused' : null, refused ? 'refused' : notSent ? 'notSent' : 'none');
 }
 
@@ -112,7 +136,7 @@ function matchOrder(tx: Tx, key: string, ref: OrderRef, by: 'response' | 'tag' |
 
 /** 先前判定沒有送出的委託其實存在：不可再讓使用者重送一次 */
 function afterLateOrder(tx: Tx, intent: SendIntent): void {
-    tx.note(intent.planId, 'lateOrderFound');
+    tx.emit({ t: 'alert', planId: intent.planId, reason: 'lateOrderFound' });
     if (tx.plan(intent.planId)?.status === 'needsConfirm') tx.move(intent.planId, 'firing', 'lateOrderFound');
 }
 
@@ -122,6 +146,7 @@ function addProgress(tx: Tx, key: string, patch: Partial<OrderProgress>): void {
     if (sameJson(next, intent.progress)) return;
     tx.emit({ t: 'orderProgress', intentKey: key, progress: next });
     if (next.reserved && !intent.progress.reserved) tx.note(intent.planId, 'reservedOrder');
+    if (next.terminalKind === 'refusedLater') stopEntries(tx);
 }
 
 export function applyOutcome(tx: Tx, key: string, outcome: DispatchOutcome): void {
@@ -129,8 +154,8 @@ export function applyOutcome(tx: Tx, key: string, outcome: DispatchOutcome): voi
     if (!intent) return;
     const instanceChanged = outcome.status === 'accepted' && outcome.instanceId !== intent.instanceId;
     if (outcome.status === 'accepted') {
-        // prepared 還沒送出，不可能有接受的回應
-        if (intent.dispatch === 'prepared') return;
+        // prepared 還沒送出，不可能有接受的回應；已由回報得知被拒的，以較晚的回報為準
+        if (intent.dispatch === 'prepared' || intent.dispatch === 'refused') return;
         if (intent.dispatch === 'accepted') matchOrder(tx, key, outcome.ref, 'response', outcome.instanceId);
         else if (canDispatchMove(intent.dispatch, 'accepted')) {
             const late = judgedNotSent(intent);
@@ -151,7 +176,6 @@ export function applyOutcome(tx: Tx, key: string, outcome: DispatchOutcome): voi
         return;
     }
     tx.emit({ t: 'dispatchResult', intentKey: key, outcome });
-    if (outcome.status === 'refused') tx.patch({ refusedRun: tx.rt.refusedRun + 1 });
     if (outcome.status === 'unknown') {
         tx.patch({ unknownRun: tx.rt.unknownRun + 1 });
         tx.note(intent.planId, 'unknownOutcome');
@@ -181,6 +205,11 @@ const reportFits = (i: SendIntent, r: OrderReport): boolean => {
     return i.dispatch === 'accepted' && !!i.ref && sameRef(i.ref, { ...r.ref, instanceId: r.ref.instanceId ?? r.instanceId });
 };
 
+/** 券商說這筆被拒：從來沒有成立過，不可記成接受，也不是「後來出現」 */
+function refusedByBroker(tx: Tx, i: SendIntent, ref: OrderRef, instanceId: string): void {
+    if (!judgedNotSent(i)) applyOutcome(tx, i.key, { status: 'refused', code: 'REPORTED', message: '', ref: mergeRef(i.ref, ref, instanceId) });
+}
+
 export function applyReport(tx: Tx, r: OrderReport): void {
     const hits = Object.values(tx.engine.intents).filter(i => reportFits(i, r) && tagStillWatched(tx, i));
     if (hits.length !== 1) {
@@ -194,7 +223,9 @@ export function applyReport(tx: Tx, r: OrderReport): void {
     const key = hits[0]!.key;
     // 舊 instance 的回報仍可信，但它的 trade_id 已失效
     const stale = tx.rt.instanceId !== null && r.instanceId !== tx.rt.instanceId;
-    if (!matchOrder(tx, key, stale ? { ...r.ref, tradeId: null } : r.ref, 'tag', r.instanceId)) return;
+    const ref = stale ? { ...r.ref, tradeId: null } : r.ref;
+    if (r.kind === 'refused' && hits[0]!.dispatch !== 'accepted') return refusedByBroker(tx, hits[0]!, ref, r.instanceId);
+    if (!matchOrder(tx, key, ref, 'tag', r.instanceId)) return;
     const patch = reportPatch(own(tx.engine.intents, key)!, r);
     if (patch === null) tx.patch({ orphans: [...tx.rt.orphans, { ...r, tag: r.tag ?? hits[0]!.tag }] });
     else addProgress(tx, key, patch);
@@ -254,8 +285,16 @@ export function applyOrderList(tx: Tx, instanceId: string, input: OrderRow[]): v
         const i = own(tx.engine.intents, key)!;
         if (!reconcilable(tx, i)) continue;
         const row = findRow(i, rows);
-        if (!row || !matchOrder(tx, key, row.ref, 'tag', instanceId)) continue;
-        addProgress(tx, key, rowPatch(row, tx.now));
+        if (!row) continue;
+        const patch = rowPatch(row, tx.now);
+        // 已終結、沒有任何成交與刪單的列：被拒的委託仍會留在清單裡
+        const dead = row.terminal && row.filled <= 0 && row.cancelled <= 0;
+        if (dead && i.dispatch !== 'accepted' && (judgedNotSent(i) || patch.terminalKind === 'refusedLater')) {
+            refusedByBroker(tx, i, row.ref, instanceId);
+            continue;
+        }
+        if (!matchOrder(tx, key, row.ref, 'tag', instanceId)) continue;
+        addProgress(tx, key, patch);
         sync(tx, key);
     }
 }

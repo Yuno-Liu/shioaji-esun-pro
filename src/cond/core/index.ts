@@ -65,7 +65,10 @@ function leaves(state: State, planId: string, now: number): LeafResult[] {
 
 function view(state: State, planId: string, now: number): PlanView | null {
     const plan = own(state.engine.plans, planId);
-    return plan ? { plan, leaves: isLive(plan) ? leaves(state, planId, now) : [], intents: intentsOf(state.engine, planId) } : null;
+    if (!plan) return null;
+    const intents = intentsOf(state.engine, planId);
+    const cancels = Object.values(state.engine.cancels).filter(c => intents.some(i => i.key === c.intentKey)).sort((a, b) => a.at - b.at);
+    return { plan, leaves: isLive(plan) ? leaves(state, planId, now) : [], intents, cancels };
 }
 
 export const core: Core<Runtime> = {

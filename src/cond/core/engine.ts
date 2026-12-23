@@ -14,7 +14,7 @@ import {
     gapAlwaysAsks, gapOpenFor, intentsOf, planCodes, planPosition, Tx, type PlanGap, type Runtime, type State,
 } from './runtime';
 import { samePrice } from './ticks';
-import { inWatchHours, minuteOfDay, STOCK_CLOSE, STOCK_GRACE, taipeiDate } from './time';
+import { inWatchHours, isWeekday, minuteOfDay, STOCK_CLOSE, STOCK_GRACE, STOCK_OPEN, taipeiDate, watchMs } from './time';
 
 /** 連續 3 次核對都補不回訂閱（每 5 秒一次）就標示行情中斷 */
 export const FEED_DOWN_MS = 3 * FEED_VERIFY_MS;
@@ -45,8 +45,9 @@ export function refreshWatch(tx: Tx): void {
 
 // ───────────────────────── 暫時無法監看 ─────────────────────────
 
-/** 瀏覽器的停損停利是否可能與這個部位相同；租約過期不算解除 */
-export function browserConflicts(engine: State['engine'], p: PositionKey): boolean {
+/** 瀏覽器的停損停利是否可能與這個部位相同；租約過期不算解除。測試模式不會送單，沒有衝突 */
+export function browserConflicts(engine: State['engine'], p: PositionKey, gates: Gates | null): boolean {
+    if (!gates || gates.send === 'off') return false;
     return Object.values(engine.browsers).some(b => (b.exits ?? []).some(x =>
         x.env === p.env && x.accountKey === p.accountKey
         && (x.code === null || x.code === p.code)
@@ -58,26 +59,30 @@ export function browserConflicts(engine: State['engine'], p: PositionKey): boole
 export const entryBlocked = (engine: State['engine'], now: number): boolean =>
     minuteOfDay(now) < STOCK_CLOSE && Object.values(engine.browsers).some(b => b.entryBlocked && taipeiDate(b.receivedAt) === taipeiDate(now));
 
-/** 參考價要等於引擎記錄的前一日收盤；建立當天不用比。null：還沒有當天資料 */
+/** 參考價要等於引擎記錄的前一日收盤；建立當天不用比。null：還沒有讀到當天的參考價 */
 function referenceOk(plan: Plan, info: SessionInfo | undefined): boolean | null {
     if (!info) return null;
     if (info.tradingDay <= taipeiDate(plan.createdAt)) return true;
     const { lastClose } = plan;
     // 日期相同：今天已由使用者確認過，或今天的收盤已記錄
     if (lastClose?.date === info.tradingDay) return true;
+    if (info.reference === null) return null;
     return info.referenceCheck !== 'changed' && !!lastClose && lastClose.date < info.tradingDay
-        && info.reference !== null && samePrice(info.reference, lastClose.price);
+        && samePrice(info.reference, lastClose.price);
 }
 
 function holdReason(tx: Tx, plan: Plan): ReasonCode | null {
     const g = tx.rt.gates;
     if (plan.env !== FIRST_BATCH_SCOPE.env) return 'productionBlocked';
     if (g && g.env !== plan.env) return 'envMismatch';
-    if (plan.action.intent === 'exit' ? browserConflicts(tx.engine, planPosition(plan)) : entryBlocked(tx.engine, tx.now)) {
+    if (plan.action.intent === 'exit' ? browserConflicts(tx.engine, planPosition(plan), g) : entryBlocked(tx.engine, tx.now)) {
         return plan.action.intent === 'exit' ? 'browserConflict' : 'entryBlocked';
     }
-    const ref = referenceOk(plan, own(tx.rt.sessions, plan.contract.code));
-    if (ref === false || (ref === null && plan.status === 'held' && plan.reason === 'referenceChanged')) return 'referenceChanged';
+    const info = own(tx.rt.sessions, plan.contract.code);
+    const ref = referenceOk(plan, info);
+    // 午夜換日到合約更新之間讀不到是正常的：開盤前維持原狀，開盤後仍讀不到才停
+    const late = !!info && isWeekday(tx.now) && minuteOfDay(tx.now) >= STOCK_OPEN;
+    if (ref === false || (ref === null && (late || (plan.status === 'held' && plan.reason === 'referenceChanged')))) return 'referenceChanged';
     if (g && !g.webReachable) return 'webUnreachable';
     if (g && plan.rule.all.some(isTimeLeaf) && Math.abs(g.clockSkewMs ?? 0) > CLOCK_SKEW_MS) return 'clockBad';
     if (planCodes(plan).some(c => { const gap = gapOpenFor(tx.rt, c); return !!gap && tx.now - gap.openedAt >= FEED_DOWN_MS; })) return 'feedDown';
@@ -95,8 +100,9 @@ function recheckHold(tx: Tx, id: string): void {
         const since = plan.updatedAt;
         const wasFeed = plan.reason === 'feedDown';
         tx.move(id, 'armed', null);
-        // 行情中斷本身已有缺口紀錄，依長短處理；其他原因視為停下後恢復
-        if (!wasFeed) tx.addGap(id, { kind: 'resume', from: since, to: tx.now });
+        // 行情中斷本身已有缺口紀錄，依長短處理；其他原因視為停下後恢復。盤外恢復、停下後也沒有成交的，沒有錯過任何價格
+        const missed = inWatchHours(tx.now) || (tx.quote(plan.contract.code).lastTradeAt ?? 0) >= since;
+        if (!wasFeed && missed) tx.addGap(id, { kind: 'resume', from: since, to: tx.now });
         plan = tx.plan(id)!;
     }
     if (why !== null) tx.move(id, 'held', why);
@@ -113,6 +119,8 @@ function evaluatePlan(tx: Tx, id: string): void {
     if (!plan || plan.status !== 'armed' || tx.mem(id).pending) return;
     if (tx.engine.pausedAll.on || !tx.rt.gates || tx.rt.gates.safeMode || tx.rt.gates.pausedAll) return;
     if (planCodes(plan).some(c => gapOpenFor(tx.rt, c))) return;
+    // 第一筆成交可能比時鐘事件先到：還沒確認過今天的參考價就不判斷
+    if (referenceOk(plan, own(tx.rt.sessions, plan.contract.code)) !== true) return recheckHold(tx, id);
     // 有過 intent 的條件不會再自動觸發
     if (intentsOf(tx.engine, id).length > 0) return;
 
@@ -145,7 +153,7 @@ function evaluatePlan(tx: Tx, id: string): void {
 function fire(tx: Tx, plan: Plan, results: LeafResult[], leafAsk: ReasonCode | null, gap: PlanGap | null): void {
     const trade = tx.quote(plan.contract.code).trade;
     const closing = minuteOfDay(Math.max(tx.now, trade?.at ?? 0)) >= STOCK_CLOSE;
-    const gapAsk = gap !== null && (plan.action.intent === 'entry' || gapAlwaysAsks(gap.kinds) || gap.to - gap.from > LONG_GAP_MS);
+    const gapAsk = gap !== null && (plan.action.intent === 'entry' || gapAlwaysAsks(gap.kinds) || watchMs(gap.from, gap.to) > LONG_GAP_MS);
     const ask: ReasonCode | null = closing ? 'closingTrade' : gapAsk ? 'crossedInGap' : leafAsk ?? (plan.onFire === 'ask' ? 'askFirst' : null);
     tx.emit({ t: 'planFired', planId: plan.id, at: tx.now, leaves: results });
     if (ask) {
@@ -178,6 +186,7 @@ function onMarket(tx: Tx, ev: MarketEvent): void {
         else if (ev.close > 0 && inWatchHours(ev.at) && taipeiDate(ev.at) === taipeiDate(now) && !(q.trade && ev.at < q.trade.at)) {
             tx.setQuote(ev.code, {
                 tradeTrial: false,
+                lastTradeAt: ev.at,
                 trade: {
                     seq: (q.trade?.seq ?? 0) + 1, day: taipeiDate(ev.at), at: ev.at, arrived: now,
                     close: ev.close, volume: ev.volume, totalVolume: ev.totalVolume, high: ev.high, low: ev.low,
@@ -237,7 +246,9 @@ export function onGates(tx: Tx, gates: Gates): void {
     tx.patch({ gates, instanceId: gates.instanceId ?? before });
     if (before !== null && gates.instanceId !== null && gates.instanceId !== before) {
         for (const p of tx.livePlans()) tx.addGap(p.id, { kind: 'instance', from: tx.now, to: tx.now });
-        pauseEverything(tx, 'instanceChanged');
+        // 盤外換程序、又沒有任何未結的委託：不會錯過成交，也沒有失效的委託編號，不必停下隔天的停損
+        const open = Object.values(tx.engine.intents).some(i => ['prepared', 'dispatchStarted', 'unknown'].includes(i.dispatch) || (i.dispatch === 'accepted' && !i.progress.terminal));
+        if (open || inWatchHours(tx.now)) pauseEverything(tx, 'instanceChanged');
     }
 }
 
@@ -267,12 +278,12 @@ function recordCloses(tx: Tx): void {
     }
 }
 
-/** 換日時清除早已結束的條件；仍有不明委託或還在監看標記的留著 */
+/** 換日時清除早已結束的條件；仍有不明委託、還在監看標記或有提醒沒看過的留著 */
 function prune(tx: Tx): void {
     const today = taipeiDate(tx.now);
     if (tx.rt.prunedOn === today) return;
     tx.patch({ prunedOn: today });
-    const planIds = Object.values(tx.engine.plans).filter(p => isOver(p) && tx.now - p.updatedAt > PRUNE_AFTER_MS
+    const planIds = Object.values(tx.engine.plans).filter(p => isOver(p) && !p.alert && tx.now - p.updatedAt > PRUNE_AFTER_MS
         && intentsOf(tx.engine, p.id).every(i => (i.watchTagUntil ?? 0) < tx.now
             && (i.dispatch === 'accepted' ? i.progress.terminal : !['prepared', 'dispatchStarted', 'unknown'].includes(i.dispatch)))).map(p => p.id);
     if (planIds.length) tx.emit({ t: 'pruned', planIds });
@@ -336,14 +347,17 @@ function onCommand(tx: Tx, c: CoreCommand): void {
         case 'confirm': {
             const p = tx.plan(c.planId);
             if (p?.status !== 'needsConfirm' || tx.engine.pausedAll.on || tx.mem(p.id).pending) return;
-            if (tx.now >= (p.askUntil ?? p.validity.endAt)) return;
-            if (p.action.intent === 'entry' && entryBlocked(tx.engine, tx.now)) return;
+            if (tx.now >= (p.askUntil ?? p.validity.endAt)) return tx.note(p.id, 'expired');
+            if (p.action.intent === 'entry' && entryBlocked(tx.engine, tx.now)) return tx.note(p.id, 'entryBlocked');
             const intents = intentsOf(tx.engine, p.id);
             const attempt = (intents.at(-1)?.attempt ?? 0) + 1;
             tx.setMem(p.id, { pending: { attempt, at: tx.now, confirmed: true, triggerPrice: null, freshAfter: null } });
             tx.effect({ type: 'prepare', planId: p.id, attempt, priority: p.action.intent });
             return;
         }
+        case 'acknowledge':
+            if (tx.plan(c.planId)?.alert) tx.emit({ t: 'alert', planId: c.planId, reason: null });
+            return;
         case 'cancelOrder': return requestCancel(tx, c.intentKey);
         case 'resolve': return applyDecision(tx, c.intentKey, c.decision);
         case 'pauseAll': return pauseEverything(tx, c.reason);
@@ -351,7 +365,7 @@ function onCommand(tx: Tx, c: CoreCommand): void {
             const since = tx.engine.pausedAll.at ?? tx.now;
             if (tx.engine.pausedAll.on) tx.emit({ t: 'pauseAll', on: false, reason: c.reason });
             if (tx.engine.entryStopped.on) tx.emit({ t: 'entryStopped', on: false, reason: c.reason });
-            tx.patch({ refusedRun: 0, unknownRun: 0 });
+            tx.patch({ refusedFrom: tx.now, unknownRun: 0 });
             for (const p of tx.livePlans()) {
                 if (p.status === 'paused' && p.reason && GROUP_PAUSES.includes(p.reason)) resumeOne(tx, p.id, Math.min(since, p.updatedAt));
             }
@@ -416,6 +430,7 @@ export function step(state: State, input: CoreInput): CoreResult<Runtime> {
 /** 重播完成後呼叫一次。伺服器核對完訂閱後，必須以 gapClosed（kind: restart）結束這個缺口才會開始判斷 */
 export function recover(state: State, now: number): CoreResult<Runtime> {
     const tx = new Tx(state, now);
+    tx.patch({ refusedFrom: now });
     // 啟用時寫到一半：新的已在、舊的還沒取消
     for (const p of tx.livePlans()) {
         if (p.replaces && canPlanMove(tx.plan(p.replaces)?.status ?? 'done', 'cancelled')) tx.move(p.replaces, 'cancelled', 'planChanged');
@@ -433,6 +448,8 @@ export function recover(state: State, now: number): CoreResult<Runtime> {
     for (const p of tx.livePlans()) settle(tx, p.id);
     const open = Object.values(tx.engine.intents).filter(i => i.dispatch === 'unknown' || (i.dispatch === 'accepted' && !i.progress.terminal)).map(i => i.key);
     if (open.length) tx.effect({ type: 'reconcile', intentKeys: open });
+    // 重啟前就停著、而且跨過交易時段的，記憶體裡的成交時間已經不在：恢復後一律先問
+    for (const p of tx.livePlans()) if (p.status === 'held' && watchMs(p.updatedAt, now) > 0) tx.addGap(p.id, { kind: 'resume', from: p.updatedAt, to: now });
     onGap(tx, { type: 'gapOpened', now, contract: null, gap: { kind: 'restart', from: now, to: null } });
     expirePlans(tx);
     refreshWatch(tx);

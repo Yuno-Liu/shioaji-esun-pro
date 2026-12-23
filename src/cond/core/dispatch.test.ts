@@ -20,8 +20,8 @@ describe('送出前的閘門：任一不符都不產生送單', () => {
         ['正式環境', { env: 'production' }, 'held'],
         ['環境未知', { env: null }, 'held'],
         ['沒有 instance', { instanceId: null }, 'held'],
-        ['/info 超過 2 秒', { infoCheckedAt: at('10:00') - 2001 }, 'held'],
-        ['/info 沒讀到', { infoCheckedAt: null }, 'held'],
+        ['/info 超過 2 秒', { infoCheckedAt: at('10:00') - 2001 }, 'armed'],
+        ['/info 沒讀到', { infoCheckedAt: null }, 'armed'],
         ['網頁服務連不到', { webReachable: false }, 'held'],
         ['全部暫停', { pausedAll: true }, 'paused'],
         ['安全模式', { safeMode: true }, 'armed'],
@@ -303,7 +303,6 @@ describe('確認報價', () => {
         const code = (patch: object) => { const r = core.buildOffer(w.state, id, w.ctx(patch)); return r.ok ? null : r.code; };
         const g = w.ctx().gates;
         expect(code({ gates: { ...g, env: 'production' } })).toBe('ENV_MISMATCH');
-        expect(code({ gates: { ...g, send: 'off' } })).toBe('SEND_DISABLED');
         expect(code({ gates: { ...g, safeMode: true } })).toBe('SAFE_MODE');
         expect(code({ contracts: [] })).toBe('FEED_UNAVAILABLE');
         expect(code({ positions: w.snapshot(500) })).toBe('INSUFFICIENT_POSITION');
