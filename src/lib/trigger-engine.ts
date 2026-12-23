@@ -132,6 +132,7 @@ import { ACTIVE_ORDER_STATUSES, type Action, type FuturesOCType, type StockOrder
 import { triggerCreditProblem, triggerCreditText } from './trigger-credit';
 import { orderStatusLabel, orderStatusWithNumber } from './order-status-label';
 import { esunTriggerProblem } from './esun/trigger-rules'; // fork
+import { assertNoServerExit } from '../cond/client/exit-guard'; // fork
 
 /** Why protection resumed with a first-tick check (#144). */
 /** `rearm`: a background trigger turned back on in a new session (#201). */
@@ -411,7 +412,7 @@ const bus = createCommandBus<Command, Snapshot>({
     channel: typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`sj-triggers:${getApiBase()}`) : null,
     main: () => executing,
     ready: roleDecided,
-    handle: cmd => handleCommand(cmd),
+    handle: cmd => { assertNoServerExit(cmd, triggers); return handleCommand(cmd); }, // fork
     snapshot: () => snapshot,
     onState: state => {
         if (!state || !Array.isArray(state.triggers) || !Array.isArray(state.exits)) return;

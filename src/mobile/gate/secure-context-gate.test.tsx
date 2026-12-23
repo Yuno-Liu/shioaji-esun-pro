@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
     bootstrap: vi.fn(),
+    startCondMobile: vi.fn(),
     initTheme: vi.fn(),
     ensureStream: vi.fn(),
     useTradingState: vi.fn(() => ({ trades: [] })),
@@ -18,6 +19,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/contract-refresh', () => ({ startContractRefresh: () => undefined }));
 vi.mock('../../lib/boot', () => ({ bootstrap: m.bootstrap }));
+vi.mock('../../cond/client/mobile', () => ({ startCondMobile: m.startCondMobile }));
 // useThemeSettings：殼層的 useHtmlAttributes 讀字級寫入 html[data-sj-font-scale]（設計規格 §6.6）
 vi.mock('../../lib/theme-store', () => ({ initTheme: m.initTheme, useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: 1 }) }));
 vi.mock('../../lib/risk', () => ({
@@ -112,6 +114,7 @@ describe('startMobile', () => {
     it('does not bootstrap outside a secure context but still forces manual order confirm', () => {
         startMobile(false);
         expect(m.bootstrap).not.toHaveBeenCalled();
+        expect(m.startCondMobile).not.toHaveBeenCalled();
         expect(m.initTheme).toHaveBeenCalledOnce();
         expect(m.setRiskSettings).toHaveBeenCalledWith({ confirmManualOrders: true });
     });
