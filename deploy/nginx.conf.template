@@ -122,7 +122,7 @@ server {
     # rolldown 遇到同名同雜湊會在 8 碼雜湊後補一位數字（例如 vendor-CjBHE94L2.js），所以允許第 9 碼為數字；
     # 不可放寬成 {8,}，否則 apple-touch-icon.png、shioaji-mark-small.svg 會被誤判為長快取
     # （deploy/test_nginx_template.py 以實際建置輸出驗證）。
-    # /api/、/esun/ 使用 ^~，不會被這個 regex 搶先比對。
+    # /api/、/esun/、/cond/ 使用 ^~，不會被這個 regex 搶先比對。
     location ~* "-[A-Za-z0-9_-]{8}[0-9]?\.(?:js|mjs|css|woff2?|ttf|png|jpe?g|gif|svg|webp|avif|ico|wasm)$" {
         add_header Cache-Control "public, max-age=31536000, immutable" always;
         include /etc/nginx/snippets/security-headers.conf;
@@ -220,6 +220,132 @@ server {
 
         # 帳務、持倉 JSON 不留在瀏覽器 HTTP 快取（sidecar 自己帶什麼快取標頭不可靠）。
         # 有 add_header 就不繼承 server 層，安全標頭需再 include。
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # 伺服器端條件單引擎（docs/fork/conditional-orders.md §8.1）。引擎與 nginx 共用網路命名空間，只聽 127.0.0.1:8091。
+    # 上游放在變數裡：引擎不存在或停止時 nginx 照常啟動，這裡只回 502。
+    location ^~ /cond/ {
+        if ($shioaji_pro_cross_origin) {
+            return 403;
+        }
+        if ($shioaji_pro_cross_site) {
+            return 403;
+        }
+        if ($shioaji_pro_api_bad_type) {
+            return 415;
+        }
+        limit_except GET POST {
+            deny all;
+        }
+        client_max_body_size 64k;
+
+        set $cond_engine_upstream ${COND_ENGINE_UPSTREAM};
+        proxy_pass $cond_engine_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection '';
+        proxy_cache off;
+        # 會送單的請求絕不自動重送
+        proxy_next_upstream off;
+        # 畫面用輪詢，沒有 SSE；刪單最多等券商 10 秒，留足夠餘裕讓引擎自己回報結果不明
+        proxy_connect_timeout 2s;
+        proxy_send_timeout 30s;
+        proxy_read_timeout 30s;
+
+        # 引擎自己還會比對 Host 白名單與 Origin，所以保留原始 Host（含 port）。
+        # token 只注入這裡與退訂的 location；值為空時不送出標頭，也會移除客戶端自帶的同名標頭
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Cond-Engine-Token "${COND_ENGINE_TOKEN}";
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # 退訂先問條件單引擎（docs/fork/conditional-orders.md §6.2）：行情訂閱全域共用，任何頁面退訂都會讓引擎斷行情。
+    # 精確比對的 location 不繼承 /api/ 的任何設定，所以檢查與標頭全部重複一次。
+    # 改送 sidecar 的條件只有「nginx 自己產生的 502／504」（連不到、斷線、逾時）與沒有設定 token；
+    # proxy_intercept_errors 維持 off：引擎自己回的 4xx／5xx 原樣交給瀏覽器，不會被拒絕後又送一次。
+    # /api/v1/stream/unsubscribe/kbars 等子路徑仍走 /api/。
+    location = /api/v1/stream/unsubscribe {
+        if ($shioaji_pro_cross_origin) {
+            return 403;
+        }
+        if ($shioaji_pro_cross_site) {
+            return 403;
+        }
+        if ($shioaji_pro_api_bad_type) {
+            return 415;
+        }
+        limit_except POST {
+            deny all;
+        }
+        client_max_body_size 256k;
+
+        error_page 418 502 504 = @cond_unsubscribe_sidecar;
+        proxy_intercept_errors off;
+        # 沒有 token 時引擎一定拒絕，直接走原本的路徑，退訂行為與沒有引擎時相同
+        set $cond_unsubscribe_token "${COND_ENGINE_TOKEN}";
+        if ($cond_unsubscribe_token = "") {
+            return 418;
+        }
+
+        set $cond_unsubscribe_upstream ${COND_ENGINE_UPSTREAM};
+        proxy_pass $cond_unsubscribe_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Connection '';
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
+        proxy_connect_timeout 1s;
+        proxy_send_timeout 3s;
+        proxy_read_timeout 3s;
+
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Origin "";
+        proxy_set_header X-Cond-Engine-Token $cond_unsubscribe_token;
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        add_header Cache-Control "no-store" always;
+        include /etc/nginx/snippets/security-headers.conf;
+    }
+
+    # 引擎連不到時的退訂備援：與 /api/ 相同地轉給 sidecar（內部 location，外部無法直接存取）。
+    # 具名 location 的 proxy_pass 不可帶 URI，原始路徑與本文會原樣轉送；來源與 Content-Type 已在上面檢查過。
+    location @cond_unsubscribe_sidecar {
+        limit_except POST {
+            deny all;
+        }
+        client_max_body_size 256k;
+
+        proxy_pass ${SHIOAJI_API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Connection '';
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_next_upstream off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+
+        proxy_set_header Host 127.0.0.1;
+        proxy_set_header Origin "";
+        # 引擎的 token 不可外洩到 sidecar；同時移除客戶端自帶的同名標頭
+        proxy_set_header X-Cond-Engine-Token "";
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
         add_header Cache-Control "no-store" always;
         include /etc/nginx/snippets/security-headers.conf;
     }
