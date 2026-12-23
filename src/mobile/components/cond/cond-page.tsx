@@ -141,7 +141,7 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
         const sent = v.alreadyDispatched.length;
         return {
             tone: sent > 0 ? 'warn' as const : 'info' as const,
-            text: `已全部暫停${v.paused > 0 ? `（${v.paused} 筆）` : ''}。已經送到券商的委託不會自動刪除${sent > 0 ? `；有 ${sent} 筆已在送出，來不及攔下` : ''}。`,
+            text: `已全部暫停${v.paused > 0 ? `（${v.paused} 筆）` : ''}。已經送到券商的委託不會自動刪除${sent > 0 ? `；有 ${sent} 筆已經送出，不受暫停影響` : ''}。`,
             orders: true,
         };
     }, f => (f.kind === 'rejected' ? undefined : { tone: 'danger', text: '尚未暫停：連不到條件單伺服器，請檢查連線後再按一次' }));

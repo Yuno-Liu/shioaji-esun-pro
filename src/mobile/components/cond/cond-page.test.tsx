@@ -186,7 +186,7 @@ describe('全部暫停與恢復', () => {
         expect(text(one('cond-action-note'))).toContain('目前讀不到狀態');
     });
 
-    it('連點只送一次，並說明來不及攔下的筆數', async () => {
+    it('連點只送一次，並說明已經送出的筆數', async () => {
         let done!: (v: unknown) => void;
         api.pauseAll.mockReturnValue(new Promise(r => { done = r; }));
         await render();
@@ -198,7 +198,7 @@ describe('全部暫停與恢復', () => {
         await act(async () => { done(ok({ rev: 8, paused: 2, alreadyDispatched: ['x'] })); });
         await flush();
         expect(text(one('cond-action-note'))).toContain('已全部暫停（2 筆）');
-        expect(text(one('cond-action-note'))).toContain('1 筆已在送出');
+        expect(text(one('cond-action-note'))).toContain('1 筆已經送出，不受暫停影響');
         expect(all('cond-orders-link')).toHaveLength(1);
     });
 

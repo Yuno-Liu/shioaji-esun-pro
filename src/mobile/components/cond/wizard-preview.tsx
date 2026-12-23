@@ -17,7 +17,7 @@ import { Skeleton } from '../../ui/skeleton';
 import { SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm } from '../slide-to-confirm';
 import { CheckRow, UNSURE_TEXT, type ActionNote } from './cond-action';
-import { FLATTEN_ONCE_TEXT, guardRows, leafStateText, leafText, observedText, orderText, reasonText, validityText } from './cond-text';
+import { FLATTEN_ONCE_TEXT, guardRows, leafStateText, leafText, observedText, orderText, reasonText, untilText } from './cond-text';
 import * as s from './cond.css';
 import { GuardList } from './guard-list';
 import { SHADOW_TITLE, warningText } from './engine-view';
@@ -194,7 +194,7 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
                 <ValueRow label={plan.action.side === 'Buy' ? '最多花費' : '最低收回'} value={preview.worstAmount === null ? '無法估計' : `${fmtInt(Math.round(preview.worstAmount))} 元`} testId='cond-worst' />
                 {preview.closable && <ValueRow label='目前可賣' value={preview.closable.available === null ? '讀不到庫存' : `${fmtInt(Math.floor(preview.closable.available / 1000))} 張`} />}
                 <ValueRow label='觸發後' value={plan.onFire === 'ask' ? '先問我' : '直接送單'} />
-                <ValueRow label='期限' value={validityText(plan.validity, now)} />
+                <ValueRow label='期限' value={untilText(plan.validity, now)} />
                 <ValueRow label='環境' value={plan.env === 'simulation' ? '模擬' : '正式'} />
             </GroupedSection>
             <GroupedSection header='現在的情況' testId='cond-preview-leaves'>

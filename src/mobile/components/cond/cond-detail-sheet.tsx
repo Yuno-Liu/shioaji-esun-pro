@@ -24,7 +24,7 @@ import { openCondWizard } from './cond-link';
 import { cancelNote, cancelPending, cancelText, confirmNote, lastCancel, resumeNote } from './cond-outcome';
 import {
     actionPriceText, canCancelIntent, candidateText, guardRows, intentText, isEnded, leafStateText, leafText, nameOf, observedText,
-    orderText, planStatusText, priceText, reasonNeedsAction, reasonText, rulesText, sideQuantityText, sideWord, validityText, whenText,
+    orderText, planStatusText, priceText, reasonNeedsAction, reasonText, rulesText, sideQuantityText, sideWord, untilText, whenText,
 } from './cond-text';
 import * as s from './cond.css';
 import { GuardList } from './guard-list';
@@ -251,7 +251,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
                 {plan.reason && <p className={`${s.item} ${s.strong}`} data-testid='cond-detail-reason'>{reasonText(plan.reason)}</p>}
                 <ValueRow label='出價' value={actionPriceText(plan.action)} />
                 <GuardList rows={guardRows(plan, st?.limits.entryGuardPct ?? null)} />
-                <ValueRow label='期限' value={validityText(plan.validity, now)} />
+                <ValueRow label='期限' value={untilText(plan.validity, now)} />
                 <ValueRow label='帳戶' value={accountText({ account: plan.account })} />
             </GroupedSection>
 

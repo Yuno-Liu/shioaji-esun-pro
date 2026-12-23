@@ -151,6 +151,11 @@ export function guardRows({ action, inputGuard }: Pick<Plan, 'action' | 'inputGu
 }
 export const FLATTEN_ONCE_TEXT = '收盤前出清只會觸發一次：第一個到時間的交易日賣出後就結束，不會每天重複。之後又買進的，要重新設定。';
 
+/** 標籤已寫「期限」的欄位用；短到大字小螢幕也不擠壓標籤 */
+export function untilText(v: Validity, now: number): string {
+    return `${taipeiDate(v.endAt) === taipeiDate(now) ? '今天 ' : ''}${whenText(v.endAt, now)}`;
+}
+
 export function validityText(v: Validity, now: number): string {
     return `有效到 ${whenText(v.endAt, now)}${v.kind === 'today' ? '（只有今天）' : ''}`;
 }
