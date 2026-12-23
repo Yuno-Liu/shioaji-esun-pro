@@ -88,6 +88,7 @@ describe('清單', () => {
         expect(text(one('cond-note-unreachable'))).toContain('無法連線條件單伺服器，目前狀態未知');
         expect(text(one('cond-stale-list'))).toContain('不是目前狀態');
         expect(text(one('cond-group-watching'))).toContain('上次是監看中');
+        expect(text(one('cond-plan-status'))).toBe('上次：監看中');
         expect(one('cond-create').props.disabled).toBe(true);
         api.status.mockImplementation(async () => ok(engine.status));
         await click('cond-retry');

@@ -170,6 +170,13 @@ describe('流程', () => {
     });
 });
 
+it('全部暫停中：可以建立，但說明啟用後不會動作', async () => {
+    engine.status = status({ pausedAll: { on: true, reason: 'userPaused', at: NOW } });
+    await start();
+    expect(text(one('cond-wizard-paused'))).toContain('啟用後也不會動作');
+    expect(one('cond-next').props.disabled).toBe(false);
+});
+
 describe('不能建立', () => {
     it.each<[string, () => void, CondWizardRequest, string]>([
         ['連不到伺服器', () => api.status.mockResolvedValue(fail(unreachable)), {}, '目前狀態未知'],

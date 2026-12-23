@@ -11,7 +11,11 @@ const INSET_L = `calc(${SPACE.s4} + ${SAFE_LEFT})`;
 const INSET_R = `calc(${SPACE.s4} + ${SAFE_RIGHT})`;
 const wrap = { minWidth: 0, overflowWrap: 'anywhere' } as const;
 
-export const page = style({ display: 'flex', flexDirection: 'column', gap: SPACE.s4, minWidth: 0, paddingBottom: SPACE.s4 });
+/** 分組型表面：淺色是灰底白卡（同持倉頁）；抵銷委託頁容器的下內距，灰底延伸到頁尾 */
+export const page = style({
+    flex: '1 1 auto', display: 'flex', flexDirection: 'column', gap: SPACE.s4, minWidth: 0,
+    marginBottom: `calc(-1 * ${SPACE.s6})`, paddingBottom: SPACE.s6, background: vars.color.background,
+});
 export const inset = style({ paddingLeft: INSET_L, paddingRight: INSET_R, display: 'flex', flexDirection: 'column', gap: SPACE.s2, minWidth: 0 });
 
 /** 頂部固定列：狀態、環境、全部暫停（實心底，內容從下方捲過） */
@@ -71,7 +75,7 @@ export const sub = style({ ...TEXT.subhead, color: vars.color.mutedForeground, .
 export const strong = style({ ...TEXT.subhead, fontWeight: 600, color: vars.color.foreground, ...wrap });
 export const list = style({ listStyle: 'none', margin: 0, padding: 0, minWidth: 0 });
 globalStyle(`${list} > li + li`, { borderTop: `1px solid ${vars.color.border}` });
-export const item = style({ display: 'flex', flexDirection: 'column', gap: SPACE.s2, padding: `0.6875rem ${SPACE.s4}`, minWidth: 0 });
+export const item = style({ margin: 0, display: 'flex', flexDirection: 'column', gap: SPACE.s2, padding: `0.6875rem ${SPACE.s4}`, minWidth: 0 });
 export const itemRow = style({ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: SPACE.s3, minWidth: 0 });
 export const itemValue = style({ flex: '0 1 auto', ...NUM.numSm, ...NUMERIC, fontWeight: 600, textAlign: 'right', color: vars.color.foreground, ...wrap });
 export const foot = style({ margin: 0, padding: `0 ${INSET_R} 0 ${INSET_L}`, ...TEXT.footnote, color: vars.color.mutedForeground });
@@ -101,7 +105,7 @@ export const option = style([pressable, focusRing, {
 export const optionTitle = style({ ...TEXT.headline });
 
 export const card = style({
-    display: 'flex', flexDirection: 'column', gap: SPACE.s3, padding: SPACE.s3, borderRadius: RADIUS.lg, background: sj.groupedBg, minWidth: 0,
+    display: 'flex', flexDirection: 'column', gap: SPACE.s3, padding: SPACE.s3, borderRadius: RADIUS.lg, border: `1px solid ${vars.color.border}`, background: sj.groupedBg, minWidth: 0,
     '@media': { [MORE_CONTRAST]: { boxShadow: `inset 0 0 0 1px ${vars.color.borderBright}` } },
 });
 export const cardHead = style({ display: 'flex', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: SPACE.s2, minWidth: 0 });

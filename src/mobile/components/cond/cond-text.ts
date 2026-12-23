@@ -81,7 +81,7 @@ export function leafText(l: Leaf): string {
         default: return '這個頁面還不認得的條件，請重新整理頁面';
     }
 }
-export const rulesText = (leaves: readonly Leaf[]): string => leaves.map(leafText).join('，而且');
+export const rulesText = (leaves: readonly Leaf[]): string => leaves.map(leafText).join('，而且').replace(/而且(?=\d)/g, '而且 ');
 
 /** 目前值（單位依條件） */
 export function observedText(l: Leaf, r: LeafResult | undefined): string {
@@ -123,7 +123,8 @@ export function actionPriceText(a: Pick<Action, 'price' | 'side'>): string {
 }
 export const quantityText = (a: Pick<Action, 'quantity' | 'lot'>): string =>
     (a.quantity === 'allClosable' ? '全部可賣的張數' : `${fmtInt(a.quantity)} ${a.lot === 'Common' ? '張' : a.lot === 'IntradayOdd' ? '股' : '口'}`);
-export const actionText = (a: Action): string => `${sideWord(a.side)} ${quantityText(a)}・${actionPriceText(a)}`;
+export const sideQuantityText = (a: Action): string => `${sideWord(a.side)}${a.quantity === 'allClosable' ? '' : ' '}${quantityText(a)}`;
+export const actionText = (a: Action): string => `${sideQuantityText(a)}・${actionPriceText(a)}`;
 
 const TIF_TEXT = { ROD: '當天有效', IOC: '沒成交的部分立即取消', FOK: '不能全部成交就取消' } as const;
 export function orderText(o: ResolvedOrder): string {

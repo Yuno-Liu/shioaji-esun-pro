@@ -23,7 +23,7 @@ import { ActionNoteView, applied, CheckRow, useCondAction, type CondAction } fro
 import { openCondWizard } from './cond-link';
 import {
     actionPriceText, canCancelIntent, candidateText, intentText, isEnded, leafStateText, leafText, nameOf, observedText,
-    orderText, planStatusText, priceText, quantityText, reasonNeedsAction, reasonText, sideWord, validityText, whenText,
+    orderText, planStatusText, priceText, reasonNeedsAction, reasonText, rulesText, sideQuantityText, sideWord, validityText, whenText,
 } from './cond-text';
 import * as s from './cond.css';
 import { accountText, conflictBrowsers, isUnknown, SHADOW_TITLE } from './engine-view';
@@ -117,7 +117,7 @@ function PendingFooter({ pending, view, action, unknown, blocked, shadow, onBack
             const { offer } = pending;
             text = left > 0 ? `請在 ${left} 秒內確認。價格超出範圍就不會送出，要重新確認。` : '確認時間已過，請重新取得報價。';
             const o = offer.orders[0];
-            label = shadow ? '滑動確認（測試，不會送單）' : `滑動確認${o ? ` ${sideWord(o.side)} ${o.contract.code}` : '送出'}`;
+            label = shadow ? '滑動確認（測試）' : `滑動確認${o ? ` ${sideWord(o.side)} ${o.contract.code}` : '送出'}`;
             if (!shadow && o) tone = o.side === 'Buy' ? 'buy' : 'sell';
             go = () => { void action.run(() => condApi.confirm(plan.id, offer.confirmDigest), finish(shadow ? '已記錄（測試中，沒有送單）' : '已確認，正在送出'), f => {
                 if (f.kind === 'rejected' && (f.code === 'CONFIRM_EXPIRED' || f.code === 'REV_CONFLICT')) { onDone(); return { tone: 'warn', text: '價格或內容已經變了，請重新取得報價再確認。' }; }
@@ -218,9 +218,9 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
             <ActionNoteView action={action} />
 
             <GroupedSection>
-                <p className={s.sentence}>{plan.rule.all.map(leafText).join('，而且')}，就{plan.onFire === 'ask' ? '先問你，再' : ''}{sideWord(plan.action.side)} {quantityText(plan.action)}</p>
+                <p className={s.sentence}>{rulesText(plan.rule.all)}，就{plan.onFire === 'ask' ? '先問你，再' : ''}{sideQuantityText(plan.action)}</p>
                 <ValueRow label={unknown ? '上次讀到的狀態' : '狀態'} value={planStatusText(plan)} testId='cond-detail-status' />
-                {plan.reason && <ValueRow label='原因' value={reasonText(plan.reason)} tone={reasonNeedsAction(plan.reason) ? 'warn' : undefined} testId='cond-detail-reason' />}
+                {plan.reason && <p className={`${s.item} ${s.strong}`} data-testid='cond-detail-reason'>{reasonText(plan.reason)}</p>}
                 <ValueRow label='出價' value={actionPriceText(plan.action)} />
                 {(plan.action.guard.min !== null || plan.action.guard.max !== null) && (
                     <ValueRow label='價格範圍' value={`${plan.action.guard.min === null ? '不限' : priceText(plan.action.guard.min)}～${plan.action.guard.max === null ? '不限' : priceText(plan.action.guard.max)} 元`} />

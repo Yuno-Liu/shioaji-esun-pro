@@ -173,6 +173,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
                 <h3 className={s.stepTitle} tabIndex={-1} ref={titleRef}>{picking ? '選一個條件' : STEPS[step]!.title}</h3>
             </div>
             {status.send === 'off' && current !== 'preview' && <InlineNote tone='warn' testId='cond-wizard-shadow'>{SHADOW_TITLE}</InlineNote>}
+            {!blocked && status.pausedAll.on && <InlineNote tone='warn' role='status' testId='cond-wizard-paused'>目前全部暫停中：啟用後也不會動作，要到條件單清單按「恢復全部」。</InlineNote>}
             {blocked && current !== 'preview' && <InlineNote tone='danger' role='alert' testId='cond-wizard-unavailable'>{blocked}</InlineNote>}
 
             {current === 'purpose' && (
@@ -297,6 +298,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
                 ? <WizardPreview input={toPlanInput(form)} replaces={request.edit?.plan.id ?? null} shadow={status.send === 'off'} blocked={blocked} onBack={() => go(step - 1)} onArmed={setArmed} onBusy={onBusy} />
                 : (
                     <SheetFooter>
+                        {!picking && Object.keys(problems).length > 0 && <p className={s.note} data-testid='cond-next-reason'>{Object.values(problems)[0]}</p>}
                         <div className={s.buttonRow}>
                             {(step > 0 || picking) && <button type='button' className={s.button.plain} onClick={() => (picking ? setPicking(null) : go(step - 1))} data-testid='cond-prev'>{picking ? '返回' : '上一步'}</button>}
                             {!picking && <button type='button' className={s.button.primary} disabled={!ready} onClick={() => go(step + 1)} data-testid='cond-next'>{current === 'validity' ? '看預覽' : '下一步'}</button>}

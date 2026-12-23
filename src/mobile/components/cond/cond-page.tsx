@@ -11,7 +11,6 @@ import { useEffect, useState } from 'react';
 import { condApi } from '../../../cond/client/api';
 import { refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import type { PlanView } from '../../../cond/core/model';
-import { formatRoute } from '../../lib/hash-router';
 import { taipeiClock } from '../../lib/taipei-clock';
 import { EmptyState } from '../../ui/empty-state';
 import { GroupedSection } from '../../ui/grouped';
@@ -64,7 +63,7 @@ function ResumeAllSheet({ open, snapshot, onClose }: { open: boolean; snapshot: 
     );
 }
 
-function PlanRow({ view, now, onOpen }: { view: PlanView; now: number; onOpen: (id: string) => void }) {
+function PlanRow({ view, now, past, onOpen }: { view: PlanView; now: number; past: boolean; onOpen: (id: string) => void }) {
     const { plan } = view;
     const conflict = plan.reason === 'browserConflict';
     return (
@@ -72,7 +71,7 @@ function PlanRow({ view, now, onOpen }: { view: PlanView; now: number; onOpen: (
             <button type='button' className={s.plan} onClick={() => onOpen(plan.id)} aria-haspopup='dialog' data-testid='cond-plan' data-plan-id={plan.id}>
                 <span className={s.planTop}>
                     <span className={s.planName}>{nameOf(plan.contract)}</span>
-                    <span className={s.planStatus} data-testid='cond-plan-status'>{planStatusText(plan)}</span>
+                    <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{planStatusText(plan)}</span>
                 </span>
                 <span className={s.strong}>{rulesText(plan.rule.all)}</span>
                 <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action)}</span>
@@ -177,13 +176,12 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
                             <GroupedSection key={g.id} header={`${failed && g.id === 'watching' ? '上次是監看中' : g.title}${groups[g.id].length > 0 ? `（${groups[g.id].length}）` : ''}`} testId={`cond-group-${g.id}`}>
                                 {groups[g.id].length === 0
                                     ? <p className={`${s.item} ${s.sub}`}>{g.empty}</p>
-                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} onOpen={setDetail} />)}</ul>}
+                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} onOpen={setDetail} />)}</ul>}
                             </GroupedSection>
                         ))}
                     </>
                 )}
             <p className={s.foot}>{COND_PAGE_TEXT.limits}</p>
-            <a className={`${s.button.text} ${s.noShrink}`} href={formatRoute({ name: 'orders' })}>看已送出的委託</a>
 
             <ResumeAllSheet open={resumeOpen} snapshot={snapshot} onClose={() => setResumeOpen(false)} />
             <CondDetailSheet planId={detail} snapshot={snapshot} onClose={() => setDetail(null)} />
