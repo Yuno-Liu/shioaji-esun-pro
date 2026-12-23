@@ -5,6 +5,8 @@ import type { BrowserExit } from '../core/model';
 
 const m = vi.hoisted(() => ({
     locked: false,
+    lossLimit: false,
+    pnlKnown: true,
     risk: new Set<() => void>(),
     pauseAll: vi.fn(),
     lease: vi.fn(),
@@ -14,7 +16,9 @@ const m = vi.hoisted(() => ({
     onOnline: null as (() => void) | null,
 }));
 vi.mock('../../lib/risk', () => ({
-    getRiskSettings: () => ({ locked: m.locked }),
+    getRiskSettings: () => ({ locked: m.locked, enabled: true, maxDailyLoss: 1000 }),
+    dailyLossLimitReached: () => m.lossLimit,
+    getDailyPnlKnown: () => m.pnlKnown,
     subscribeRiskSettings: (l: () => void) => { m.risk.add(l); return () => m.risk.delete(l); },
 }));
 vi.mock('./api', () => ({ condApi: { pauseAll: m.pauseAll, lease: m.lease } }));
@@ -45,6 +49,8 @@ beforeEach(async () => {
     vi.useFakeTimers({ now: Date.UTC(2026, 11, 23, 2, 0) });
     m.store = new Map();
     m.locked = false;
+    m.lossLimit = false;
+    m.pnlKnown = true;
     m.visibility = 'visible';
     vi.stubGlobal('localStorage', {
         getItem: (k: string) => m.store.get(k) ?? null,
@@ -199,6 +205,60 @@ describe('續租', () => {
         expect(m.lease.mock.calls[2]![0]).toMatchObject({ locked: true });
         await vi.advanceTimersByTimeAsync(mod.LEASE_RENEW_MS);
         expect(m.lease).toHaveBeenCalledTimes(4);
+    });
+
+    it('當日虧損達上限與解除：立即送出，不觸發全部暫停', async () => {
+        mod.startLockPause({ notice });
+        mod.startLease({ role: 'desktop', label: 'x', exits: () => [] });
+        await flush();
+        expect(m.lease.mock.calls[0]![0]).toMatchObject({ entryBlocked: false });
+        for (const [i, on] of [true, false].entries()) {
+            m.lossLimit = on;
+            for (const l of [...m.risk]) l();
+            await flush();
+            expect(m.lease).toHaveBeenCalledTimes(i + 2);
+            expect(m.lease.mock.calls[i + 1]![0]).toMatchObject({ entryBlocked: on, locked: false });
+        }
+        // 損益變動但沒有跨過上限：不送
+        for (const l of [...m.risk]) l();
+        expect(m.lease).toHaveBeenCalledTimes(3);
+        expect(m.pauseAll).not.toHaveBeenCalled();
+    });
+
+    it('達上限後重新整理：讀到當日損益之前維持達上限；隔天不沿用；手機不沿用', async () => {
+        const reload = async (role: 'desktop' | 'mobile') => {
+            await load();
+            m.lossLimit = false;
+            m.pnlKnown = false;
+            m.lease.mockClear();
+            mod.startLease({ role, label: 'x', exits: () => null });
+            await flush();
+            return m.lease.mock.calls.at(-1)![0].entryBlocked as boolean;
+        };
+        expect(await reload('desktop')).toBe(false);
+        m.lossLimit = true;
+        for (const l of [...m.risk]) l();
+        await flush();
+        expect(await reload('mobile')).toBe(false);
+        expect(await reload('desktop')).toBe(true);
+        m.pnlKnown = true; // 讀到了，沒有達上限
+        for (const l of [...m.risk]) l();
+        await flush();
+        expect(m.lease.mock.calls.at(-1)![0].entryBlocked).toBe(false);
+        m.store.set('sj-cond-loss-limit-day', '2026-12-22');
+        expect(await reload('desktop')).toBe(false);
+    });
+
+    it('risk.ts 在當日損益變動時就會通知（不必定期檢查）', async () => {
+        const risk = await vi.importActual<typeof import('../../lib/risk')>('../../lib/risk');
+        const states: boolean[] = [];
+        risk.setRiskSettings({ enabled: true, maxDailyLoss: 1000 });
+        const off = risk.subscribeRiskSettings(() => states.push(risk.dailyLossLimitReached()));
+        risk.reportDailyPnl(-999);
+        risk.reportDailyPnl(-1000);
+        risk.reportDailyPnl(-500);
+        off();
+        expect(states).toEqual([false, true, false]);
     });
 
     it('送出途中又變動：完成後立刻補送', async () => {
