@@ -70,7 +70,7 @@ describe('1 跨夜的停損', () => {
         await rig.trade('2330', 940);
         await rig.clock.advance(1_000);
         expect(placed()).toEqual([['2330', 940]]);
-    });
+    }, 20_000);
 
     const overnight = async (down: number, up: number) => {
         await start({ at: when(13, 34) });
@@ -261,7 +261,7 @@ describe('7、8 瀏覽器續租', () => {
         expect(await exits()).toEqual([]);
 
         const ask = await rig.arm(input({ code: '2317', price: 190, onFire: 'ask' }));
-        expect(await exits()).toEqual(['2317']);
+        expect(await exits()).toEqual([]);
         await rig.trade('2317', 189);
         expect(rig.plan(ask.id).status).toBe('needsConfirm');
         expect(await exits()).toEqual([]);
@@ -641,5 +641,198 @@ describe('18 退訂', () => {
         expect((await rig.call('POST', '/api/v1/stream/unsubscribe', { ...bad, body: { code: '2330' } })).status).toBe(502);
         expect((await rig.call('GET', '/cond/v1/status', bad)).status).toBe(403);
         expect(rig.sidecar.count('/api/v1/stream/unsubscribe')).toBe(0);
+    });
+});
+
+describe('19 推定失效前先向券商對帳', () => {
+    const refreshes = () => rig.sidecar.requests.filter(r => r.path === '/api/v1/order/trades' && r.body.refresh === true).length;
+    /** 送出後睡到 at；期間全部成交，sidecar 沒有收到回報 */
+    const lost = async (at: number, filled = 1) => {
+        await start({ at: when(13) });
+        const plan = await rig.arm(input({}, until));
+        await rig.trade('2330', 1_000);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(5_000);
+        expect(rig.intents(plan.id)[0]!.dispatch).toBe('accepted');
+        rig.sidecar.cachedTrades = JSON.parse(JSON.stringify(rig.sidecar.trades)) as typeof rig.sidecar.trades;
+        if (filled) rig.sidecar.fill(rig.sidecar.trades[0]!, filled);
+        await rig.clock.sleep(at - rig.clock.now());
+        return plan.id;
+    };
+
+    it('14:30 後：以 refresh: true 取回成交，直接結案', async () => {
+        const id = await lost(when(14, 29));
+        await run(30_000);
+        expect(refreshes()).toBe(0);
+        await run(60_000);
+        expect(refreshes()).toBe(1);
+        expect(rig.plan(id)).toMatchObject({ status: 'done', result: 'filled' });
+        await run(10 * 60_000);
+        expect(refreshes()).toBe(1);
+    }, 20_000);
+
+    it('對帳失敗：次數有上限，標為成交不明；確認時被擋下並說明', async () => {
+        const id = await lost(when(14, 29));
+        rig.sidecar.trades.length = 0;
+        rig.sidecar.cachedTrades = null;
+        await goto(when(14, 30));
+        await run(10 * 60_000);
+        expect(status(id)).toEqual(['needsConfirm', 'unknownOutcome']);
+        await goto(when(15));
+        await run(60_000);
+        expect(refreshes()).toBeGreaterThan(1);
+        expect(refreshes()).toBeLessThanOrEqual(10);
+        const offer = await api('POST /cond/v1/plans/:id/confirm-offer', id, { rev: rig.plan(id).rev });
+        expect(offer.status).not.toBe(200);
+        expect((await api('GET /cond/v1/status', '')).body.attention).toBe(1);
+    }, 20_000);
+
+    it('有送單在進行時不啟動', async () => {
+        await lost(when(14, 29));
+        Object.defineProperty(rig.engine.dispatcher, 'busy', { value: true });
+        await run(3 * 60_000);
+        expect(refreshes()).toBe(0);
+    });
+});
+
+describe('20 合約讀不到', () => {
+    it('開盤後沒有當日資料：不列為正在保護，並轉為暫時無法監看', async () => {
+        await start({ at: when(13, 34) });
+        const plan = await rig.arm(input({}, until));
+        await rig.trade('2330', 1_000);
+        await run(130_000);
+        await goto(when(6, 0, 1));
+        await rig.api!.close();
+        rig.kill();
+        rig.sidecar.failInfo = true;
+        await rig.boot();
+        await rig.serve();
+        const exits = async () => (await api('POST /cond/v1/leases', '', LEASE)).body.engineExits.length;
+        expect([status(plan.id)[0], await exits()]).toEqual(['armed', 1]);
+        await goto(when(9, 0, 1));
+        await run(5_000);
+        expect(await exits()).toBe(0);
+        await run(20_000);
+        expect(status(plan.id)).toEqual(['held', 'referenceChanged']);
+    }, 20_000);
+});
+
+describe('21 連續過時的成交', () => {
+    it('不會讓補判一直作廢；快照讀取有節流', async () => {
+        await start();
+        await rig.arm(input());
+        for (let i = 0; i < 3; i++) await rig.trade('2330', 1_000);
+        await run(30_000);
+        const { quoteTime } = await import('../testing/rig');
+        const before = rig.sidecar.count('/api/v1/data/snapshots');
+        // 快照每次要 200 毫秒，過時的成交每 50 毫秒一筆
+        let release: (() => void) | null = null;
+        let i = 0;
+        for (; i < 60 && !placed().length; i++) {
+            // 五檔照常：時差估計維持正常，成交一直被判為過時
+            const at = quoteTime(rig.clock.now());
+            rig.sidecar.book('2330', [[939, 50]], [[941, 60]], at);
+            rig.sidecar.tick('2330', 940, quoteTime(rig.clock.now() - 12_000));
+            await new Promise(r => { setTimeout(r, 3); });
+            if (i % 4 === 0) { release?.(); release = rig.sidecar.hold('/api/v1/data/snapshots'); }
+            await rig.clock.advance(50);
+        }
+        release?.();
+        expect(i).toBeLessThan(40);
+        expect(placed()).toEqual([['2330', 940]]);
+        expect(rig.sidecar.count('/api/v1/data/snapshots') - before).toBeLessThanOrEqual(6);
+    });
+
+    it('讀取期間又有新的需求：讀完立即重排，不等下一次核對', async () => {
+        await start();
+        await rig.arm(input());
+        await rig.trade('2330', 1_000);
+        const { feed } = rig.engine;
+        const entry = feed['entries'].get('2330')!;
+        const release = rig.sidecar.hold('/api/v1/data/snapshots');
+        feed['askPrice']([entry]);
+        await rig.clock.advance(100);
+        expect(rig.sidecar.held).toBe(1);
+        // 又有一段缺口剛結束：正在讀的快照不夠新
+        feed['askPrice']([entry], true);
+        await rig.clock.advance(100);
+        rig.sidecar.stocks.get('2330')!.last = 940;
+        rig.sidecar.stocks.get('2330')!.volume += 1;
+        release();
+        await rig.clock.advance(1_200);
+        expect(entry.needPrice).toBeNull();
+        expect(rig.intents()).toHaveLength(1);
+    });
+});
+
+describe('21 快照比手上的成交舊', () => {
+    it('隔一秒再讀，不等下一次核對', async () => {
+        await start();
+        await rig.arm(input());
+        await rig.trade('2330', 1_000);
+        const entry = rig.engine.feed['entries'].get('2330')!;
+        const stock = rig.sidecar.stocks.get('2330')!;
+        stock.volume -= 1;
+        const before = rig.sidecar.count('/api/v1/data/snapshots');
+        rig.engine.feed['askPrice']([entry]);
+        await rig.clock.advance(100);
+        expect(entry.needPrice).not.toBeNull();
+        Object.assign(stock, { last: 940, volume: stock.volume + 5 });
+        await rig.clock.advance(1_200);
+        expect(entry.needPrice).toBeNull();
+        expect(rig.sidecar.count('/api/v1/data/snapshots') - before).toBe(2);
+        expect(rig.intents()).toHaveLength(1);
+    });
+});
+
+describe('22 /info 重試', () => {
+    it('第一次的收尾不會清掉重試中的標記，同時只有一個在讀', async () => {
+        await start();
+        const plan = await rig.arm(input());
+        await rig.trade('2330', 1_000);
+        await rig.clock.advance(3_000);
+        const release = rig.sidecar.hold('/api/v1/info');
+        const { core } = rig.engine;
+        const seen: boolean[] = [];
+        const prepare = core.prepare.bind(core);
+        Object.assign(rig.engine, { core: { ...core, prepare: (...a: Parameters<typeof prepare>) => { const r = prepare(...a); queueMicrotask(() => queueMicrotask(() => { seen.push(rig.engine['preparing'].size > 0); })); return r; } } });
+        await rig.trade('2330', 940);
+        await rig.clock.advance(6_000);
+        expect(seen.length).toBeGreaterThan(0);
+        expect(seen[0]).toBe(true);
+        release();
+        await rig.clock.advance(4_000);
+        expect(placed()).toHaveLength(1);
+        expect(status(plan.id)[0]).toBe('firing');
+    });
+
+    it('/info 還在 2 秒內：不等重讀', async () => {
+        await start();
+        await rig.arm(input());
+        await rig.trade('2330', 1_000);
+        const { core } = rig.engine;
+        let at = 0;
+        Object.assign(rig.engine, { core: { ...core, prepare: (...a: Parameters<typeof core.prepare>) => { at ||= rig.clock.now(); return core.prepare(...a); } } });
+        const positions = rig.sidecar.hold('/api/v1/portfolio/position_unit');
+        await rig.trade('2330', 940);
+        const fired = rig.clock.now();
+        await rig.clock.advance(1_200);
+        const info = rig.sidecar.hold('/api/v1/info');
+        positions();
+        await rig.clock.advance(400);
+        info();
+        expect(at - fired).toBeGreaterThanOrEqual(1_200);
+        expect(at - fired).toBeLessThan(1_300);
+    });
+});
+
+describe('23 先問我', () => {
+    it('觸發後只會詢問：不列為正在保護；瀏覽器有停損時仍算衝突', async () => {
+        await start();
+        const plan = await rig.arm(input({ onFire: 'ask' }));
+        const lease = async (exits: object[] = []) => (await api('POST /cond/v1/leases', '', { ...LEASE, exits } as unknown as typeof LEASE)).body;
+        expect((await lease()).engineExits).toEqual([]);
+        await lease([{ id: 't1', source: 'trigger', env: 'simulation', accountKey: ACCOUNT_KEY, code: '2330', side: 'Sell', lot: 'Common', cond: 'Cash' }]);
+        expect(status(plan.id)).toEqual(['held', 'browserConflict']);
     });
 });

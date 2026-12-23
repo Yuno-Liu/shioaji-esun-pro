@@ -7,6 +7,8 @@ import type { Core, PrepareFacts } from '../core/contract';
 import type {
     ConfirmOffer, ContractRef, CoreInput, DispatchOutcome, Env, Gates, IntentKey, OrderRow, Plan, PositionKey, PositionSnapshot, ReasonCode, SendIntent,
 } from '../core/model';
+import { INFO_FRESH_MS } from '../core/model';
+import { instantOf, inWatchHours, ORDERS_OVER, taipeiDate } from '../core/time';
 import type { StockPosition } from '../../lib/types/portfolio';
 import { AccountBook } from './accounts';
 import { sleep, taipei, type Clock } from './clock';
@@ -49,13 +51,17 @@ const FILL_SETTLE_MS = 1_300;
 const POSITIONS_GAP_MS = 1_500;
 /** 庫存突然變成 0：至少隔這麼久再讀一次才相信 */
 const ZERO_RECHECK_MS = 1_000;
-/** 觸發後的其他讀取超過這麼久，/info 就要重讀；核心只接受 2 秒內的 */
-const INFO_RECHECK_MS = 1_000;
 /** 讀不到 /info 時，隔多久再試一次觸發流程 */
 const PREPARE_RETRY_MS = 500;
 /** 送出結果不明後，向券商對帳的時間；之後每 5 分鐘 */
 const REFRESH_STEPS_MS = [15_000, 60_000];
 const REFRESH_EVERY_MS = 5 * 60_000;
+/** 14:30 後核對成交沒有交代的委託：每 2 分鐘一次，最多這麼多次 */
+const CLOSING_EVERY_MS = 2 * 60_000;
+const CLOSING_TRIES = 10;
+/** 刪單後正常會由一般的清單說明數量；過這麼久還沒有才向券商更新 */
+const CANCEL_GRACE_MS = 15_000;
+const PRE_OPEN = 8 * 60 + 30;
 /** 13:15 之後不啟動，避免對帳期間的停損被 sidecar 擋住 */
 const REFRESH_UNTIL = 13 * 60 + 15;
 
@@ -119,12 +125,15 @@ export class Engine {
     private lastTickAt = 0;
     private readonly due = new Map<string, number>();
     private readonly sessions = new Map<string, string>();
-    private readonly preparing = new Set<string>();
+    /** 進行中的 prepare；值用來分辨是哪一次，重試會用同一個鍵 */
+    private readonly preparing = new Map<string, symbol>();
     private readonly offers = new Map<string, ConfirmOffer>();
     /** 使用者正在看或正要建立的部位，讀庫存時一併補 0 */
     private readonly requested = new Map<string, PositionKey>();
     private readonly issuedTags = new Set<string>();
     private readonly refreshSteps = new Map<IntentKey, number>();
+    /** 成交沒有交代的委託：下次向券商更新清單的時間與已試次數 */
+    private readonly closing = new Map<IntentKey, { at: number; tries: number }>();
     private readonly reportSubscribed = new Set<string>();
     /** 上一份庫存的原始內容，間隔太短的查詢直接沿用 */
     private lastPositions: { env: Env; startedAt: number; rows: Map<string, StockPosition[]> } | null = null;
@@ -374,6 +383,11 @@ export class Engine {
         this.host.step({ type: 'session', now: this.clock.now(), contract, info });
     }
 
+    /** 盤中一定要有當日合約資料才會判斷；盤外讀不到是正常的 */
+    hasSession(contract: ContractRef): boolean {
+        return !inWatchHours(this.clock.now()) || this.facts.session(contract, this.host.engine) !== null;
+    }
+
     /** 新啟用的條件：核心可能還沒有這個商品的時段資料，下次一定要再送一次 */
     resendSession(contract: ContractRef): void {
         this.sessions.delete(contract.code);
@@ -583,7 +597,8 @@ export class Engine {
     async prepare(planId: string, attempt: number): Promise<void> {
         const key = `${planId}#${attempt}`;
         if (this.preparing.has(key)) return;
-        this.preparing.add(key);
+        const mine = Symbol(key);
+        this.preparing.set(key, mine);
         try {
             const plan = this.host.engine.plans[planId];
             if (!plan) return;
@@ -594,10 +609,10 @@ export class Engine {
                 this.facts.quote(plan.contract.code) ? undefined : this.facts.refreshQuotes([plan.contract]).catch(() => undefined),
                 this.refreshInfo(),
             ]);
-            // 其他讀取可能比 /info 久得多：送出前環境一定要是剛確認的
+            // 其他讀取可能比 /info 久得多：核心已不接受時才等重讀，其餘不耽擱停損
             const infoAge = () => this.clock.now() - (this.info?.startedAt ?? -Infinity);
-            if (!this.stopped && infoAge() > INFO_RECHECK_MS) await this.refreshInfo();
-            if (!this.stopped && infoAge() > INFO_RECHECK_MS) await sleep(this.clock, PREPARE_RETRY_MS);
+            if (!this.stopped && infoAge() > INFO_FRESH_MS) await this.refreshInfo();
+            if (!this.stopped && infoAge() > INFO_FRESH_MS) await sleep(this.clock, PREPARE_RETRY_MS);
             if (this.stopped || !this.host.writable) return;
             const contract = this.facts.facts(plan.contract, this.host.engine);
             if (!contract) { this.log.warn('prepareNoContract', { plan: planId }); return; }
@@ -613,7 +628,8 @@ export class Engine {
             if (!this.host.apply(result, facts.now)) return;
             this.dispatcher.dispatch(result.intentKeys, plan.action.intent);
         } finally {
-            this.preparing.delete(key);
+            // 重試可能已經開始，不可清掉它的標記
+            if (this.preparing.get(key) === mine) this.preparing.delete(key);
         }
     }
 
@@ -626,7 +642,7 @@ export class Engine {
     /** 等確認後的 prepare 做完，讓回應反映結果；最久 ms。回傳是否做完 */
     async prepared(planId: string, ms: number): Promise<boolean> {
         for (const until = this.clock.now() + ms; !this.stopped && this.clock.now() < until;) {
-            if (![...this.preparing].some(key => key.startsWith(`${planId}#`))) return true;
+            if (![...this.preparing.keys()].some(key => key.startsWith(`${planId}#`))) return true;
             await sleep(this.clock, 50);
         }
         return false;
@@ -657,6 +673,19 @@ export class Engine {
         if (outcome.status === 'unknown') this.log.warn('unknownOutcome', { intent: intent.key });
     }
 
+    /** 已終結或收盤後仍掛著，但不知道成交多少的委託 */
+    private unaccounted(now: number, offHours: boolean): SendIntent[] {
+        const { intents, plans } = this.host.engine;
+        return Object.values(intents).filter(i => {
+            const { filled, cancelled, terminal, terminalKind, reserved } = i.progress;
+            if (i.dispatch !== 'accepted' || filled + cancelled >= i.order.quantity) return false;
+            if (!terminal) return offHours && !reserved && now >= instantOf(taipeiDate(i.preparedAt), ORDERS_OVER);
+            const plan = plans[i.planId];
+            if (plan?.status !== 'needsConfirm') return false;
+            return terminalKind === 'cancelled' || (offHours && terminalKind === 'expired' && plan.reason === 'unknownOutcome');
+        });
+    }
+
     /** 不明的委託：送出後 15、60 秒，之後每 5 分鐘向券商對帳一次。不可擋住出場單 */
     private maybeRefresh(now: number): void {
         const today = taipei(now);
@@ -668,11 +697,19 @@ export class Engine {
             const offset = REFRESH_STEPS_MS[step] ?? REFRESH_STEPS_MS.at(-1)! + (step - REFRESH_STEPS_MS.length + 1) * REFRESH_EVERY_MS;
             return i.dispatchedAt! + offset;
         };
-        if (!unknown.some(i => dueAt(i) <= now)) return;
-        if (today.minutes >= REFRESH_UNTIL || this.refreshing || this.exitPending()) return;
+        const weekend = today.dow === 0 || today.dow === 6;
+        const offHours = weekend || today.minutes >= ORDERS_OVER || today.minutes < PRE_OPEN;
+        const open = this.unaccounted(now, offHours);
+        for (const key of this.closing.keys()) if (!open.some(i => i.key === key)) this.closing.delete(key);
+        for (const i of open) if (!this.closing.has(i.key)) this.closing.set(i.key, { at: offHours ? now : now + CANCEL_GRACE_MS, tries: 0 });
+        const closing = [...this.closing.values()].filter(c => c.at <= now && c.tries < CLOSING_TRIES);
+        const allowed = offHours || today.minutes < REFRESH_UNTIL;
+        if (!closing.length && !unknown.some(i => dueAt(i) <= now)) return;
+        if (!allowed || this.refreshing || this.exitPending()) return;
+        for (const c of closing) Object.assign(c, { at: now + CLOSING_EVERY_MS, tries: c.tries + 1 });
         for (const i of unknown) while (dueAt(i) <= now) this.refreshSteps.set(i.key, (this.refreshSteps.get(i.key) ?? 0) + 1);
         this.refreshing = true;
-        this.log.info('reconcileRefresh', { intents: unknown.length });
+        this.log.info('reconcileRefresh', { intents: unknown.length + closing.length });
         void this.readOrders(true)
             .catch(() => this.log.warn('reconcileFailed'))
             .finally(() => { this.refreshing = false; });
@@ -681,7 +718,7 @@ export class Engine {
 
     private exitPending(): boolean {
         if (this.dispatcher.busy) return true;
-        return [...this.preparing].some(key => this.host.engine.plans[key.slice(0, key.lastIndexOf('#'))]?.action.intent === 'exit');
+        return [...this.preparing.keys()].some(key => this.host.engine.plans[key.slice(0, key.lastIndexOf('#'))]?.action.intent === 'exit');
     }
 
     // ───────── 刪單 ─────────

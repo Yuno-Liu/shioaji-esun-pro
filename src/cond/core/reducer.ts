@@ -45,8 +45,8 @@ export const CANCEL_TRANSITIONS: Readonly<Record<CancelIntent['status'], readonl
 };
 export const isOver = (p: Plan): boolean => p.status === 'done' || p.status === 'expired' || p.status === 'cancelled';
 
-/** 今天已送不出去，或出場單沒有送出、沒有全部成交：至少留到下一個交易日收盤，不讓它當天就無聲到期 */
-const KEEP_ASKING: readonly ReasonCode[] = ['closingTrade', 'exitNotSent', 'exitRefused', 'exitUnfilled'];
+/** 今天已送不出去，或出場單沒有送出、沒有全部成交、成交多少沒有交代：至少留到下一個交易日收盤，不讓它當天就無聲到期 */
+const KEEP_ASKING: readonly ReasonCode[] = ['closingTrade', 'exitNotSent', 'exitRefused', 'exitUnfilled', 'unknownOutcome'];
 
 function askUntilOf(plan: Plan, reason: ReasonCode | null, at: number): number {
     const extend = at >= plan.validity.endAt || (reason !== null && KEEP_ASKING.includes(reason));
@@ -131,6 +131,8 @@ function apply(e: EngineState, body: JournalBody, at: number): EngineState {
             return { ...e, reservations: { ...e.reservations, [body.entry.intentKey]: body.entry } };
         case 'lastClose':
             return withPlan(e, { ...planOf(e, body.planId), lastClose: { date: body.date, price: body.price } });
+        case 'unjudgedGap':
+            return withPlan(e, { ...planOf(e, body.planId), unjudgedGap: body.gap });
         case 'alert':
             return withPlan(e, { ...planOf(e, body.planId), alert: body.reason });
         case 'pauseAll':

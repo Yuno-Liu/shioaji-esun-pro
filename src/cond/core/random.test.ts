@@ -15,7 +15,9 @@ function mulberry32(seed: number): () => number {
     };
 }
 
-interface Real { id: string; tag: string | null; side: 'Buy' | 'Sell'; price: number; quantity: number; filled: number; cancelled: number; dead: boolean; placedAt: number }
+interface Real { id: string; tag: string | null; side: 'Buy' | 'Sell'; price: number; quantity: number; filled: number; cancelled: number; dead: boolean; refused?: boolean; placedAt: number }
+
+const DAYS = ['2026-12-23', '2026-12-24', '2026-12-25', '2026-12-28', '2026-12-29'];
 
 class Sim {
     readonly w = new World(at('09:30'));
@@ -36,7 +38,8 @@ class Sim {
     readonly listLag: number;
     readonly keepsTag: boolean;
     entryBlocked = false;
-    stats = { sent: 0, unknown: 0, restarts: 0, sold: 0, cancels: 0, blocked: 0, unfilled: 0, resold: 0 };
+    stats = { sent: 0, unknown: 0, restarts: 0, sold: 0, cancels: 0, blocked: 0, unfilled: 0, resold: 0, nights: 0, lost: 0 };
+    day = 0;
 
     constructor(seed: number) {
         this.rnd = mulberry32(seed);
@@ -58,7 +61,8 @@ class Sim {
     }
     /** 引擎的委託可能晚幾秒才出現在清單，清單也可能不保留標記 */
     rows(): OrderRow[] {
-        return this.real.filter(o => o.tag === null || this.w.now - o.placedAt >= this.listLag).map(o => this.w.row({
+        // 換日後清單只剩當天的委託
+        return this.real.filter(o => o.placedAt >= at('00:00', DAYS[this.day]) && (o.tag === null || this.w.now - o.placedAt >= this.listLag)).map(o => this.w.row({
             ordno: o.id, tag: this.keepsTag ? o.tag : null, side: o.side, price: o.price, quantity: o.quantity, filled: o.filled, cancelled: o.cancelled,
             terminal: o.dead || o.filled + o.cancelled >= o.quantity, placedAt: o.placedAt,
         }));
@@ -190,7 +194,7 @@ class Sim {
         if (roll < 0.1) {
             // 被拒的委託常留在清單裡，回報也可能比回應早到
             const o = this.chance(0.6) ? place() : null;
-            if (o) o.dead = true;
+            if (o) o.dead = o.refused = true;
             const report = () => { if (o) w.report({ eventId: null, instanceId: w.instanceId, accountKey: ACCOUNT.key, kind: 'refused', tag: o.tag, ref: w.ref(o.id), fill: null }); };
             const early = this.chance(0.3);
             if (early) report();
@@ -250,9 +254,14 @@ class Sim {
     checkJudged(): void {
         for (const i of Object.values(this.w.state.engine.intents)) {
             const o = this.real.find(r => r.tag === i.tag);
-            if (!o || o.dead) expect(i.dispatch, `${i.key} 沒有成立的委託`).not.toBe('accepted');
+            if (!o || o.refused) expect(i.dispatch, `${i.key} 沒有成立的委託`).not.toBe('accepted');
         }
-        for (const id of this.ids) expect(this.w.plan(id)?.alert ?? null, `${id} 假的提醒`).toBeNull();
+        for (const id of this.ids) {
+            // 進場單推定失效、成交多少沒有交代時才提醒
+            const alert = this.w.plan(id)?.alert ?? null;
+            const lost = this.w.intents(id).some(i => i.intent === 'entry' && i.dispatch === 'accepted' && i.progress.terminalKind === 'expired');
+            if (alert !== 'unknownOutcome' || !lost) expect(alert, `${id} 假的提醒`).toBeNull();
+        }
     }
 
     /** 重啟：完整 journal，或最後一批只寫到一半（該批的動作還沒執行） */
@@ -343,8 +352,54 @@ class Sim {
         if (this.chance(0.05)) this.resolveUnknown();
         if (this.chance(0.05)) this.cancelOrder();
         if (this.chance(0.02)) this.browser();
+        // 多挑引擎有委託在場上的時候
+        if (this.chance(this.real.some(o => o.tag !== null && !o.dead && o.filled + o.cancelled < o.quantity) ? 0.02 : 0.004)) this.night();
         this.checkJudged();
         for (const i of Object.values(w.state.engine.intents)) if (i.planId && !this.ids.includes(i.planId)) this.ids.push(i.planId);
+    }
+
+    /** 委託在場上時電腦睡到隔天：成交回報全部漏失。收盤後可能醒來對帳過，也可能沒有 */
+    night(): void {
+        const { w } = this;
+        if (this.day + 1 >= DAYS.length) return;
+        this.stats.nights += 1;
+        const before = w.now;
+        const stale = this.rows();
+        for (const o of this.real.filter(r => !r.dead)) {
+            const open = o.quantity - o.filled - o.cancelled;
+            const n = Math.floor(this.rnd() * (open + 1));
+            if (n <= 0) continue;
+            if (o.tag !== null) this.stats.lost += 1;
+            this.fill(o, n, false);
+        }
+        const awake = this.rnd();
+        if (awake < 0.6) {
+            w.now = at('14:31', DAYS[this.day]);
+            w.tick(0);
+            if (awake < 0.2) w.orderList(stale);
+            else if (awake < 0.4) w.orderList(this.rows(), true);
+            else {
+                for (const o of this.real.filter(r => !r.dead)) o.cancelled = o.quantity - o.filled;
+                w.orderList(this.rows(), this.chance(0.5));
+            }
+            if (this.chance(0.5)) w.goto(at('14:40', DAYS[this.day]));
+        }
+        // 隔天舊委託全部失效
+        for (const o of this.real) o.dead = true;
+        this.day += 1;
+        const day = DAYS[this.day]!;
+        w.now = at('09:30', day);
+        this.entryBlocked = false;
+        this.listDirty = false;
+        w.sendGates();
+        w.sendSession({ tradingDay: day });
+        w.gapOpen('sleep', before);
+        w.gapClose('sleep', before);
+        w.tick(1_000);
+        w.orderList(this.rows());
+        this.mark();
+        // 伺服器從 08:30 起定期讀庫存
+        w.positions(this.shares);
     }
 
     /** 使用者照實結案 */
@@ -360,7 +415,7 @@ class Sim {
 
 describe('亂數事件序列', () => {
     it('自動最多送一次、不明不重送、賣出不超過庫存、試撮不觸發、重播等價', () => {
-        const total = { sent: 0, unknown: 0, restarts: 0, sold: 0, cancels: 0, blocked: 0, unfilled: 0, resold: 0 };
+        const total = { sent: 0, unknown: 0, restarts: 0, sold: 0, cancels: 0, blocked: 0, unfilled: 0, resold: 0, nights: 0, lost: 0 };
         for (let seed = 1; seed <= 150; seed++) {
             const sim = new Sim(seed);
             try {
@@ -380,6 +435,8 @@ describe('亂數事件序列', () => {
         expect(total.blocked).toBeGreaterThan(200);
         expect(total.unfilled).toBeGreaterThan(50);
         expect(total.resold).toBeGreaterThan(3);
+        expect(total.nights).toBeGreaterThan(100);
+        expect(total.lost).toBeGreaterThan(50);
         if (process.env.COND_STATS) throw new Error(JSON.stringify(total));
-    }, 20_000);
+    }, 60_000);
 });

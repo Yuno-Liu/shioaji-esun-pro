@@ -54,6 +54,10 @@ export class FakeSidecar {
     readonly stocks = new Map<string, StockInfo>();
     readonly subscriptions = new Set<string>();
     readonly trades: Trade[] = [];
+    /** sidecar 漏掉回報時的舊內容：refresh: false 只看得到這份，refresh: true 向券商取回後更新 */
+    cachedTrades: Trade[] | null = null;
+    /** 合約資料讀不到 */
+    failInfo = false;
     /** 收到的每一次下單，不論結果 */
     readonly placed: PlacedOrder[] = [];
     readonly cancels: string[] = [];
@@ -208,6 +212,7 @@ export class FakeSidecar {
         if (info) {
             const code = decodeURIComponent(info[1]!);
             const s = this.stocks.get(code);
+            if (this.failInfo) return json({ message: 'unavailable' }, 503);
             if (!s) return json({ message: 'not found' }, 404);
             return json({
                 region: 'TW', exchange: 'TSE', code, security_type: 'STK', target_code: null, name: `股票${code}`, currency: 'TWD',
@@ -244,7 +249,9 @@ export class FakeSidecar {
                 }] : [];
             }));
             case '/api/v1/portfolio/position_unit': return json(this.positions);
-            case '/api/v1/order/trades': return json(this.trades);
+            case '/api/v1/order/trades':
+                if (body.refresh === true) this.cachedTrades = null;
+                return json(this.cachedTrades ?? this.trades);
             case '/api/v1/order/place_order': return this.placeOrder(body, res, json);
             case '/api/v1/order/cancel_order': return this.cancelOrder(String(body.trade_id), json);
             default: return json({ message: 'not found' }, 404);

@@ -119,9 +119,9 @@ export class World {
         this.held = quantity;
         return this.step({ type: 'positions', now: this.now, snapshots: this.snapshot(quantity, startedAt) });
     }
-    orderList(rows = this.orders): CoreEffect[] {
+    orderList(rows = this.orders, refreshed = false): CoreEffect[] {
         this.orders = rows;
-        return this.step({ type: 'orderList', now: this.now, instanceId: this.instanceId, refreshed: false, rows });
+        return this.step({ type: 'orderList', now: this.now, instanceId: this.instanceId, refreshed, rows });
     }
     tick(ms: number): CoreEffect[] {
         this.now += ms;

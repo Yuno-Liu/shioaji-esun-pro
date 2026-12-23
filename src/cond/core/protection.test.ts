@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { core } from './index';
-import type { BrowserDigest, Plan, SendIntent } from './model';
+import type { BrowserDigest, Plan, PlanInput, SendIntent } from './model';
 import { ACCOUNT, at, DAY, ENTRY, leaf, NEXT_DAY, planInput, prepares, World } from './test-kit';
 import { nextStockClose, stockDayEnd } from './time';
 
@@ -316,7 +316,7 @@ describe('出場單沒有全部成交', () => {
         const { w, id } = working();
         cancelled(w);
         w.positions(5_000);
-        expect(core.buildOffer(w.state, id, w.ctx())).toMatchObject({ ok: false, message: expect.stringContaining('委託清單') as string });
+        expect(core.buildOffer(w.state, id, w.ctx())).toMatchObject({ ok: false, message: expect.stringContaining('委託頁') as string });
         listed(w, id, 2);
         w.now += 2_000;
         w.sendGates();
@@ -340,6 +340,8 @@ describe('出場單沒有全部成交', () => {
     it('收盤仍未成交：提醒到下一個交易日收盤', () => {
         const { w, id } = working();
         w.goto(at('14:31'));
+        const i = intent(w, id);
+        w.orderList([w.row({ ordno: 'o1', tag: i.tag, side: 'Sell', price: i.order.price, quantity: 3 })], true);
         expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'exitUnfilled', askUntil: nextStockClose(at('14:31')) });
         w.goto(at('09:30', NEXT_DAY));
         expect(w.plan(id).status).toBe('needsConfirm');
@@ -449,3 +451,183 @@ describe('價格範圍', () => {
 });
 
 it('有效期限的測試前提', () => { expect(stockDayEnd(at('10:00'))).toBe(at('13:30')); });
+
+describe('推定失效：成交沒有交代', () => {
+    const stopLoss = (more: Partial<PlanInput> = long) => {
+        const w = new World();
+        w.positions(10_000);
+        const id = w.arm([stop()], { quantity: 5 }, more);
+        w.trade(94);
+        const key = w.send(id);
+        w.accept(key, 'o1');
+        return { w, id, key };
+    };
+    const listed = (w: World, id: string, patch: { filled?: number; cancelled?: number; terminal?: boolean }, refreshed = true) => {
+        const i = intent(w, id);
+        w.orderList([w.row({ ordno: 'o1', tag: i.tag, side: i.order.side, price: i.order.price, quantity: i.order.quantity, ref: { ...w.ref('o1'), orderDate: DAY }, ...patch })], refreshed);
+    };
+    const morning = (w: World) => {
+        w.now = at('09:30', NEXT_DAY);
+        w.orders = [];
+        w.sendGates();
+        w.sendSession({ tradingDay: NEXT_DAY, reference: 94, referenceCheck: 'ok' });
+        w.tick(1_000);
+        w.sendGates();
+    };
+
+    it('在場上時睡到隔天、成交回報漏失：成交不明，不可再賣一次', () => {
+        const { w, id } = stopLoss();
+        morning(w);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'unknownOutcome' });
+        w.positions(5_000);
+        expect(core.buildOffer(w.state, id, w.ctx())).toMatchObject({ ok: false, message: expect.stringContaining('委託頁') as string });
+        w.command({ op: 'confirm', planId: id });
+        expect(w.prepare(id)).toEqual([]);
+        expect(w.intents(id)).toHaveLength(1);
+        w.expectReplayEqual();
+        w.restart();
+        expect(core.buildOffer(w.state, id, w.ctx())).toMatchObject({ ok: false });
+    });
+
+    it('14:30 後先等向券商更新的清單，逾時才算不明；沒有更新的清單不算數', () => {
+        const { w, id } = stopLoss({});
+        w.goto(at('14:31'));
+        expect(w.plan(id).status).toBe('firing');
+        listed(w, id, {}, false);
+        expect(w.plan(id).status).toBe('firing');
+        w.goto(at('14:36'));
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'unknownOutcome', askUntil: nextStockClose(w.now) });
+        listed(w, id, {}, false);
+        expect(w.plan(id).reason).toBe('unknownOutcome');
+    });
+
+    it.each<[string, { filled?: number; cancelled?: number; terminal?: boolean }, { status: string; result?: string; reason?: string }]>([
+        ['全部成交', { filled: 5, terminal: true }, { status: 'done', result: 'filled' }],
+        ['刪單數量清楚', { filled: 2, cancelled: 3, terminal: true }, { status: 'needsConfirm', reason: 'exitUnfilled' }],
+        ['收盤仍掛著', { filled: 2 }, { status: 'needsConfirm', reason: 'exitUnfilled' }],
+        ['已終結但沒有數量', { terminal: true }, { status: 'needsConfirm', reason: 'exitUnfilled' }],
+    ])('向券商更新的清單有交代（%s）：等待中與已判為不明後都採用', (_name, row, expected) => {
+        for (const late of [false, true]) {
+            const { w, id } = stopLoss();
+            w.goto(at(late ? '14:40' : '14:31'));
+            listed(w, id, row);
+            expect(w.plan(id)).toMatchObject(expected);
+            w.expectReplayEqual();
+            if (expected.status === 'done') continue;
+            morning(w);
+            w.positions(10_000 - (row.filled ?? 0) * 1_000);
+            const [again] = w.confirm(id);
+            expect(w.state.engine.intents[again!]!.order.quantity).toBe(5 - (row.filled ?? 0));
+        }
+    });
+
+    it('刪單回報後清單一直沒有交代：過多久都不可直接確認剩餘量', () => {
+        const { w, id } = stopLoss();
+        w.report({ eventId: null, instanceId: w.instanceId, accountKey: ACCOUNT.key, kind: 'cancel', tag: null, ref: w.ref('o1'), fill: null });
+        w.now += 10 * 60_000;
+        w.sendGates();
+        w.positions(10_000);
+        expect(core.buildOffer(w.state, id, w.ctx())).toMatchObject({ ok: false, message: expect.stringContaining('委託頁') as string });
+        listed(w, id, { terminal: true, filled: 1 });
+        const [again] = w.confirm(id);
+        expect(w.state.engine.intents[again!]!.order.quantity).toBe(4);
+        w.expectReplayEqual();
+    });
+
+    it('第二次送出也不明：第一次的紀錄不能拿來證明', () => {
+        const { w, id } = stopLoss();
+        w.goto(at('14:31'));
+        listed(w, id, { filled: 2 });
+        morning(w);
+        w.positions(8_000);
+        const [again] = w.confirm(id);
+        expect(w.start(again!).ok).toBe(true);
+        w.accept(again!, 'o2');
+        const first = w.intents(id)[0]!;
+        const old = w.row({ ordno: 'o1', tag: first.tag, price: first.order.price, quantity: 5, filled: 2, ref: { ...w.ref('o1'), orderDate: DAY } });
+        w.goto(at('14:36', NEXT_DAY));
+        expect(w.plan(id).reason).toBe('unknownOutcome');
+        w.orderList([old], true);
+        expect(w.plan(id).reason).toBe('unknownOutcome');
+        w.expectReplayEqual();
+    });
+
+    it('進場單：不會再送，但要提醒使用者核對', () => {
+        const w = new World();
+        const id = w.armEntry([leaf('price', { mode: 'touchGte', price: 101 })], { price: { kind: 'limitUp' } });
+        w.trade(101);
+        w.accept(w.send(id), 'o1');
+        w.goto(at('14:40'));
+        expect(w.plan(id)).toMatchObject({ status: 'done', alert: 'unknownOutcome' });
+    });
+});
+
+describe('沒有當日合約資料', () => {
+    it('開盤後一直沒有：轉為暫時無法監看；讀到後先問，不當成即時觸發', () => {
+        const w = new World(at('08:00'));
+        const id = w.arm([stop()], {}, long);
+        w.restart();
+        w.state = { ...w.state, runtime: { ...w.state.runtime, sessions: {} } };
+        w.goto(at('08:59:59'));
+        expect(w.plan(id).status).toBe('armed');
+        w.goto(at('09:00'));
+        w.trade(94);
+        w.goto(at('09:00:10'));
+        expect(w.plan(id).status).toBe('armed');
+        w.goto(at('09:00:16'));
+        expect(w.plan(id)).toMatchObject({ status: 'held', reason: 'referenceChanged' });
+        w.now += 1_000;
+        w.sendSession();
+        expect(w.plan(id).status).toBe('armed');
+        w.now += 1_000;
+        w.trade(94);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'crossedInGap' });
+    });
+
+    it('盤中啟用時合約晚一點才到：不會閃一下暫停', () => {
+        const w = new World();
+        w.state = { ...w.state, runtime: { ...w.state.runtime, sessions: {} } };
+        const id = w.arm([stop()]);
+        w.tick(1_000);
+        expect(w.plan(id).status).toBe('armed');
+        w.sendSession();
+        expect(prepares(w.trade(94))).toEqual([id]);
+    });
+});
+
+describe('手動恢復後還沒判斷就重啟', () => {
+    it.each([['日誌', false], ['快照', true]])('隔天開盤仍穿價（由%s還原）：先問', (_name, snapshot) => {
+        const w = new World();
+        const id = w.arm([stop()], {}, long);
+        w.trade(100);
+        w.goto(at('13:36'));
+        w.now = at('20:00');
+        w.command({ op: 'pause', planId: id });
+        w.now = at('20:01');
+        w.command({ op: 'resume', planId: id });
+        for (const hour of ['21:00', '22:00']) { w.now = at(hour); w.restart({ snapshot }); }
+        w.expectReplayEqual();
+        w.now = at('08:45', NEXT_DAY);
+        w.sendSession({ tradingDay: NEXT_DAY, reference: 100, referenceCheck: 'ok' });
+        w.now = at('09:00:05', NEXT_DAY);
+        expect(prepares(w.trade(94))).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'crossedInGap' });
+    });
+
+    it('已經判斷過就清除：之後重啟不再先問', () => {
+        const w = new World();
+        const id = w.arm([stop()], {}, long);
+        w.trade(100);
+        w.command({ op: 'pause', planId: id });
+        w.command({ op: 'resume', planId: id });
+        w.now += 1_000;
+        w.trade(99);
+        w.goto(at('13:36'));
+        w.now = at('21:00');
+        w.restart();
+        w.now = at('08:45', NEXT_DAY);
+        w.sendSession({ tradingDay: NEXT_DAY, reference: 99, referenceCheck: 'ok' });
+        w.now = at('09:00:05', NEXT_DAY);
+        expect(prepares(w.trade(94))).toEqual([id]);
+    });
+});

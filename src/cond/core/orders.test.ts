@@ -293,8 +293,8 @@ describe('委託清單對帳', () => {
         const a = sent(2);
         a.w.accept(a.key, 'o1');
         a.w.deal('o1', 1, 's1');
-        a.w.goto(at('14:30'));
-        expect(a.w.plan(a.id)).toMatchObject({ status: 'needsConfirm', reason: 'exitUnfilled' });
+        a.w.goto(at('14:35'));
+        expect(a.w.plan(a.id)).toMatchObject({ status: 'needsConfirm', reason: 'unknownOutcome' });
         const b = unknown();
         b.w.goto(at('14:30'));
         b.w.goto(at('09:30', NEXT_DAY));
@@ -395,7 +395,7 @@ describe('刪單', () => {
         w.command({ op: 'cancelOrder', intentKey: key });
         progress(w, 'dispatchStarted');
         progress(w, 'accepted');
-        w.goto(at('14:31'));
+        w.goto(at('14:36'));
         expect(intent(w, key).progress).toMatchObject({ terminal: true, terminalKind: 'expired' });
         expect(cancels(w)).toEqual(['accepted']);
     });
