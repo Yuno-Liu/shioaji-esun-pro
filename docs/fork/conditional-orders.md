@@ -311,7 +311,7 @@ stateDiagram-v2
 
 單一送單佇列，出場優先。
 
-1. **先做完所有非同步讀取**：`/info`（2 秒內有效；其他讀取做完後若已超過 2 秒才重讀）、委託清單（`refresh: false`，逾時 1 秒）、庫存。逾時時，出場用手上最近一次的資料繼續（從未讀到過則先問），進場轉 `needsConfirm`：讀不到委託清單為 `ordersUnreadable`，讀不到庫存為 `positionUnknown`。觸發後 30 秒內 `prepare()` 沒有回來，同樣轉 `needsConfirm`，之後才到的 `prepare()` 不送。
+1. **先做完所有非同步讀取**：`/info`（2 秒內有效；其他讀取做完後若已超過 2 秒才重讀）、委託清單（`refresh: false`，逾時 1 秒）、庫存。逾時時，出場用手上**當天**最近一次的資料繼續（當天還沒讀到過則先問；前一天的庫存與清單不拿來決定賣出數量），進場轉 `needsConfirm`：讀不到委託清單為 `ordersUnreadable`，讀不到庫存為 `positionUnknown`。觸發後 30 秒內 `prepare()` 沒有回來，同樣轉 `needsConfirm`，之後才到的 `prepare()` 不送。
 2. **同步重查所有閘門**（`core.prepare()`，中間不可有 `await`）：`rev`、Plan 狀態、全部暫停、風控鎖、有效期、時段、`SJ_PRODUCTION`、`simulation === true`、`instance_id`、帳戶、世代編號、web 是否存活、瀏覽器衝突、上限、數量與護欄。
    影子模式（`COND_ENGINE_SEND=off`）在這一步結案：記錄會送出的內容，`done(shadow)`，釋放保留，不進入送單佇列。「先問我」也能走完確認流程，結果同樣只有紀錄。
 3. 同步寫入 `intentsPrepared`（全部 leg、保留帳、OCO 另一腳）並 fsync。

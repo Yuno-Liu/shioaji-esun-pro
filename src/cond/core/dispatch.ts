@@ -73,8 +73,10 @@ function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
     // 刪單回報不含數量，推定失效也不知道成交多少：委託清單說明之前，再送一次可能多賣
     const unsettled = plan.reason === 'unknownOutcome' || prior.some(i => i.dispatch === 'accepted' && i.progress.terminalKind === 'cancelled' && !accounted(i));
     if (unsettled) return { kind: 'ask', reason: 'unknownOutcome' };
-    if (!tx.rt.orders) return { kind: 'ask', reason: 'ordersUnreadable' };
-    if (!snap || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
+    // 前一天的清單與庫存可能漏掉之後的成交與委託，不拿來決定賣出數量
+    const today = taipeiDate(tx.now);
+    if (!tx.rt.orders || taipeiDate(tx.rt.orders.at) !== today) return { kind: 'ask', reason: 'ordersUnreadable' };
+    if (!snap || taipeiDate(snap.queryStartedAt) !== today || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
     if (snap.quantity <= 0 || (target !== null && target <= filled)) return { kind: 'none' };
     const available = closableOf(tx.engine, tx.rt, position).available ?? 0;
     const max = Math.floor(available / LOT_SHARES);

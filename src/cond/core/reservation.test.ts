@@ -185,6 +185,27 @@ describe('保留帳', () => {
         expect(avail(w)).toMatchObject({ held: null, available: null });
     });
 
+    it('只有前一天的庫存：不拿來決定賣出數量，先問；讀到當天的才送', () => {
+        const w = new World();
+        const old = w.now - 24 * 3600_000;
+        w.state = { ...w.state, runtime: { ...w.state.runtime, positions: Object.fromEntries(Object.keys(w.state.runtime.positions).map(k => [k, w.snapshot(5000, old)[0]!])) } };
+        const id = w.arm([stop()]);
+        w.trade(95);
+        expect(w.prepare(id, { positions: [] })).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
+        const fresh = new World();
+        const ok = fresh.arm([stop()]);
+        fresh.trade(95);
+        expect(fresh.prepare(ok, { positions: [] })).toHaveLength(1);
+        // 委託清單也一樣：前一天的清單看不到今天另外掛的賣單
+        const list = new World();
+        const last = list.arm([stop()]);
+        list.state = { ...list.state, runtime: { ...list.state.runtime, orders: { rows: [], at: old } } };
+        list.trade(95);
+        expect(list.prepare(last, { orders: null })).toEqual([]);
+        expect(list.plan(last)).toMatchObject({ status: 'needsConfirm', reason: 'ordersUnreadable' });
+    });
+
     it('前一天的不明委託不會卡住隔天的可賣量，但仍要使用者結案', () => {
         const { w, key, a } = two(3000, 3);
         w.result(key, { status: 'unknown', code: 'timeout', message: '', ref: null });
