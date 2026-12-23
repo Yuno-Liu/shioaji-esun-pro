@@ -103,9 +103,10 @@ function dropInstant(p: LeafParams['bookDrop'], book: BookQuote, mem: LeafMem, n
     return { out: gte(drop, p.dropPct) ? yes(cur, at.kind === 'empty' ? 'levelEmpty' : null) : no(cur), mem: next };
 }
 
-/** 盤中五檔兩側全空且超過 60 秒沒有成交，視為暫停交易（§5） */
+/** 合約標示暫停；沒有標示時，盤中五檔兩側全空且超過 60 秒沒有成交也視為暫停（§5） */
 function looksSuspended(env: LeafEnv): boolean {
     const { quote: q, now, session } = env;
+    if (session?.suspended) return true;
     return session?.phase === 'continuous' && inStockSession(now)
         && q.emptySince !== null && now - q.emptySince > SUSPEND_MS && now - (q.trade?.arrived ?? 0) > SUSPEND_MS;
 }

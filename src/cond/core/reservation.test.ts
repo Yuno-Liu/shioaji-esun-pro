@@ -25,11 +25,48 @@ describe('保留帳', () => {
         expect(avail(w)).toMatchObject({ held: 5000, engineReserved: 5000, available: 0 });
     });
 
-    it('可用量 0：結束並說明', () => {
+    it('庫存為 0：結束並說明', () => {
+        const w = new World();
+        w.positions(1000);
+        const id = w.arm([stop()]);
+        w.positions(0);
+        w.trade(95);
+        expect(w.prepare(id)).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'done', result: 'none', reason: 'noPosition' });
+        w.expectReplayEqual();
+    });
+
+    it('庫存被引擎的另一筆賣單占滿：需要確認，不可結束', () => {
         const { w, b } = two(3000, 'allClosable');
         expect(w.prepare(b)).toEqual([]);
-        expect(w.plan(b)).toMatchObject({ status: 'done', result: 'none', reason: 'noPosition' });
+        expect(w.plan(b)).toMatchObject({ status: 'needsConfirm', reason: 'positionOccupied' });
         w.expectReplayEqual();
+    });
+
+    it('庫存被手動賣單占滿：不能報價並說明原因；刪掉手動賣單後可確認送出', () => {
+        const w = new World();
+        w.positions(2500);
+        const id = w.arm([stop()], { quantity: 2 });
+        w.orderList([w.row({ quantity: 2, ordno: 'm1' })]);
+        w.trade(95);
+        // 可賣 500 股，不足一張
+        expect(w.prepare(id)).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionOccupied' });
+        expect(core.buildOffer(w.state, id, w.ctx())).toMatchObject({ ok: false, code: 'INSUFFICIENT_POSITION', message: expect.stringContaining('其他賣單') });
+        w.now += 1000;
+        w.orderList([w.row({ quantity: 2, ordno: 'm1', cancelled: 2, terminal: true })]);
+        w.positions(2500);
+        const [key] = w.confirm(id);
+        expect(w.state.engine.intents[key!]!.order.quantity).toBe(2);
+    });
+
+    it('只剩零股：部位還在，不可結束', () => {
+        const w = new World();
+        const id = w.arm([stop()]);
+        w.positions(500);
+        w.trade(95);
+        expect(w.prepare(id)).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'exitNotSent' });
     });
 
     it('不明的委託保留全量', () => {
@@ -38,7 +75,7 @@ describe('保留帳', () => {
         w.now += 10_000;
         expect(avail(w).available).toBe(0);
         expect(w.prepare(b)).toEqual([]);
-        expect(w.plan(b)).toMatchObject({ status: 'done', reason: 'noPosition' });
+        expect(w.plan(b)).toMatchObject({ status: 'needsConfirm', reason: 'positionOccupied' });
     });
 
     it('已對上：同一筆委託在清單與保留帳只算一次', () => {

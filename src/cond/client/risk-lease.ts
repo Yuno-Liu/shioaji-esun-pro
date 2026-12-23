@@ -3,14 +3,16 @@
 // 1) 鎖單 → 立即呼叫 pause-all；失敗就持續重試，直到成功或使用者解鎖。useLockPause()／lockPauseText() 查詢結果。
 //    - 解鎖不會恢復伺服器條件單，要在條件單頁按「恢復」。
 //    - 成功後寫本機標記：重新整理時仍鎖單就不再暫停一次（使用者可能已在別的裝置恢復）；沒有標記（上次沒成功就關頁面）會補做。
-//    - 只看「鎖單」（RiskSettings.locked）。當日虧損上限只擋新倉、平倉照常，而 pause-all 會連停損一起停，所以不觸發。
-// 2) 續租 leases：每 30 秒，或鎖單、停損停利摘要改變時立即送。回應的清單寫入 engine-link。
+//    - 只看「鎖單」（RiskSettings.locked）。當日虧損上限只擋新倉、平倉照常，而 pause-all 會連停損一起停，所以不觸發；
+//      改在續租帶 entryBlocked，引擎只停進場。
+// 2) 續租 leases：每 30 秒，或鎖單、虧損達上限、停損停利摘要改變時立即送
+//    （subscribeRiskSettings 在當日損益變動時也會通知，不必另外定期檢查；手機頁不計算當日損益，一律為 false）。回應的清單寫入 engine-link。
 //    clientId 存在這個瀏覽器：重新整理或換分頁接手執行後仍是同一個，伺服器才能更新同一份摘要。
 //
 // 從未連上引擎（沒有部署）時：只以很長的間隔重試，畫面不顯示任何文字、不跳通知。
 
 import { useSyncExternalStore } from 'react';
-import { getRiskSettings, subscribeRiskSettings } from '../../lib/risk';
+import { dailyLossLimitReached, getDailyPnlKnown, getRiskSettings, subscribeRiskSettings } from '../../lib/risk';
 import type { BrowserExit } from '../core/model';
 import { condApi, type CondFailure } from './api';
 import { engineSeen, getEngineList, recordEngineList, setEngineRefresh, subscribeEngineLink } from './engine-link';
@@ -240,7 +242,29 @@ let sentSignature: string | null = null;
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 /** 手機在背景時停止；桌面的執行視窗在背景仍要續租 */
 const leaseAsleep = () => lease?.role === 'mobile' && hidden();
-const payload = () => ({ locked: getRiskSettings().locked, exits: lease!.exits() });
+
+const LOSS_KEY = 'sj-cond-loss-limit-day';
+/** 重新整理後要幾秒才讀到當日損益：讀到之前沿用今天已達上限的記錄，不可先回報沒有達到而讓引擎恢復進場 */
+function entryBlocked(): boolean {
+    const reached = dailyLossLimitReached();
+    if (lease!.role === 'mobile') return reached;
+    const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+    try {
+        const marked = globalThis.localStorage?.getItem(LOSS_KEY) ?? null;
+        if (reached) {
+            if (marked !== today) globalThis.localStorage?.setItem(LOSS_KEY, today);
+            return true;
+        }
+        if (marked === null) return false;
+        const { enabled, maxDailyLoss } = getRiskSettings();
+        if (marked === today && enabled && maxDailyLoss > 0 && !getDailyPnlKnown()) return true;
+        globalThis.localStorage?.removeItem(LOSS_KEY);
+    } catch {
+        // 沒有記錄可用，只看目前的損益
+    }
+    return reached;
+}
+const payload = () => ({ locked: getRiskSettings().locked, entryBlocked: entryBlocked(), exits: lease!.exits() });
 
 async function sendLease(): Promise<void> {
     if (!lease || leaseSending || leaseAsleep()) return;

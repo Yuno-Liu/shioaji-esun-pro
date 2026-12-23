@@ -108,7 +108,7 @@ describe('失敗分類', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(await failureOf(condApi.confirmOffer('p1', 1))).toMatchObject({ kind: 'unreachable' });
         expect(await failureOf(condApi.createDraft({ requestId: 'r', plans: [], group: 'none', replaces: null }))).toMatchObject({ kind: 'unreachable' });
-        expect(await failureOf(condApi.lease({ clientId: 'c', label: 'l', locked: false, exits: null }))).toMatchObject({ kind: 'unreachable' });
+        expect(await failureOf(condApi.lease({ clientId: 'c', label: 'l', locked: false, entryBlocked: false, exits: null }))).toMatchObject({ kind: 'unreachable' });
     });
 
     it('離線：不送出，確定沒有執行', async () => {

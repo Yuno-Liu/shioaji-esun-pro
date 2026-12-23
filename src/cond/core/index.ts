@@ -2,8 +2,10 @@
 //
 // 伺服器要遵守的約定（重播必須得到相同狀態）：
 // - journal effect 的每個事件各成一筆 JournalRecord，seq 從 engine.seq + 1 連續編號，at 等於該次呼叫的 now。
-// - 伺服器自己寫的事件（epoch、cancel）也用 applyJournal() 套用，不可直接改 state。
+// - 伺服器自己寫的事件（epoch）也用 applyJournal() 套用，不可直接改 state。
 // - recover() 之後要以 gapClosed（contract: null、kind: 'restart'）結束重啟缺口，條件才會開始判斷。
+// - 刪單：收到 cancelOrder effect 後送 cancelProgress(dispatchStarted)，落盤後確認 engine.cancels[key].status 是
+//   'dispatchStarted' 才呼叫券商；委託若已終結或換了 instance，核心會改記 notSent。
 // - positions 要列出每個監看中的部位，沒有庫存時 quantity 給 0；沒有列出視為讀不到。
 
 import type { Core, CoreState } from './contract';

@@ -28,7 +28,7 @@ vi.mock('../../lib/protection-env', () => {
     };
 });
 vi.mock('../../lib/bracket', () => ({ getBrackets: () => [] }));
-vi.mock('../../lib/risk', () => ({ getRiskSettings: () => ({ locked: false }), subscribeRiskSettings: () => () => undefined, checkOrderAllowed: () => null }));
+vi.mock('../../lib/risk', () => ({ getRiskSettings: () => ({ locked: false }), dailyLossLimitReached: () => false, getDailyPnlKnown: () => true, subscribeRiskSettings: () => () => undefined, checkOrderAllowed: () => null }));
 vi.mock('./api', () => ({ condApi: { lease: m.lease, pauseAll: vi.fn() } }));
 
 let engine: typeof import('../../lib/trigger-engine');

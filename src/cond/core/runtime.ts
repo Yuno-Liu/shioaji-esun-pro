@@ -5,7 +5,7 @@ import type {
     BookLevel, CoreEffect, EngineState, FeedGap, GapKind, Gates, JournalBody, OrderReport, OrderRow, Plan, PlanStatus,
     PositionKey, PositionSnapshot, ReasonCode, SendIntent, SessionInfo, DoneResult,
 } from './model';
-import { canPlanMove, own, reduce } from './reducer';
+import { canPlanMove, isOver, own, reduce } from './reducer';
 
 export interface TradeQuote {
     seq: number; day: string; at: number; arrived: number;
@@ -89,10 +89,12 @@ export interface Runtime {
     refusedRun: number;
     unknownRun: number;
     watchedKey: string;
+    /** 最近一次清除舊條件的日期 */
+    prunedOn: string | null;
 }
 export const emptyRuntime = (): Runtime => ({
     gates: null, instanceId: null, quotes: {}, sessions: {}, mem: {}, gaps: [], positions: {}, orders: null,
-    otherSeen: {}, otherFills: [], orphans: [], refusedRun: 0, unknownRun: 0, watchedKey: '',
+    otherSeen: {}, otherFills: [], orphans: [], refusedRun: 0, unknownRun: 0, watchedKey: '', prunedOn: null,
 });
 
 export type State = CoreState<Runtime>;
@@ -103,8 +105,7 @@ export const planPosition = (p: Plan): PositionKey => ({
     exitSide: p.action.intent === 'exit' ? p.action.side : p.action.side === 'Buy' ? 'Sell' : 'Buy',
 });
 
-export const TERMINAL: readonly PlanStatus[] = ['done', 'expired', 'cancelled'];
-export const isLive = (p: Plan): boolean => !TERMINAL.includes(p.status) && p.status !== 'draft';
+export const isLive = (p: Plan): boolean => !isOver(p) && p.status !== 'draft';
 export const intentsOf = (e: EngineState, planId: string): SendIntent[] =>
     Object.values(e.intents).filter(i => i.planId === planId).sort((a, b) => a.attempt - b.attempt || a.legNo - b.legNo);
 export const planCodes = (p: Plan): string[] => [...new Set([p.contract.code, ...p.rule.all.map(l => l.contract.code)])];
@@ -171,7 +172,7 @@ export class Tx {
         this.emit({ t: 'planStatus', planId, rev: plan.rev + 1, from: plan.status, to, reason, result });
         this.setMem(planId, { pending: null });
         if (plan.status === 'armed') this.resetVolatile(planId);
-        if (TERMINAL.includes(to)) {
+        if (!isLive(this.plan(planId)!)) {
             const mem = { ...this.rt.mem };
             delete mem[planId];
             this.patch({ mem });

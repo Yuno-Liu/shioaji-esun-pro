@@ -105,7 +105,7 @@ describe('內容檢查', () => {
 
     it('瀏覽器已有同一部位的停損停利', () => {
         const w = new World();
-        w.command({ op: 'browser', digest: { clientId: 'a', label: '', locked: false, receivedAt: 0, leaseUntil: 0, exits: [{ id: '1', source: 'flatten', env: 'simulation', accountKey: 'acc-1', code: null, side: null, lot: null, cond: null }] } });
+        w.command({ op: 'browser', digest: { clientId: 'a', label: '', locked: false, entryBlocked: false, receivedAt: 0, leaseUntil: 0, exits: [{ id: '1', source: 'flatten', env: 'simulation', accountKey: 'acc-1', code: null, side: null, lot: null, cond: null }] } });
         expect(code(draft(w, [planInput([stop()])]))).toBe('BROWSER_CONFLICT');
         expect(code(draft(w, [planInput([stop()], ENTRY)]))).toBeNull();
     });
