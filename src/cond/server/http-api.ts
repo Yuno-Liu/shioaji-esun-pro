@@ -68,6 +68,23 @@ function readBody(req: IncomingMessage): Promise<string> {
     });
 }
 
+const DRAIN_BYTES = 1024 * 1024;
+const DRAIN_MS = 1_000;
+
+/** 讀掉剩下的內容再回應：還有沒讀的資料就關閉連線，對方會收到 RST 而看不到錯誤內容。有大小與時間上限 */
+function drain(req: IncomingMessage): Promise<void> {
+    return new Promise(resolve => {
+        if (req.complete || req.destroyed) { resolve(); return; }
+        const timer = setTimeout(resolve, DRAIN_MS);
+        const done = () => { clearTimeout(timer); resolve(); };
+        let size = 0;
+        req.on('data', (chunk: Buffer) => { size += chunk.length; if (size > DRAIN_BYTES) done(); });
+        req.on('end', done);
+        req.on('close', done);
+        req.resume();
+    });
+}
+
 function parseJson(text: string): unknown {
     try { return JSON.parse(text); } catch { throw new ApiFailure('INVALID_INPUT', 'body'); }
 }
@@ -79,7 +96,7 @@ export class ApiServer {
     constructor(private readonly engine: Engine) {
         this.service = new Service(engine);
         this.server = http.createServer({ maxHeaderSize: 16 * 1024, requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
-            this.handle(req, res).catch((error: unknown) => this.fail(req, res, error));
+            this.handle(req, res).catch((error: unknown) => this.fail(req, res, error)).catch(() => { res.destroy(); });
         });
     }
 
@@ -97,8 +114,9 @@ export class ApiServer {
         });
     }
 
-    private fail(req: IncomingMessage, res: ServerResponse, error: unknown): void {
+    private async fail(req: IncomingMessage, res: ServerResponse, error: unknown): Promise<void> {
         if (error instanceof ApiFailure) {
+            await drain(req);
             // 沒讀完的本文不可留給下一個請求
             if (!req.complete) res.setHeader('Connection', 'close');
             send(res, error.status, JSON.stringify(error.body()));
