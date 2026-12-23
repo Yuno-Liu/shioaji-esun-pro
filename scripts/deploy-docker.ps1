@@ -5,7 +5,8 @@
 .DESCRIPTION
     自動檢測並啟動 Shioaji Pro Web 交易終端與玉山證券 Sidecar 服務。
     支援全容器化模式 (預設，推薦) 與 Windows 宿主機原生 Sidecar 模式 (-HostBridge)。
-    首次執行會自動在 .env 產生 ESUN_BRIDGE_TOKEN（不會顯示於畫面）。
+    首次執行會自動在 .env 產生 ESUN_BRIDGE_TOKEN 與 COND_ENGINE_TOKEN（不會顯示於畫面，之後不更換）。
+    up 只重建 web、永豐 sidecar 與條件單引擎；已存在的 esun-bridge 容器一律不動。
 
 .PARAMETER Action
     操作動作：up (預設), down, restart, status, logs
@@ -140,19 +141,20 @@ function New-BridgeToken {
     return (($bytes | ForEach-Object { $_.ToString("x2") }) -join "")
 }
 
-# 若 .env 沒有（或為空的）ESUN_BRIDGE_TOKEN，產生 32 bytes 隨機 token 寫入；不輸出 token 內容
-function Initialize-BridgeToken {
+# 若 .env 沒有（或為空的）指定的 token，產生 32 bytes 隨機值寫入；不輸出 token 內容
+# $comment：新增該行時寫在上一行的說明
+function Initialize-EnvToken([string]$name, [string]$comment) {
     if (-not (Test-Path $EnvFile)) {
-        Write-Warn "找不到 .env，略過 ESUN_BRIDGE_TOKEN 產生"
+        Write-Warn "找不到 .env，略過 $name 產生"
         return
     }
     $content = [System.IO.File]::ReadAllText($EnvFile)
-    $linePattern = '(?m)^[ \t]*ESUN_BRIDGE_TOKEN[ \t]*=.*?(?=\r?$)'
+    $linePattern = '(?m)^[ \t]*' + [regex]::Escape($name) + '[ \t]*=.*?(?=\r?$)'
     $tokenLines = [regex]::Matches($content, $linePattern)
     if ($tokenLines.Count -gt 1) {
-        Write-Warn "偵測到 .env 有重複的 ESUN_BRIDGE_TOKEN（$($tokenLines.Count) 行），以最後一行為準（與 docker compose 相同），請刪除多餘的行"
+        Write-Warn "偵測到 .env 有重複的 ${name}（$($tokenLines.Count) 行），以最後一行為準（與 docker compose 相同），請刪除多餘的行"
     }
-    if (Get-DotEnvValue "ESUN_BRIDGE_TOKEN") {
+    if (Get-DotEnvValue $name) {
         return
     }
 
@@ -161,17 +163,25 @@ function Initialize-BridgeToken {
     if ($tokenLines.Count -gt 0) {
         # 改寫 compose 實際生效的最後一行
         $last = $tokenLines[$tokenLines.Count - 1]
-        $content = $content.Substring(0, $last.Index) + "ESUN_BRIDGE_TOKEN=$token" + $content.Substring($last.Index + $last.Length)
+        $content = $content.Substring(0, $last.Index) + "$name=$token" + $content.Substring($last.Index + $last.Length)
     } else {
         if ($content.Length -gt 0 -and -not $content.EndsWith("`n")) {
             $content += $newline
         }
-        $content += "# 由 deploy-docker 自動產生：nginx 以此 token 存取玉山橋接（瀏覽器不持有）$newline"
-        $content += "ESUN_BRIDGE_TOKEN=$token$newline"
+        $content += "# $comment$newline"
+        $content += "$name=$token$newline"
     }
     [System.IO.File]::WriteAllText($EnvFile, $content, (New-Object System.Text.UTF8Encoding($false)))
     $token = $null
-    Write-Success "已在 .env 產生 ESUN_BRIDGE_TOKEN（內容不顯示）"
+    Write-Success "已在 .env 產生 ${name}（內容不顯示）"
+}
+
+function Initialize-BridgeToken {
+    Initialize-EnvToken "ESUN_BRIDGE_TOKEN" "由 deploy-docker 自動產生：nginx 以此 token 存取玉山橋接（瀏覽器不持有）"
+}
+
+function Initialize-CondToken {
+    Initialize-EnvToken "COND_ENGINE_TOKEN" "由 deploy-docker 自動產生：nginx 以此 token 存取條件單引擎（瀏覽器不持有）"
 }
 
 function Test-DockerPrerequisites {
@@ -265,6 +275,7 @@ function Initialize-ConfigFiles {
     }
 
     Initialize-BridgeToken
+    Initialize-CondToken
 }
 
 # 只終止確實是 esun_trade_server.py 的程序（PID 可能已被系統重複使用）
@@ -381,6 +392,33 @@ function Set-GitRevision {
     }
 }
 
+# bridge 一啟動就登入玉山、可能連著正式環境：容器已存在（不論是否執行中）就完全不動，只有不存在時才建立。
+# 查不到狀態時當作已存在，不冒險重建；--no-recreate 是第二道保護
+function Initialize-BridgeContainer {
+    $state = docker ps -a --filter 'name=^shioaji-pro-esun-bridge$' --format '{{.Status}}'
+    if ($LASTEXITCODE -ne 0) {
+        Write-Warn "無法查詢 esun-bridge 容器狀態，這次不處理 bridge"
+        return
+    }
+    if ($state) {
+        Write-Info "esun-bridge 容器已存在，不重建也不啟動（目前狀態：$state）"
+        return
+    }
+    Write-Info "找不到 esun-bridge 容器，建立並啟動..."
+    $bridgeArgs = @("compose", "up", "-d")
+    if (-not $NoBuild) { $bridgeArgs += "--build" }
+    docker @bridgeArgs --no-deps --no-recreate esun-bridge
+    Assert-LastExitCode "docker compose up esun-bridge（web、sidecar 與條件單引擎已更新）"
+}
+
+# 讓使用者知道條件單引擎會不會送單；token 只說有沒有，不顯示內容
+function Write-CondSettings {
+    Write-Info "條件單引擎 COND_ENGINE_SEND=$(Get-EffectiveSetting 'COND_ENGINE_SEND' 'off')（off＝只記錄，不送單）"
+    if (-not (Get-EffectiveSetting "COND_ENGINE_TOKEN" "")) {
+        Write-Warn "沒有 COND_ENGINE_TOKEN：條件單引擎會拒絕所有操作，其他功能不受影響"
+    }
+}
+
 function Action-Up {
     Test-DockerPrerequisites
     Initialize-ConfigFiles
@@ -395,13 +433,15 @@ function Action-Up {
         $composeArgs += "--build"
         Set-GitRevision
     }
+    # 兩種模式都指定服務並加 --no-deps：不連帶啟動或重建 esun-bridge
+    $composeArgs += @("--no-deps", "shioaji-pro-web", "shioaji-server", "cond-engine")
+    Write-CondSettings
 
     if ($HostBridge) {
         Start-HostBridgeProcess
         $env:ESUN_BRIDGE_UPSTREAM = "http://host.docker.internal:$BridgePort"
         Write-Info "啟動 Shioaji Pro Web 容器 (指向 Windows 宿主機 Sidecar: $env:ESUN_BRIDGE_UPSTREAM)..."
-        # --no-deps：不連帶啟動 esun-bridge 容器
-        docker @composeArgs --no-deps shioaji-pro-web shioaji-server
+        docker @composeArgs
         Assert-LastExitCode "docker compose up (HostBridge)"
     } else {
         # 全容器化模式
@@ -409,9 +449,10 @@ function Action-Up {
         # 明確決定上游（.env 值或預設），不沿用 session 殘留的 host.docker.internal
         $upstream = Get-DotEnvValue "ESUN_BRIDGE_UPSTREAM"
         $env:ESUN_BRIDGE_UPSTREAM = if ($upstream) { $upstream } else { "http://esun-bridge:8090" }
-        Write-Info "以全容器化模式啟動 Shioaji Pro Web 與 esun-bridge 容器..."
+        Write-Info "以全容器化模式更新 web、永豐 sidecar 與條件單引擎..."
         docker @composeArgs
         Assert-LastExitCode "docker compose up"
+        Initialize-BridgeContainer
     }
 
     Write-Info "等待服務就緒..."
@@ -472,6 +513,13 @@ function Action-Status {
         if ($HostBridge) {
             Write-Warn "  若容器無法連到宿主機 127.0.0.1，可設定環境變數 ESUN_HOST_BRIDGE_BIND=0.0.0.0 後重試（橋接仍要求 ESUN_BRIDGE_TOKEN）"
         }
+    }
+
+    try {
+        Invoke-WebRequest -Uri "$webUrl/cond/healthz" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null
+        Write-Success "條件單引擎 (/cond/healthz): 連線正常 [HTTP 200]"
+    } catch {
+        Write-Warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> $webUrl/cond/healthz ($($_.Exception.Message))"
     }
 
     Write-Host "────────────────────────────────────────────────────────────────────────" -ForegroundColor Cyan
