@@ -766,6 +766,47 @@ describe('emerging-stock reports without share fields (PB8)', () => {
     });
 });
 
+describe('持倉讀取還沒扣掉成交（上游 stock-holdings；玉山只標示、不減股數）', () => {
+    const held = (quantity: number) => [{ id: 1, code: '2884', direction: 'Buy', quantity, price: 25, last_price: 25, pnl: 0, yd_quantity: quantity, cond: 'Cash' }];
+    const read = () => act(async () => { vi.setSystemTime(Date.now() + 1); await vi.advanceTimersByTimeAsync(2000); await store.refreshTradingState('positions'); });
+    const shown = () => store.getTradingState().positions.map(p => [p.quantity, p.doubtful ?? 0]);
+    const sell = (n: string, over: Record<string, unknown> = {}) => emit(mat(n, 1, { buy_sell: 'S', ord_no: 'S0001', ts: new Date(Date.now()).toISOString(), ...over }));
+    beforeEach(async () => {
+        mocks.trades.mockResolvedValue([row(), row({ ord_no: 'S0001', buy_sell: 'S', org_qty: 2, org_qty_share: 2000 })]);
+        await act(async () => { vi.advanceTimersByTime(1600); await store.refreshTradingState(); });
+        // 基準：兩次相同的讀取（間隔 5 秒以上）
+        mocks.positions.mockResolvedValue(held(3000));
+        for (let i = 0; i < 3; i++) { await read(); await idle(); }
+    });
+
+    it('券商還回舊股數：照券商顯示並標示，新股數一到就解除', async () => {
+        await sell('S1');
+        await read();
+        expect(shown()).toEqual([[3000, 1000]]);
+        mocks.positions.mockResolvedValue(held(2000));
+        await read();
+        expect(shown()).toEqual([[2000, 0]]);
+    });
+
+    it('同一委託兩筆「已含在快照」的成交各記一次', async () => {
+        await sell('S1', { esun_covered_by_snapshot: true });
+        await sell('S2', { esun_covered_by_snapshot: true });
+        await read();
+        expect(shown()).toEqual([[3000, 2000]]);
+    });
+
+    it('補讀失敗、下一次已排好時不提出查詢失敗；再失敗才提出', async () => {
+        await sell('S1');
+        await read();
+        mocks.positions.mockRejectedValue(new Error('AGR0003'));
+        await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+        expect(reasons('positions')).not.toContain('query-failed');
+        expect(shown()).toEqual([[3000, 1000]]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+        expect(reasons('positions')).toContain('query-failed');
+    });
+});
+
 describe('SinoPac simulation ↔ production switch', () => {
     it('keeps the E.SUN orders and positions: their environment is in the account key', async () => {
         const info = await import('../server-info-store');

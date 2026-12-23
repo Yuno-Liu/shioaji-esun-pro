@@ -58,7 +58,7 @@ const opt = { ...stock, code: 'TXO22400L6', name: '臺指選擇權', exchange: '
 const ind = { ...stock, code: '001', name: '加權指數', security_type: 'IND', day_trade: '' } as ContractInfo;
 
 const creditRow = (code: string, over: Record<string, number> = {}) => ({
-    stock_id: code, system: 'HE', update_time: '2026-11-06 08:00:00',
+    stock_id: code, system: 'ALL', update_time: '2026-11-06 08:00:00',
     margin_unit: 4000, short_unit: 3000, margin_loan_ratio: 60, short_margin_ratio: 90, ...over,
 });
 

@@ -120,7 +120,9 @@ function SourceSection({ short, contract }: { short: ChipEntry<ShortSource>; con
             <dl className={styles.grid}>
                 <Item
                     label='可借券源'
-                    value={pending ?? (num(src?.short_stock_source) === null ? '—' : fmtInt(src!.short_stock_source))}
+                    value={pending ?? (num(src?.short_stock_source) === null ? '—'
+                        // 讀不到時伺服器也回 0（上游 chips-card）：不寫成確定沒有券源
+                        : num(src?.short_stock_source) === 0 ? '0（或沒有查到）' : fmtInt(src!.short_stock_source))}
                     testId='trade-chips-source'
                 />
                 <Item label='融資餘額' value={unitText(contract.margin_trading_balance)} testId='trade-chips-margin-balance' />

@@ -136,8 +136,9 @@ describe.each([
     });
 
     it.each<[Kind, string, Record<string, unknown>]>([
-        ['price', '全部成交', { status: 'Filled', deal_quantity: 4 }],
-        ['qty', '全部成交', { status: 'Filled', deal_quantity: 4 }],
+        ['price', '成交 4／5，其餘已取消', { status: 'Filled', deal_quantity: 4 }],
+        ['qty', '成交 4／5，其餘已取消', { status: 'Filled', deal_quantity: 4 }],
+        ['price', '全部成交', { status: 'Filled', deal_quantity: 5, cancel_quantity: 0 }],
         ['price', '已取消', { status: 'Cancelled', cancel_quantity: 5 }],
         ['qty', '已取消', { status: 'Cancelled', cancel_quantity: 5 }],
     ])('%s 期間委託%s：不說成已生效', async (kind, status, ended) => {

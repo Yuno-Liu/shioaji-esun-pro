@@ -159,6 +159,7 @@ export const POSITIONS_TEXT = {
     badQuantity: '持倉數量或方向不明，未送出委託',
     reconciling: '此持倉待對帳，請先更新持倉再平倉；未送出委託',
     reconcileTag: '待對帳',
+    doubtful: '持倉可能還沒扣掉剛才的成交，平倉前請先核對數量',
     noContract: '商品資料（含漲跌停價）尚未載入，暫時無法平倉',
     contractMismatch: '商品與持倉帳戶市場不符，未送出委託',
     warrantOddLot: '權證沒有零股，未滿一張的部分無法平倉，未送出委託',
@@ -329,6 +330,8 @@ export async function executeClose(plan: ClosePlan): Promise<void> {
  */
 export function batchSelectReason(p: AccountedPosition, contract: ContractInfo | undefined): string | null {
     if (!isStockPosition(p) && contract?.security_type === 'OPT') return POSITIONS_TEXT.batchOption;
+    // 股數可能還沒扣掉剛才的成交（上游 stock-holdings）：單筆平倉照桌面只提醒，批次不列入
+    if (p.doubtful) return POSITIONS_TEXT.doubtful;
     const plan = closePlanFor(p, contract);
     return typeof plan === 'string' ? plan : null;
 }
@@ -684,6 +687,7 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
             </div>}
             {sel?.reason && <p className={styles.selectReason} data-testid='position-select-reason'>{sel.reason}</p>}
             {p.reconcileReason && <p className={styles.reconcileNote} data-testid='position-reconcile'>{POSITIONS_TEXT.reconcileTag}：{p.reconcileReason}。更新持倉後才能平倉</p>}
+            {!p.reconcileReason && p.doubtful && <p className={styles.reconcileNote} data-testid='position-doubtful'>{POSITIONS_TEXT.reconcileTag}：{POSITIONS_TEXT.doubtful}</p>}
             <div className={styles.rowMeta}>
                 <RouteBadge account={p.account} row />
                 {p.account && <span>{mobileAccountLabel(p.account, priv)}</span>}
@@ -912,7 +916,7 @@ function PositionCompactRow({ p, privMoney, rp, open, onToggle, detail, select, 
                     <span className={styles.compactMeta}>
                         {name && <span className={styles.compactCode}>{p.code}</span>}
                         <span className={`${styles.tag} ${styles.compactTag}`}>{positionCondText(p, contract)}</span>
-                        {p.reconcileReason && <span className={`${styles.tag} ${styles.compactTag}`} data-testid='position-compact-reconcile'>{POSITIONS_TEXT.reconcileTag}</span>}
+                        {(p.reconcileReason || p.doubtful) && <span className={`${styles.tag} ${styles.compactTag}`} data-testid='position-compact-reconcile'>{POSITIONS_TEXT.reconcileTag}</span>}
                         <span className={styles.compactSide[p.direction === 'Buy' ? 'long' : 'short']} data-testid='position-compact-qty'>
                             {sideText(p.direction)} {maskMoney(positionQtyText(p), privMoney)}
                         </span>
@@ -1016,6 +1020,7 @@ function CloseSheet({ position, gate, gateProblem, busy, feedback, privMoney, on
                 </GroupedSection>
                 <p className={styles.sheetText}>按「繼續」後會出現確認面板，滑動確認後才會送出；確認只出現一次。</p>
                 <CondCloseNote code={position?.code} />
+                {!problem && position?.doubtful && <InlineNote tone='warn' role='status' testId='position-close-doubtful'>{POSITIONS_TEXT.doubtful}</InlineNote>}
                 {problem && <InlineNote tone='warn' role='alert' testId='position-close-problem'>{problem}</InlineNote>}
                 <ResumeGateNote gate={gate} disabled={busy} showReason={false} testId='position-close-stale' />
                 <SheetFooter>

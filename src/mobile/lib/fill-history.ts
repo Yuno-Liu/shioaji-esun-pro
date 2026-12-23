@@ -27,6 +27,7 @@
 
 import type { EsunTransactionDetail } from '../../lib/esun';
 import { isOddLot } from '../../lib/odd-lot';
+import { bookNo } from '../../lib/shared-order';
 import { stockFeeBreakdown, type TradingCostSettings } from '../../lib/trading-cost-settings';
 import { priceCents, stockSellTax } from '../../lib/utils/contract-cost';
 import { sellTaxRate } from './day-trade-tax';
@@ -185,7 +186,7 @@ export function fromSinopacDeals(rows: readonly DealRow[], opts: SinopacFillOpti
             // 信用交易的交割金額牽涉融資金額與保證金（融券賣出是扣保證金，不是收款），永豐沒有資料 → 不估算
             net: creditLabel ? null : derivedNet(action, amount, fee, tax, 0),
             realizedPnl: null,
-            orderNo: String(trade.order.ordno || trade.order.id || ''),
+            orderNo: bookNo(trade.order) || String(trade.order.id || ''),
             estimated: true,
         });
     }

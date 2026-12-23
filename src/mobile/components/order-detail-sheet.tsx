@@ -19,7 +19,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
 import { usePrivacyMode } from '../../lib/privacy';
-import { isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
+import { bookNo, isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { canReleaseOrder, releaseUnconfirmedOrder, useTradingState } from '../../lib/trading-state';
 import type { AccountedTrade, Trade } from '../../lib/types/order';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
@@ -185,7 +185,7 @@ function DetailBody({ trade, working, releasable, onClose }: {
                 {field('帳戶', `${route ? routeBadgeText(route) : '帳戶未知'}${account ? ` · ${mobileAccountLabel(account, priv)}` : ''}`, 'detail-account')}
                 {field('委託時間', orderTime || '—', 'detail-order-time')}
                 {field('最後成交', lastDealText, 'detail-last-deal')}
-                {field('書號', trade.order.ordno || '—', 'detail-ordno')}
+                {field('書號', bookNo(trade.order) || '—', 'detail-ordno')}
                 {field('序號', trade.order.seqno || '—', 'detail-seqno')}
                 {message && field('訊息', <span className={styles.msg}>{message}</span>, 'detail-msg')}
             </GroupedSection>
