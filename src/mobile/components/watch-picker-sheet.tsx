@@ -19,7 +19,7 @@ import { useEffect, useState } from 'react';
 import { addWatchlistContracts, removeWatchlistContracts, type ServerWatchlist } from '../../lib/shioaji';
 import { notify } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
-import { watchlistDoubt } from '../../lib/watchlist-confirm';
+import { sameMember, watchlistDoubt, WatchlistWriteError } from '../../lib/watchlist-confirm';
 import { emitWatchlistChanged } from '../../lib/watchlist-sync';
 import { rowKeyOf } from '../lib/product-key';
 import { orderLists } from '../lib/watch-list-order';
@@ -73,7 +73,8 @@ export async function applyWatchPicks(
                     if (await wl.removeSymbol(key) === false) throw new Error('與伺服器同步時發生錯誤');
                 }
             } else if (c.add) {
-                await addWatchlistContracts(c.list.id, [contract]);
+                // 回應的清單 id 對、內容卻沒有這檔：不能回報「已加入」
+                if (!(await addWatchlistContracts(c.list.id, [contract])).contracts.some(x => sameMember(x, contract))) throw new WatchlistWriteError('unconfirmed', '伺服器沒有加入這檔商品');
             } else {
                 await removeWatchlistContracts(c.list.id, [contract]);
             }

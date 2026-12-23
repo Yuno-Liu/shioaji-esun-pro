@@ -12,6 +12,8 @@
 // 融資融券與券源顯示資料時間（每檔每天只讀一次，早上的數字整天沿用）；下單時券商端會重新查詢，以下單當下為準。
 
 import { useRef, type RefObject } from 'react';
+import { useReloadAfterQuotaReset } from '../../../lib/quote-quota';
+import { InlineNote } from '../../ui/inline-note';
 import { creditStatus, type CreditCond, type CreditEnquire } from '../../../lib/credit-eligibility';
 import type { ContractInfo } from '../../../lib/types/contract';
 import {
@@ -67,7 +69,8 @@ export function creditAbilityText(row: CreditEnquire | undefined, cond: CreditCo
         ratio === 0 ? `${margin ? '融資' : '融券'}成數為 0` : null,
         num(margin ? row?.margin_unit : row?.short_unit) === 0 ? `${margin ? '融資' : '融券'}單位為 0` : null,
     ].filter(Boolean).join('、');
-    return { text: `${margin ? '停資' : '停券'}（${reasons}）`, tone: 'warn' };
+    // 讀不到時伺服器也回 0（上游 chips-card）：不寫成確定停資、停券
+    return { text: `可能${margin ? '停資' : '停券'}（${reasons}，或沒有查到）`, tone: 'warn' };
 }
 
 /** 'YYYY-MM-DD HH:MM:SS' → 'MM/DD HH:MM'；無法辨識時原樣，沒有時 null */
@@ -174,6 +177,8 @@ export function TradeChipsSheet({ open, onClose, contract, punished }: TradeChip
     const stock = showsCredit(st);
     const chips = useTradeChips(contract, open && stock);
     const punish = punishText(punished);
+    const quota = [chips.credit, chips.short].map(e => (e.status === 'failed' ? e.quota : undefined)).find(Boolean);
+    useReloadAfterQuotaReset(open ? quota : undefined, () => retryTradeChips(contract));
     const creditHeadingRef = useRef<HTMLHeadingElement | null>(null);
     return (
         <BottomSheet open={open} onClose={onClose} title='籌碼與當沖' testId='trade-chips-sheet' detent='large'>
@@ -183,6 +188,7 @@ export function TradeChipsSheet({ open, onClose, contract, punished }: TradeChip
                     <>
                         <CreditSection credit={chips.credit} headingRef={creditHeadingRef} />
                         <SourceSection short={chips.short} contract={contract} />
+                        {quota && <InlineNote tone='warn' role='status' testId='trade-chips-quota'>{quota}</InlineNote>}
                         {(chips.credit.status === 'failed' || chips.short.status === 'failed') && (
                             <button
                                 type='button'

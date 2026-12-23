@@ -5,13 +5,14 @@
 // - credit_enquire（lib/credit-eligibility 的 loadCreditEnquire，與下單面板共用成功快取）與
 //   POST /api/v1/data/short_stock_sources 各自以「伺服器＋交易所＋代碼＋台北日期」（creditEnquireKey）為鍵，
 //   每檔每個交易日最多各讀 1 次：成功與失敗都記住到當天結束，失敗不自動重試（不形成請求風暴）；
-//   換商品或過了台北午夜才是新的鍵。失敗後只有使用者在面板按［重新查詢］（retryTradeChips）才重讀失敗的那一項，
+//   換商品或過了台北午夜才是新的鍵。失敗後使用者按［重新查詢］，或流量用完後恢復時（一次），才重讀失敗的那一項（retryTradeChips），
 //   成功或讀取中的不動。
 // - 模組層快取：關閉面板、換頁再回來都不重讀。
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { apiPost } from '../../lib/api';
 import { creditEnquireKey, loadCreditEnquire, type CreditEnquire } from '../../lib/credit-eligibility';
+import { checkQuoteQuota, quotaUsedText } from '../../lib/quote-quota';
 import type { ContractBase } from '../../lib/types/contract';
 
 export const SHORT_SOURCES_PATH = '/api/v1/data/short_stock_sources';
@@ -26,7 +27,8 @@ export type ChipEntry<T> =
     | { status: 'idle' }
     | { status: 'loading' }
     | { status: 'ok'; value: T | undefined }
-    | { status: 'failed' };
+    /** quota：查詢流量用完的說明（恢復後面板自動重查） */
+    | { status: 'failed'; quota?: string };
 
 type ChipsContract = Pick<ContractBase, 'code' | 'security_type' | 'exchange'>;
 
@@ -61,9 +63,12 @@ function ensure<T>(key: string, load: () => Promise<T | undefined>): void {
     } catch {
         p = Promise.reject(new Error('load failed'));
     }
+    const finish = (entry: ChipEntry<T>) => { entries.set(key, entry); emit(); };
+    // 流量用完時伺服器回空的或失敗：查不到才問一次流量（lib/quote-quota 共用短期結果），用完就說明原因
+    const ended = async (entry: ChipEntry<T>) => finish(await checkQuoteQuota() === 'used' ? { status: 'failed', quota: quotaUsedText() } : entry);
     p.then(
-        value => { entries.set(key, { status: 'ok', value }); emit(); },
-        () => { entries.set(key, { status: 'failed' }); emit(); },
+        value => (value === undefined ? ended({ status: 'ok', value }) : finish({ status: 'ok', value })),
+        () => ended({ status: 'failed' }),
     );
 }
 
@@ -80,21 +85,24 @@ function loadShortSource(contract: ChipsContract): Promise<ShortSource | undefin
 }
 
 /** 讀取（若今天還沒讀過）；非股票不讀 */
-export function ensureTradeChips(contract: ChipsContract): void {
+export function ensureTradeChips(contract: ChipsContract, fresh = false): void {
     if (contract.security_type !== 'STK') return;
     const keys = chipsKeys(contract);
-    ensure<CreditEnquire>(keys.credit, () => loadCreditEnquire(contract));
+    ensure<CreditEnquire>(keys.credit, () => loadCreditEnquire(contract, { fresh }));
     ensure<ShortSource>(keys.short, () => loadShortSource(contract));
 }
 
-/** 使用者按［重新查詢］：只清除這一檔今天「失敗」的項目再讀一次（每次都要使用者操作，不自動重試） */
+/**
+ * 重新查詢：只清除這一檔今天「失敗」的項目再讀一次。由使用者按［重新查詢］，或流量恢復後面板自動做一次。
+ * 流量用完時的空結果會留在 lib/credit-eligibility 的當日快取，所以重查時不用快取。
+ */
 export function retryTradeChips(contract: ChipsContract): void {
     if (contract.security_type !== 'STK') return;
     const keys = chipsKeys(contract);
     for (const key of [keys.credit, keys.short]) {
         if (entries.get(key)?.status === 'failed') entries.delete(key);
     }
-    ensureTradeChips(contract);
+    ensureTradeChips(contract, true);
 }
 
 function subscribe(listener: () => void): () => void {

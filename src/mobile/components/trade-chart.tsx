@@ -89,6 +89,8 @@ import {
 import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
+import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
+import { requestWindowSnapshot } from '../../lib/window-snapshot';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { resumeLinked } from '../lib/resume-gate';
 import { nextChartHistoryRevision } from '../../lib/chart-history';
@@ -114,7 +116,7 @@ import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
 import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
-import { contractForWindow, dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, priceLinesKey, type PriceLineSpec } from '../lib/chart-model';
+import { contractForWindow, dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, linesForWindow, priceLinesKey, type ChartWindow, type PriceLineSpec } from '../lib/chart-model';
 import { capBars, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
     indicatorLabel,
@@ -352,15 +354,24 @@ function baselineOptions(price: number, c: ChartColors) {
 }
 
 export function TradeChart({ code, contract: listed, period, lines: givenLines, onPeriodChange, usExtended = false }: TradeChartProps) {
-    /** 選擇權走勢目前畫的時段（台北牆鐘秒數）：漲跌停與參考價跟著圖上的時段，不是現在幾點 */
-    const [optionWindow, setOptionWindow] = useState<number | null>(null);
+    /** 走勢目前畫的時段（台北牆鐘秒數）：漲跌停與參考價跟著圖上的時段，不是現在幾點 */
+    const [chartWindow, setChartWindow] = useState<ChartWindow | null>(null);
     const { known: valuesKnown } = useSessionValues(listed);
+    const drawn = period === 'line' && listed.region !== 'US' ? chartWindow : null;
+    const snapshot = useSyncExternalStore(subscribeMarketSnapshots, () => (drawn ? getMarketSnapshot(listed) : undefined));
+    const indexQuote = useQuote(listed.security_type === 'IND' ? code : null, { narrow: true })?.index;
+    const forWindow = contractForWindow(listed, drawn, { snapshot, index: indexQuote });
+    // 快照、報價每次更新都會重算：值沒變就沿用同一個物件，圖不重畫
     const contract = useMemo(
-        () => contractForWindow(listed, period === 'line' ? optionWindow : null),
-        [listed, period, optionWindow, valuesKnown], // eslint-disable-line react-hooks/exhaustive-deps
+        () => forWindow,
+        [listed, valuesKnown, forWindow.reference, forWindow.limit_up, forWindow.limit_down], // eslint-disable-line react-hooks/exhaustive-deps
     );
-    const hideReference = contract.security_type === 'OPT' && !(contract.reference > 0);
-    const lines = useMemo(() => (hideReference ? givenLines.filter(l => l.kind !== 'reference') : givenLines), [givenLines, hideReference]);
+    const lines = useMemo(() => (contract === listed ? givenLines : linesForWindow(givenLines, contract)), [givenLines, contract, listed]);
+    // 手上的快照比圖上的時段舊：補查一次（同一商品同一時段只查一次，lib/window-snapshot）
+    const refMissing = !!drawn && listed.security_type !== 'OPT' && !(contract.reference > 0);
+    useEffect(() => {
+        if (refMissing && drawn) requestWindowSnapshot(listed, drawn.start);
+    }, [refMissing, drawn, listed]);
     const theme = useThemeSettings();
     const themeK = themeKey(theme);
     const colors = useMemo(() => getChartColors(theme), [themeK]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1231,7 +1242,10 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             axisSeries.setData(pts);
             axisStart = win.start;
         };
-        const noteWindow = () => { if (ct.security_type === 'OPT') setOptionWindow(win?.start ?? null); };
+        const noteWindow = () => {
+            const next = win;
+            if (!mk.us) setChartWindow(old => (old?.start === next?.start && old?.end === next?.end ? old : next));
+        };
         noteWindow();
         /** 走勢：可見範圍＝整個時段（含右側未到的空白） */
         const fitSession = () => {
@@ -1663,17 +1677,12 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
     // 走勢的參考價基準線：合約資訊晚到或更新時套用，不必重建圖表（美股的基準線在圖表 effect 內依時段交易日決定）
     useEffect(() => {
         if (!isLine || us || !mainRef.current) return;
-        // 選擇權換到夜盤的圖：沒有參考價，改中性色；換回日盤再上色
-        if (secType === 'OPT') {
-            mainRef.current.applyOptions(baselineOptions(reference, colorsRef.current));
-            return;
-        }
-        if (!(reference > 0)) return;
-        mainRef.current.applyOptions({ baseValue: { type: 'price', price: reference } });
+        // 圖上的時段沒有參考價（選擇權夜盤、合約已換成別天的值）：改中性色；知道了再上色
+        mainRef.current.applyOptions(baselineOptions(reference, colorsRef.current));
     }, [isLine, reference, chartGen]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 指數沒有 tick 串流：用 quote_idx 更新最後一根
-    const index = useQuote(secType === 'IND' ? code : null, { narrow: true })?.index;
+    const index = indexQuote;
     indexRef.current = index;
     useEffect(() => {
         if (!index) return;
