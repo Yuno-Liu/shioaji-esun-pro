@@ -363,5 +363,8 @@ describe('contractForWindow（上游 #659）', () => {
         const lines = [line('reference', 100), line('limit-up', 110), line('limit-down', 90), line('cost', 98)];
         expect(linesForWindow(lines, { reference: 95, limit_up: 0, limit_down: 0 }).map(l => [l.kind, l.price])).toEqual([['reference', 95], ['cost', 98]]);
         expect(linesForWindow(lines, stk)).toEqual(lines);
+        // 指數：合約沒有參考價，報價才有
+        expect(linesForWindow([line('cost', 98)], { reference: 23000.5, limit_up: 0, limit_down: 0 }).map(l => [l.kind, l.price])).toEqual([['reference', 23000.5], ['cost', 98]]);
+        expect(linesForWindow([line('cost', 98)], { reference: 0, limit_up: 0, limit_down: 0 })).toHaveLength(1);
     });
 });

@@ -136,14 +136,15 @@ export function contractForWindow(contract: ContractInfo, win: ChartWindow | nul
     return { ...contract, limit_up: v.up, limit_down: v.down, reference };
 }
 
-/** 水平線換成圖上那個時段的參考價與漲跌停；不知道的那條不畫 */
+/** 水平線換成圖上那個時段的參考價與漲跌停；不知道的那條不畫。合約沒有參考價、報價才有（指數）時補上參考線 */
 export function linesForWindow(lines: readonly PriceLineSpec[], contract: Pick<ContractInfo, 'reference' | 'limit_up' | 'limit_down'>): PriceLineSpec[] {
     const own: Partial<Record<PriceLineKind, number>> = { reference: contract.reference, 'limit-up': contract.limit_up, 'limit-down': contract.limit_down };
-    return lines.flatMap(l => {
+    const mapped = lines.flatMap(l => {
         const price = own[l.kind];
         if (price === undefined || price === l.price) return [l];
         return price > 0 ? [{ ...l, price }] : [];
     });
+    return mapped.some(l => l.kind === 'reference') ? mapped : [...referenceLines(contract), ...mapped];
 }
 
 /** 參考價（平盤）線 */
