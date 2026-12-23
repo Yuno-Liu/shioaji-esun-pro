@@ -4,6 +4,7 @@
 
 const FORK_OWNED = [
     /^src\/mobile\//,
+    /^src\/cond\//,
     /^src\/lib\/esun\//,
     /^src\/components\/(?:esun|header-env-menu|header-symbol-search|order-routing-badge|trading-cost-settings)/,
 ];
@@ -22,6 +23,8 @@ export const FORK_ORDER_CALLS: Readonly<Record<string, Readonly<Record<string, n
         'src/mobile/routes/positions-page.tsx': 4,
     },
     '刪單、改單函式': {
+        // 伺服器端條件單：只是 effect 的型別名稱，不是呼叫
+        'src/cond/core/model.ts': 1,
         'src/lib/esun/adapter.ts': 1,
         'src/lib/esun/dispatch.ts': 3,
         'src/lib/esun/http-driver.ts': 2,
