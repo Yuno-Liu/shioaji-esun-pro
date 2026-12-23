@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ApiRequest, ApiResponse, ApiRoute, PlanInput, PlanView } from '../core/model';
-import { createFakeCore, priceInput } from '../testing/fake-core';
+import type { ApiRequest, ApiResponse, ApiRoute, PlanInput, PlanView, WarningCode } from '../core/model';
 import { SECRETS } from '../testing/fake-sidecar';
-import { ACCOUNT_KEY, Rig, TOKEN, type Reply, type RigOptions } from '../testing/rig';
-import { ROUTES } from './http-api';
+import { core } from '../core/index';
+import { ACCOUNT_KEY, priceInput, Rig, TOKEN, type Reply, type RigOptions } from '../testing/rig';
+import { GUARDED, ROUTES } from './http-api';
 
 let rig: Rig;
 const start = async (options: RigOptions = {}) => {
@@ -30,6 +30,8 @@ const HEX = 'a'.repeat(64);
 const CLIENT = `desktop-${'0'.repeat(32)}`;
 const MOBILE = `mobile-${'1'.repeat(32)}`;
 const input = (over: Partial<Parameters<typeof priceInput>[0]> = {}): PlanInput => priceInput({ accountKey: ACCOUNT_KEY, ...over });
+/** 限價單一定會有的提醒 */
+const ACK: WarningCode[] = ['limitMayNotFill'];
 /** 每個 POST 路徑的合法內容 */
 const BODIES: Partial<Record<ApiRoute, unknown>> = {
     'POST /cond/v1/drafts': { requestId: 'r1', plans: [input()], group: 'none', replaces: null },
@@ -43,12 +45,12 @@ const BODIES: Partial<Record<ApiRoute, unknown>> = {
     'POST /cond/v1/plans/:id/cancel-order': { intentKey: 'x#1#1' },
     'POST /cond/v1/pause-all': { reason: 'userPaused' },
     'POST /cond/v1/resume-all': { rev: 0 },
-    'POST /cond/v1/leases': { clientId: CLIENT, label: '桌面', locked: false, exits: null },
+    'POST /cond/v1/leases': { clientId: CLIENT, label: '桌面', locked: false, entryBlocked: false, exits: null },
     'POST /cond/v1/browsers/:id/dismiss': {},
 };
-const routes = Object.keys(ROUTES) as ApiRoute[];
+const routes = [...ROUTES];
 const posts = routes.filter(r => r.startsWith('POST'));
-const guardedRoutes = routes.filter(r => ROUTES[r].guarded);
+const guardedRoutes = routes.filter(r => GUARDED.has(r));
 const code = (r: Reply) => [r.status, r.json.error?.code, r.json.error?.field].filter(v => v !== undefined);
 
 async function hit(route: ApiRoute, options: { id?: string; headers?: Record<string, string>; body?: unknown; query?: string } = {}): Promise<Reply> {
@@ -158,7 +160,7 @@ describe('草稿與啟用', () => {
     it('重複啟用只建立一次', async () => {
         await start();
         const d = await draft();
-        const body = { digest: d.digest, acknowledged: [] };
+        const body = { digest: d.digest, acknowledged: ACK };
         const [a, b] = await Promise.all([ok('POST /cond/v1/drafts/:id/arm', d.draftId, body), ok('POST /cond/v1/drafts/:id/arm', d.draftId, body)]);
         expect(b.planIds).toEqual(a.planIds);
         expect((await ok('GET /cond/v1/plans', '')).plans).toHaveLength(1);
@@ -177,8 +179,8 @@ describe('草稿與啟用', () => {
     it('警告要逐項勾選；預覽後才出現的警告要重新確認', async () => {
         await start();
         const now = await draft(input({ price: 1_050 }));
-        expect(now.previews[0]!.warnings).toEqual(['alreadyTrue']);
-        const send = (d: typeof now) => hit('POST /cond/v1/drafts/:id/arm', { id: d.draftId, body: { digest: d.digest, acknowledged: [] } });
+        expect(now.previews[0]!.warnings).toEqual(['alreadyTrue', 'limitMayNotFill']);
+        const send = (d: typeof now) => hit('POST /cond/v1/drafts/:id/arm', { id: d.draftId, body: { digest: d.digest, acknowledged: ACK } });
         const missing = await send(now);
         expect(code(missing)).toEqual([400, 'INVALID_INPUT', 'acknowledged']);
         expect(missing.json.error).toMatchObject({ detail: { warning: 'alreadyTrue' } });
@@ -189,14 +191,16 @@ describe('草稿與啟用', () => {
     });
 
     it.each<[string, () => unknown, (string | number)[]]>([
-        ['帳戶不存在', () => input({ accountKey: 'f'.repeat(32) }), [400, 'INVALID_INPUT', 'plans.0.accountKey']],
-        ['商品不存在', () => input({ code: '9999' }), [400, 'INVALID_INPUT', 'plans.0.contract.code']],
-        ['超過張數上限', () => input({ quantity: 1_000 }), [422, 'LIMIT_EXCEEDED', 'plans.0.action.quantity']],
-        ['數量不是整數', () => ({ ...input(), action: { ...input().action, quantity: 1.5 } }), [400, 'INVALID_INPUT', 'plans.0.action.quantity']],
-        ['巢狀的未知欄位', () => ({ ...input(), action: { ...input().action, note: 'x' } }), [400, 'INVALID_INPUT', 'plans.0.action.note']],
-        ['不認得的條件', () => ({ ...input(), rule: { all: [{ ...input().rule.all[0], kind: 'magic' }] } }), [400, 'INVALID_INPUT', 'plans.0.rule.all.0.kind']],
-        ['沒有條件', () => ({ ...input(), rule: { all: [] } }), [400, 'INVALID_INPUT', 'plans.0.rule.all']],
-        ['備註過長', () => ({ ...input(), note: 'x'.repeat(201) }), [400, 'INVALID_INPUT', 'plans.0.note']],
+        ['處置股', () => { rig.sidecar.stock('6789', 1_000, { disposition: 5 }); return input({ code: '6789' }); }, [422, 'FEATURE_NOT_ENABLED', 'plans[0].contract.code']],
+        ['一張不是 1,000 股', () => { rig.sidecar.stock('8201', 1_000, { unit: 100 }); return input({ code: '8201' }); }, [422, 'FEATURE_NOT_ENABLED', 'plans[0].contract.code']],
+        ['帳戶不存在', () => input({ accountKey: 'f'.repeat(32) }), [400, 'INVALID_INPUT', 'plans[0].accountKey']],
+        ['商品不存在', () => input({ code: '9999' }), [400, 'INVALID_INPUT', 'plans[0].contract.code']],
+        ['超過張數上限', () => input({ quantity: 1_000 }), [422, 'LIMIT_EXCEEDED', 'plans[0].action.quantity']],
+        ['數量不是整數', () => ({ ...input(), action: { ...input().action, quantity: 1.5 } }), [400, 'INVALID_INPUT', 'plans[0].action.quantity']],
+        ['巢狀的未知欄位', () => ({ ...input(), action: { ...input().action, note: 'x' } }), [400, 'INVALID_INPUT', 'plans[0].action.note']],
+        ['不認得的條件', () => ({ ...input(), rule: { all: [{ ...input().rule.all[0], kind: 'magic' }] } }), [400, 'INVALID_INPUT', 'plans[0].rule.all[0].kind']],
+        ['沒有條件', () => ({ ...input(), rule: { all: [] } }), [400, 'INVALID_INPUT', 'plans[0].rule.all']],
+        ['備註過長', () => ({ ...input(), note: 'x'.repeat(201) }), [400, 'INVALID_INPUT', 'plans[0].note']],
     ])('%s', async (_n, plan, expected) => {
         await start();
         expect(code(await hit('POST /cond/v1/drafts', { body: { requestId: 'r', plans: [plan()], group: 'none', replaces: null } }))).toEqual(expected);
@@ -242,7 +246,7 @@ describe('查詢', () => {
         const { plan } = await arm();
         await ok('POST /cond/v1/plans/:id/pause', plan.id, { rev: rev(plan.id) });
         const first = (await hit('GET /cond/v1/events')).json as unknown as ApiResponse<'GET /cond/v1/events'>;
-        expect(first.events.at(-1)).toMatchObject({ planId: plan.id, text: 'paused' });
+        expect(first.events.at(-1)).toMatchObject({ planId: plan.id, reason: 'userPaused' });
         expect((await hit('GET /cond/v1/events', { query: `?after=${first.next}` })).json).toEqual({ events: [], next: first.next });
         expect(code(await hit('GET /cond/v1/events', { query: '?after=-1' }))).toEqual([400, 'INVALID_INPUT', 'after']);
     });
@@ -281,6 +285,7 @@ describe('操作', () => {
         expect(rig.sidecar.placed).toHaveLength(0);
         expect(rig.intents(plan.id)[0]!.dispatch).toBe('notSent');
 
+        rig.sidecar.stock('2330', 1_000);
         const second = (await arm()).plan;
         const release = rig.sidecar.hold('/api/v1/order/place_order');
         await rig.trade('2330', 930);
@@ -372,7 +377,6 @@ describe('操作', () => {
     });
 
     it('未預期的錯誤：回 500 且不是已知代碼，瀏覽器才會當成結果不明', async () => {
-        const core = createFakeCore();
         await start({ core: { ...core, unprotected: () => { throw new Error('1234567 內部訊息'); } } as typeof core });
         await ok('POST /cond/v1/pause-all', '', { reason: 'userPaused' });
         const r = await hit('GET /cond/v1/status');
@@ -383,7 +387,7 @@ describe('操作', () => {
 
 describe('瀏覽器回報', () => {
     const lease = (clientId: string, exits: ApiRequest<'POST /cond/v1/leases'>['exits']) =>
-        ok('POST /cond/v1/leases', '', { clientId, label: '頁面', locked: false, exits });
+        ok('POST /cond/v1/leases', '', { clientId, label: '頁面', locked: false, entryBlocked: false, exits });
     const trigger = { id: 't1', source: 'trigger' as const, env: 'simulation' as const, accountKey: ACCOUNT_KEY, code: '2330', side: 'Sell' as const, lot: null, cond: null };
 
     it('桌面有同一部位的停損：條件暫停；手機回 null 不清掉桌面的摘要', async () => {
@@ -403,12 +407,12 @@ describe('瀏覽器回報', () => {
     it('clientId 格式與數量上限；有停損停利的不自動清掉', async () => {
         await start();
         for (const clientId of ['x', 'desktop-1', `tablet-${'0'.repeat(32)}`, `desktop-${'G'.repeat(32)}`]) {
-            expect(code(await hit('POST /cond/v1/leases', { body: { clientId, label: '', locked: false, exits: null } }))).toEqual([400, 'INVALID_INPUT', 'clientId']);
+            expect(code(await hit('POST /cond/v1/leases', { body: { clientId, label: '', locked: false, entryBlocked: false, exits: null } }))).toEqual([400, 'INVALID_INPUT', 'clientId']);
         }
         const name = (i: number) => `mobile-${i.toString(16).padStart(32, '0')}`;
         await lease(CLIENT, [trigger]);
         for (let i = 0; i < 49; i++) await lease(name(i), null);
-        expect(code(await hit('POST /cond/v1/leases', { body: { clientId: name(99), label: '', locked: false, exits: null } }))).toEqual([422, 'LIMIT_EXCEEDED']);
+        expect(code(await hit('POST /cond/v1/leases', { body: { clientId: name(99), label: '', locked: false, entryBlocked: false, exits: null } }))).toEqual([422, 'LIMIT_EXCEEDED']);
         await rig.clock.advance(120_000);
         await lease(name(99), null);
         expect(Object.keys(rig.engine.host.engine.browsers)).toHaveLength(50);
@@ -418,24 +422,30 @@ describe('瀏覽器回報', () => {
 
 describe('退訂攔截', () => {
     const unsubscribe = (body: object, headers: Record<string, string> = {}) =>
-        rig.call('POST', '/api/v1/stream/unsubscribe', { body, headers: { 'X-Cond-Engine-Token': '', Host: '127.0.0.1', ...headers } });
+        rig.call('POST', '/api/v1/stream/unsubscribe', { body, headers: { Host: '127.0.0.1', ...headers } });
 
     it('監看中的不轉送，其他原樣轉送', async () => {
         await start();
         await arm();
         const kept = await unsubscribe({ security_type: 'STK', exchange: 'TSE', code: '2330', quote_type: 'Tick' });
-        expect([kept.status, kept.json]).toEqual([200, { success: true, message: '' }]);
+        // 與 sidecar 自己的回應完全相同
+        const reply = (code: string) => ({
+            success: true, message: 'Unsubscription successful',
+            subscription: { security_type: 'STK', exchange: 'TSE', code, target_code: null, quote_type: 'Tick', intraday_odd: false },
+        });
+        expect([kept.status, kept.json]).toEqual([200, reply('2330')]);
         expect(rig.sidecar.count('/api/v1/stream/unsubscribe')).toBe(0);
         expect(rig.sidecar.subscriptions.has('2330|Tick')).toBe(true);
-        const passed = await unsubscribe({ code: '2454', quote_type: 'Tick', intraday_odd: false });
-        expect([passed.status, passed.json]).toEqual([200, { success: true, message: 'from sidecar' }]);
-        expect(rig.sidecar.requests.at(-1)).toMatchObject({ path: '/api/v1/stream/unsubscribe', body: { code: '2454', quote_type: 'Tick', intraday_odd: false } });
+        const passed = await unsubscribe({ security_type: 'STK', exchange: 'TSE', code: '2454', quote_type: 'Tick', intraday_odd: false });
+        expect([passed.status, passed.json]).toEqual([200, reply('2454')]);
+        expect(rig.sidecar.requests.at(-1)).toMatchObject({ path: '/api/v1/stream/unsubscribe', body: { security_type: 'STK', exchange: 'TSE', code: '2454', quote_type: 'Tick', intraday_odd: false } });
         await unsubscribe({ code: '2330', quote_type: 'Tick', intraday_odd: true });
         expect(rig.sidecar.count('/api/v1/stream/unsubscribe')).toBe(2);
     });
 
-    it('跨站與非 JSON 拒絕；sidecar 連不上回 502', async () => {
+    it('沒有 token、跨站與非 JSON 拒絕；sidecar 連不上回 502', async () => {
         await start();
+        expect(code(await unsubscribe({ code: '1' }, { 'X-Cond-Engine-Token': '' }))).toEqual([403, 'FORBIDDEN']);
         expect(code(await unsubscribe({ code: '1' }, { Origin: 'http://evil.example' }))).toEqual([403, 'FORBIDDEN']);
         expect(code(await unsubscribe({ code: '1' }, { 'Content-Type': 'text/plain' }))).toEqual([400, 'INVALID_INPUT', 'Content-Type']);
         await rig.sidecar.close();

@@ -18,11 +18,16 @@ export type PlaceMode =
     | 'failed200' | 'refused400' | 'unknown409' | 'notConnected503' | 'waitingRefresh500';
 
 export interface PlacedOrder { id: string; tag: string; code: string; quantity: number; price: number; body: Record<string, unknown> }
-interface StockInfo { reference: number; last: number; dayTrade: string; updateDate: string; bid: [number, number]; ask: [number, number]; suspended: boolean }
+interface StockInfo { reference: number; last: number; dayTrade: string; updateDate: string; bid: [number, number]; ask: [number, number]; suspended: boolean; unit: number; disposition: number | null }
 
 export interface FakeSidecarOptions { today: () => string; port?: number }
 
 type Json = Record<string, unknown>;
+
+const subscription = (body: Json): Json => ({
+    security_type: body.security_type, exchange: body.exchange, code: body.code, target_code: body.target_code ?? null,
+    quote_type: body.quote_type, intraday_odd: body.intraday_odd ?? false,
+});
 
 export class FakeSidecar {
     simulation = true;
@@ -32,6 +37,9 @@ export class FakeSidecar {
     /** 訂閱清單的旗標 */
     partial = false;
     unavailable = false;
+    /** 清單另外出現的項目，例如沒見過的格式 */
+    extraItems: Json[] = [];
+    pageSize = 200;
     /** 訂閱請求回成功，但實際上沒有訂到 */
     subscribeIgnored = false;
     webUp = true;
@@ -81,7 +89,7 @@ export class FakeSidecar {
 
     stock(code: string, last: number, over: Partial<StockInfo> = {}): void {
         this.stocks.set(code, {
-            reference: last, last, dayTrade: 'Yes', updateDate: this.options.today(), bid: [last - 1, 50], ask: [last + 1, 60], suspended: false, ...over,
+            reference: last, last, dayTrade: 'Yes', updateDate: this.options.today(), bid: [last - 1, 50], ask: [last + 1, 60], suspended: false, unit: 1_000, disposition: null, ...over,
         });
     }
 
@@ -197,14 +205,18 @@ export class FakeSidecar {
             return json({
                 region: 'TW', exchange: 'TSE', code, security_type: 'STK', target_code: null, name: `股票${code}`, currency: 'TWD',
                 reference: s.reference, limit_up: Math.round(s.reference * 1.1), limit_down: Math.round(s.reference * 0.9),
-                day_trade: s.dayTrade, update_date: s.updateDate, trading_suspended: s.suspended,
+                unit: s.unit, day_trade: s.dayTrade, update_date: s.updateDate, trading_suspended: s.suspended,
+                disposition_level: s.disposition === null ? 0 : 1, disposition_match_interval_min: s.disposition,
             });
         }
         switch (path) {
             case '/healthz': return json({}, this.webUp ? 200 : 503);
             case '/api/v1/info': return json({ name: 'shioaji', version: '1.8.1', simulation: this.simulation, instance_id: this.instanceId });
             case '/api/v1/health': return json(
-                { status: 'ok', last_maintenance: this.lastMaintenance, session_recovering: this.recovering }, this.recovering ? 503 : 200);
+                {
+                    status: 'ok', last_maintenance: this.lastMaintenance, next_maintenance: '2026-12-24T00:22:00Z',
+                    session_recovering: this.recovering, instance_id: this.instanceId,
+                }, this.recovering ? 503 : 200);
             case '/api/v1/auth/accounts': return json(this.accounts);
             case '/api/v1/auth/subscribe_trade': return json({ success: true });
             case '/api/v1/monitor/subscriptions': return json(this.listSubscriptions(url.searchParams));
@@ -212,15 +224,15 @@ export class FakeSidecar {
                 const key = `${String(body.code)}|${String(body.quote_type)}`;
                 this.subscribeLog.push(key);
                 if (!this.subscribeIgnored) this.subscriptions.add(key);
-                return json({ success: true, message: 'ok' });
+                return json({ success: true, message: 'Subscription successful', subscription: subscription(body) });
             }
             case '/api/v1/stream/unsubscribe':
                 this.subscriptions.delete(`${String(body.code)}|${String(body.quote_type)}`);
-                return json({ success: true, message: 'from sidecar' });
+                return json({ success: true, message: 'Unsubscription successful', subscription: subscription(body) });
             case '/api/v1/data/snapshots': return json((body.contracts as Json[]).flatMap(c => {
                 const s = this.stocks.get(String(c.code));
                 return s ? [{
-                    code: c.code, exchange: 'TSE', datetime: `${this.options.today()} 10:00:00.000`, close: s.last,
+                    code: c.code, exchange: 'TSE', datetime: `${this.options.today()}T10:00:00`, close: s.last, high: s.last, low: s.last, average_price: s.last,
                     buy_price: s.bid[0], buy_volume: s.bid[1], sell_price: s.ask[0], sell_volume: s.ask[1], total_volume: 100,
                 }] : [];
             }));
@@ -240,15 +252,18 @@ export class FakeSidecar {
     }
 
     private listSubscriptions(q: URLSearchParams): Json {
-        const all = [...this.subscriptions].map(key => {
-            const [code, type] = key.split('|');
-            return { code, quote_type: type, security_type: 'STK', intraday_odd: false };
+        const all: Json[] = [...this.subscriptions].map(key => {
+            const [symbol, quoteType] = key.split('|');
+            const type = quoteType!.toLowerCase();
+            return { type, symbol, topic: `${type === 'tick' ? 'TIC' : 'QUO'}/v1/STK/*/TSE/${symbol}`, desired: true };
         });
+        all.push(...this.extraItems);
         const offset = Number(q.get('offset') ?? 0);
         const missing = this.partial || this.unavailable;
+        const by = (type: string) => all.filter(i => i.type === type).length;
         return {
-            total: all.length, market_data: all.length, trade_accounts: 0, by_type: {}, partial: this.partial, unavailable: this.unavailable,
-            items: missing ? [] : all.slice(offset, offset + Number(q.get('limit') ?? 50)),
+            total: all.length + 1, market_data: all.length, trade_accounts: 1, matched: all.length, by_type: { bidask: by('bidask'), tick: by('tick') },
+            items: missing ? [] : all.slice(offset, offset + Math.min(this.pageSize, Number(q.get('limit') ?? 50))), partial: this.partial, unavailable: this.unavailable,
         };
     }
 

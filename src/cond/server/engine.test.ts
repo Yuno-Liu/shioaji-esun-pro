@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
-import { createFakeCore, priceInput } from '../testing/fake-core';
+import { createFakeCore } from '../testing/fake-core';
 import type { PlaceMode } from '../testing/fake-sidecar';
-import { ACCOUNT_KEY, OPEN_AT, Rig, type RigOptions } from '../testing/rig';
+import { ACCOUNT_KEY, priceInput, OPEN_AT, Rig, type RigOptions } from '../testing/rig';
 
 let rig: Rig;
 const start = async (options: RigOptions = {}) => {
@@ -40,9 +40,9 @@ describe('送單', () => {
 
     it('成交回報先到且重複：結果相同，只算一次', async () => {
         await start();
-        const plan = await rig.arm(exit({ quantity: 2 }));
+        const plan = await rig.arm(exit({ code: '2317', price: 190, quantity: 2 }));
         rig.sidecar.place = 'acceptWithEvents';
-        await fire();
+        await fire('2317', 189);
         await rig.until(() => rig.plan(plan.id).status === 'done');
         expect(rig.plan(plan.id).result).toBe('filled');
         expect(rig.intents(plan.id)[0]!.progress).toMatchObject({ filled: 2, terminal: true });
@@ -327,7 +327,7 @@ describe('競態', () => {
         await fire();
         await rig.clock.advance(1_000);
         expect(rig.sidecar.placed).toHaveLength(0);
-        expect(rig.plan(plan.id).status).toBe('armed');
+        expect(rig.plan(plan.id)).toMatchObject({ status: 'held', reason: 'webUnreachable' });
         rig.sidecar.webUp = true;
         await rig.clock.advance(5_000);
         expect(rig.engine.webReachable).toBe(true);

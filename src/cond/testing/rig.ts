@@ -5,13 +5,13 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import type { Core } from '../core/contract';
+import { core as realCore } from '../core/index';
 import type { Plan, PlanInput, SendIntent } from '../core/model';
 import { condAccountKey } from '../client/account-key';
 import { readConfig, type EngineConfig } from '../server/config';
 import { Engine } from '../server/engine';
 import { ApiServer } from '../server/http-api';
 import { createLogger } from '../server/logger';
-import { createFakeCore } from './fake-core';
 import { FakeSidecar, TEST_ACCOUNT } from './fake-sidecar';
 import { ManualClock } from './manual-clock';
 
@@ -27,6 +27,7 @@ export const quoteTime = (ms: number): { date: string; time: string } => {
 
 export interface RigOptions {
     env?: Record<string, string | undefined>;
+    /** 預設是真正的核心 */
     core?: Core;
     sendDelayMs?: number;
     at?: number;
@@ -66,7 +67,7 @@ export class Rig {
     /** 啟動一個引擎，並等到開始收行情。running: false 時只啟動、不等待 */
     async boot(over: { core?: Core; env?: Record<string, string | undefined>; sendDelayMs?: number; running?: boolean } = {}): Promise<Engine> {
         const engine = new Engine({
-            config: this.config(over.env), core: over.core ?? this.options.core ?? createFakeCore(), clock: this.clock,
+            config: this.config(over.env), core: over.core ?? this.options.core ?? realCore, clock: this.clock,
             log: createLogger(line => this.logs.push(line), () => this.clock.now()),
             sendDelayMs: over.sendDelayMs ?? this.options.sendDelayMs ?? 0, takeoverSettleMs: 0,
         });
@@ -169,4 +170,20 @@ export class Rig {
             req.end(text);
         });
     }
+}
+
+/** 測試用的最小條件：到價送出一張 */
+export function priceInput(over: { accountKey: string; code?: string; mode?: 'touchLte' | 'touchGte'; price?: number; intent?: 'entry' | 'exit'; quantity?: number; onFire?: 'send' | 'ask' }): PlanInput {
+    const contract = { securityType: 'STK' as const, exchange: 'TSE', code: over.code ?? '2330', targetCode: null, name: '' };
+    const intent = over.intent ?? 'exit';
+    return {
+        accountKey: over.accountKey, contract,
+        rule: { all: [{ id: 'a', kind: 'price', contract, params: { mode: over.mode ?? 'touchLte', price: over.price ?? 950 }, latchSec: 0 }] },
+        onFire: over.onFire ?? 'send',
+        action: {
+            side: intent === 'exit' ? 'Sell' : 'Buy', intent, lot: 'Common', quantity: over.quantity ?? 1, cond: 'Cash', daytradeShort: false,
+            price: { kind: 'limitOffset', base: 'last', ticks: 0 }, tif: 'ROD', guard: { min: null, max: null },
+        },
+        validity: { kind: 'today' }, protect: null, note: '',
+    };
 }

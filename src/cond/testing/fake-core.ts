@@ -1,13 +1,13 @@
 // src/cond/testing/fake-core.ts — fork：伺服器測試用的假核心，不是正式規則。
 //
-// 只支援「到價」條件、整張現股與單一 leg，但完整走過 contract.ts 規定的順序，
-// 讓伺服器的落盤、送單、對帳與 API 可以在真正的核心完成前測試。
+// 一般測試一律用真正的核心；這裡只給需要隔離的情況：
 // gateChecks: false 時不檢查任何閘門，用來證明伺服器自己的硬性保護單獨有效。
+// 只支援「到價」條件、整張現股與單一 leg。
 
 import type { Core, CoreResult, CoreState, Failure, PrepareFacts, StartResult } from '../core/contract';
 import type {
-    CoreCommand, CoreEffect, CoreInput, DispatchOutcome, EngineState, FeedGap, Gates, HistoryItem, JournalBody, JournalRecord, LeafResult,
-    OrderPreview, OrderProgress, OrderRow, Plan, PlanInput, PlanStatus, PlanView, PositionKey, PositionSnapshot, ReasonCode, SendIntent, WarningCode,
+    ContractRef, CoreCommand, CoreEffect, CoreInput, DispatchOutcome, EngineState, FeedGap, Gates, HistoryItem, JournalBody, JournalRecord, LeafResult,
+    OrderPreview, OrderProgress, OrderRow, Plan, PlanStatus, PlanView, PositionKey, PositionSnapshot, ReasonCode, SendIntent, WarningCode,
 } from '../core/model';
 import { DISPATCH_TRANSITIONS, GAP_PRIORITY, INFO_FRESH_MS, LONG_GAP_MS, PLAN_TRANSITIONS, REASONS } from '../core/model';
 
@@ -96,6 +96,11 @@ class Step {
     }
 }
 
+function watchedOf(state: State): ContractRef[] {
+    return [...new Map(Object.values(state.engine.plans).filter(p => LIVE.includes(p.status))
+        .flatMap(p => [p.contract, ...p.rule.all.map(l => l.contract)]).map(c => [c.code, c])).values()];
+}
+
 function triggered(plan: Plan, runtime: Runtime): boolean {
     return plan.rule.all.every(leaf => {
         const last = runtime.last[leaf.contract.code];
@@ -141,7 +146,7 @@ function command(s: Step, c: CoreCommand): void {
                 s.emit({ t: 'planArmed', plan: { ...plan, status: 'armed', rev: plan.rev + 1 } });
                 if (plan.replaces) s.status(plan.replaces, 'cancelled', 'planChanged');
             }
-            s.effects.push({ type: 'watch', contracts: fakeCore.watched({ engine: s.engine, runtime: s.runtime }) });
+            s.effects.push({ type: 'watch', contracts: watchedOf({ engine: s.engine, runtime: s.runtime }) });
             break;
         case 'pause': s.status(c.planId, 'paused', 'userPaused'); break;
         case 'resume': s.status(c.planId, 'armed', null); break;
@@ -192,7 +197,7 @@ function step(state: State, input: CoreInput): CoreResult<Runtime> {
     if (input.type === 'gapClosed') {
         const code = input.contract?.code ?? null;
         set({ gaps: runtime.gaps.filter(g => g.code !== code || g.gap.kind !== input.gap.kind) });
-        const codes = code ? [code] : fakeCore.watched({ ...state, runtime }).map(c => c.code);
+        const codes = code ? [code] : watchedOf({ ...state, runtime }).map(c => c.code);
         // 重疊時取聯集，規則取優先順序最高的
         const merge = (old: FeedGap | undefined): FeedGap => (old && GAP_PRIORITY[old.kind] < GAP_PRIORITY[input.gap.kind]
             ? { ...old, from: Math.min(old.from, input.gap.from), to: input.gap.to } : { ...input.gap, from: Math.min(old?.from ?? Infinity, input.gap.from) });
@@ -415,34 +420,12 @@ export function createFakeCore({ gateChecks = true }: FakeCoreOptions = {}): Cor
             const intents = Object.values(state.engine.intents).filter(i => i.planId === planId && i.dispatch === 'unknown');
             return state.runtime.orders.filter(r => intents.some(i => r.code === i.order.contract.code && r.side === i.order.side && r.tag === null && r.quantity === i.order.quantity));
         },
-        watched(state) {
-            const out = new Map(Object.values(state.engine.plans).filter(p => LIVE.includes(p.status))
-                .flatMap(p => [p.contract, ...p.rule.all.map(l => l.contract)]).map(c => [c.code, c]));
-            return [...out.values()];
-        },
+        watched: watchedOf,
         unprotected: state => Object.values(state.engine.plans).filter(p => p.action.intent === 'exit' && LIVE.includes(p.status)).map(positionOf),
         history(record): HistoryItem | null {
             const { body } = record;
             if (body.t === 'planStatus') return { seq: record.seq, at: record.at, planId: body.planId, text: body.to, reason: body.reason };
             return body.t === 'pauseAll' ? { seq: record.seq, at: record.at, planId: null, text: 'pauseAll', reason: body.reason } : null;
         },
-    };
-}
-
-export const fakeCore: Core<Runtime> = createFakeCore();
-
-/** 測試用的最小條件：到價送出一張 */
-export function priceInput(over: { accountKey: string; code?: string; mode?: 'touchLte' | 'touchGte'; price?: number; intent?: 'entry' | 'exit'; quantity?: number; onFire?: 'send' | 'ask' }): PlanInput {
-    const contract = { securityType: 'STK' as const, exchange: 'TSE', code: over.code ?? '2330', targetCode: null, name: '' };
-    const intent = over.intent ?? 'exit';
-    return {
-        accountKey: over.accountKey, contract,
-        rule: { all: [{ id: 'a', kind: 'price', contract, params: { mode: over.mode ?? 'touchLte', price: over.price ?? 950 }, latchSec: 0 }] },
-        onFire: over.onFire ?? 'send',
-        action: {
-            side: intent === 'exit' ? 'Sell' : 'Buy', intent, lot: 'Common', quantity: over.quantity ?? 1, cond: 'Cash', daytradeShort: false,
-            price: { kind: 'limitOffset', base: 'last', ticks: 0 }, tif: 'ROD', guard: { min: null, max: null },
-        },
-        validity: { kind: 'today' }, protect: null, note: '',
     };
 }

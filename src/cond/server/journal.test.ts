@@ -4,12 +4,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { JournalBody } from '../core/model';
-import { createFakeCore } from '../testing/fake-core';
+import { core } from '../core/index';
 import { EpochLock } from './epoch';
 import { Journal } from './journal';
 
 const pause = (on: boolean): JournalBody => ({ t: 'pauseAll', on, reason: 'userPaused' });
-const engine = createFakeCore().initial().engine;
+const engine = core.initial().engine;
 
 describe('journal', () => {
     let dir: string;
