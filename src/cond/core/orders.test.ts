@@ -303,18 +303,116 @@ describe('委託清單對帳', () => {
     });
 });
 
-describe('刪單紀錄（由伺服器寫入 journal）', () => {
-    it('委託終結時標為已確認；重啟時停在送出中的是不明', () => {
-        const { w, key, tag } = sent();
+describe('刪單', () => {
+    const cancels = (w: World) => Object.values(w.state.engine.cancels).map(c => c.status);
+    const cancelled = (tag: string, w: World) => w.report({ eventId: null, instanceId: 'i1', accountKey: ACCOUNT.key, kind: 'cancel', tag, ref: w.ref('o1'), fill: null });
+    const progress = (w: World, status: 'dispatchStarted' | 'accepted' | 'refused' | 'notSent' | 'unknown', n = 1) =>
+        w.step({ type: 'cancelProgress', now: w.now, cancelKey: Object.keys(w.state.engine.cancels)[n - 1]!, status });
+
+    it('只能刪已對上、目前 instance、未終結的委託', () => {
+        const { w, key } = sent(2);
+        const ask = () => w.command({ op: 'cancelOrder', intentKey: key }).filter(e => e.type === 'cancelOrder');
+        expect(ask()).toEqual([]); // 還沒有結果
+        w.result(key, { status: 'unknown', code: 'timeout', message: '', ref: null });
+        expect(ask()).toEqual([]);
         w.accept(key, 'o1');
-        const put = (status: 'dispatchStarted' | 'accepted') => {
-            const seq = w.state.engine.seq + 1;
-            w.state = core.applyJournal(w.state, { v: 1, seq, epoch: 1, at: w.now, crc: '', body: { t: 'cancel', cancel: { key: 'k1', intentKey: key, cause: 'user', status, at: w.now } } });
-        };
-        put('dispatchStarted');
-        expect(core.recover(w.state, w.now).state.engine.cancels.k1!.status).toBe('unknown');
-        put('accepted');
-        w.report({ eventId: null, instanceId: 'i1', accountKey: ACCOUNT.key, kind: 'cancel', tag, ref: w.ref('o1'), fill: null });
-        expect(w.state.engine.cancels.k1!.status).toBe('confirmed');
+        w.sendGates({ instanceId: 'i2' });
+        expect(ask()).toEqual([]);
+        w.sendGates({ instanceId: 'i1', safeMode: true });
+        expect(ask()).toEqual([]);
+        // instance 改變已全部暫停，仍然可以刪單
+        w.sendGates({ safeMode: false });
+        expect(w.state.engine.pausedAll.on).toBe(true);
+        expect(ask()).toHaveLength(1);
+        expect(w.command({ op: 'cancelOrder', intentKey: '不存在' })).toEqual([]);
+        const done = sent();
+        done.w.accept(done.key, 'o1');
+        done.w.deal('o1', 1, 's1');
+        expect(done.w.command({ op: 'cancelOrder', intentKey: done.key })).toEqual([]);
+    });
+
+    it('先落盤才要求刪單；同時只有一筆進行中；確認只由回報證明', () => {
+        const { w, key, tag } = sent(2);
+        w.accept(key, 'o1');
+        const effects = w.command({ op: 'cancelOrder', intentKey: key });
+        expect(effects.map(e => e.type)).toEqual(['journal', 'cancelOrder']);
+        expect(cancels(w)).toEqual(['prepared']);
+        for (const status of ['dispatchStarted', 'accepted'] as const) {
+            expect(w.command({ op: 'cancelOrder', intentKey: key })).toEqual([]);
+            progress(w, status);
+            expect(cancels(w)).toEqual([status]);
+        }
+        expect(w.command({ op: 'cancelOrder', intentKey: key })).toEqual([]);
+        progress(w, 'refused'); // 已接受後的舊回應不採用
+        expect(cancels(w)).toEqual(['accepted']);
+        expect(intent(w, key).progress.terminal).toBe(false);
+        cancelled(tag, w);
+        expect(cancels(w)).toEqual(['confirmed']);
+        w.expectReplayEqual();
+    });
+
+    it('委託清單也能證明；回報比回應早到時不退回', () => {
+        const { w, key, tag } = sent(2);
+        w.accept(key, 'o1');
+        w.command({ op: 'cancelOrder', intentKey: key });
+        progress(w, 'dispatchStarted');
+        w.orderList([w.row({ tag, quantity: 2, cancelled: 2, terminal: true, ordno: 'o1' })]);
+        expect(cancels(w)).toEqual(['confirmed']);
+        expect(progress(w, 'unknown')).toEqual([]);
+        expect(cancels(w)).toEqual(['confirmed']);
+    });
+
+    it('送出前委託已終結或換了 instance：不送刪單', () => {
+        for (const how of ['filled', 'instance'] as const) {
+            const { w, key } = sent();
+            w.accept(key, 'o1');
+            w.command({ op: 'cancelOrder', intentKey: key });
+            if (how === 'filled') w.deal('o1', 1, 's1');
+            else w.sendGates({ instanceId: 'i2' });
+            progress(w, 'dispatchStarted');
+            expect(cancels(w)).toEqual(['notSent']);
+            w.expectReplayEqual();
+        }
+    });
+
+    it('被拒絕、沒有送出、不明之後可以再刪一次；不明會要求對帳', () => {
+        const { w, key } = sent();
+        w.accept(key, 'o1');
+        (['refused', 'notSent', 'unknown'] as const).forEach((status, i) => {
+            expect(w.command({ op: 'cancelOrder', intentKey: key }).some(e => e.type === 'cancelOrder')).toBe(true);
+            progress(w, 'dispatchStarted', i + 1);
+            const effects = progress(w, status, i + 1);
+            expect(effects.some(e => e.type === 'reconcile')).toBe(status === 'unknown');
+        });
+        expect(w.command({ op: 'cancelOrder', intentKey: key }).some(e => e.type === 'cancelOrder')).toBe(true);
+        expect(cancels(w)).toEqual(['refused', 'notSent', 'unknown', 'prepared']);
+        w.expectReplayEqual();
+    });
+
+    it('收盤後推定失效：不當成刪單成功', () => {
+        const { w, key } = sent();
+        w.accept(key, 'o1');
+        w.command({ op: 'cancelOrder', intentKey: key });
+        progress(w, 'dispatchStarted');
+        progress(w, 'accepted');
+        w.goto(at('14:31'));
+        expect(intent(w, key).progress).toMatchObject({ terminal: true, terminalKind: 'expired' });
+        expect(cancels(w)).toEqual(['accepted']);
+    });
+
+    it('重啟：prepared 視為沒有送出，送出中的視為不明，之後由清單證明', () => {
+        const { w, key, tag } = sent(2);
+        w.accept(key, 'o1');
+        w.command({ op: 'cancelOrder', intentKey: key });
+        w.restart();
+        expect(cancels(w)).toEqual(['notSent']);
+        w.orderList([w.row({ tag, quantity: 2, ordno: 'o1' })]);
+        w.command({ op: 'cancelOrder', intentKey: key });
+        progress(w, 'dispatchStarted', 2);
+        w.restart();
+        expect(cancels(w)).toEqual(['notSent', 'unknown']);
+        w.orderList([w.row({ tag, quantity: 2, cancelled: 2, terminal: true, ordno: 'o1' })]);
+        expect(cancels(w)).toEqual(['notSent', 'confirmed']);
+        w.expectReplayEqual();
     });
 });

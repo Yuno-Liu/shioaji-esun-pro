@@ -55,7 +55,8 @@ describe('輸入驗證', () => {
         expect(parseRequest('POST /cond/v1/plans/:id/resolve', { intentKey: 'p1#1#0', decision: { result: 'found', tradeId: 'abc' } }).ok).toBe(true);
         expect(parseRequest('POST /cond/v1/plans/:id/resolve', { intentKey: 'p1#1#0', decision: { result: 'notSent', tradeId: 'abc' } }).ok).toBe(false);
         expect(parseRequest('POST /cond/v1/drafts/:id/arm', { digest: 'd', acknowledged: ['hasOwnProperty'] }).ok).toBe(false);
-        expect(parseRequest('POST /cond/v1/leases', { clientId: 'c1', label: 'PC', locked: false, exits: null }).ok).toBe(true);
+        expect(parseRequest('POST /cond/v1/leases', { clientId: 'c1', label: 'PC', locked: false, entryBlocked: true, exits: null }).ok).toBe(true);
+        expect(parseRequest('POST /cond/v1/leases', { clientId: 'c1', label: 'PC', locked: false, exits: null }).ok).toBe(false);
         expect(parseRequest('POST /cond/v1/drafts', { requestId: 'r', plans: [good()], group: 'none', replaces: null }).ok).toBe(true);
     });
 });

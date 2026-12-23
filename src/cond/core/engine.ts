@@ -4,12 +4,12 @@ import type { CoreResult } from './contract';
 import type {
     BookLevel, BrowserDigest, CoreCommand, CoreInput, FeedGap, Gates, Leaf, LeafResult, MarketEvent, Plan, PositionKey, ReasonCode, SessionInfo,
 } from './model';
-import { CLOCK_SKEW_MS, FEED_VERIFY_MS, FIRST_BATCH_SCOPE, LONG_GAP_MS } from './model';
+import { CLOCK_SKEW_MS, FEED_VERIFY_MS, FIRST_BATCH_SCOPE, LONG_GAP_MS, PRUNE_AFTER_MS } from './model';
 import { combine, evalLeaf } from './conditions';
 import {
-    applyDecision, applyOrderList, applyOutcome, applyPositions, applyReport, dropPrepared, expireOrders, markNotSent, pauseEverything, settle, sync,
+    applyCancelProgress, applyDecision, applyOrderList, applyOutcome, applyPositions, applyReport, dropPrepared, expireOrders, markNotSent, pauseEverything, requestCancel, settle, sync,
 } from './orders';
-import { canPlanMove, own } from './reducer';
+import { canPlanMove, isOver, own } from './reducer';
 import {
     gapAlwaysAsks, gapOpenFor, intentsOf, planCodes, planPosition, Tx, type PlanGap, type Runtime, type State,
 } from './runtime';
@@ -54,8 +54,9 @@ export function browserConflicts(engine: State['engine'], p: PositionKey): boole
         && (x.cond === null || x.cond === p.cond)));
 }
 
-export const riskLocked = (engine: State['engine'], now: number): boolean =>
-    Object.values(engine.browsers).some(b => b.locked && b.leaseUntil > now);
+/** 任一瀏覽器回報當日虧損達上限；只在回報當天收盤前有效，瀏覽器關掉後不會永久擋住 */
+export const entryBlocked = (engine: State['engine'], now: number): boolean =>
+    minuteOfDay(now) < STOCK_CLOSE && Object.values(engine.browsers).some(b => b.entryBlocked && taipeiDate(b.receivedAt) === taipeiDate(now));
 
 /** 參考價要等於引擎記錄的前一日收盤；建立當天不用比。null：還沒有當天資料 */
 function referenceOk(plan: Plan, info: SessionInfo | undefined): boolean | null {
@@ -72,7 +73,9 @@ function holdReason(tx: Tx, plan: Plan): ReasonCode | null {
     const g = tx.rt.gates;
     if (plan.env !== FIRST_BATCH_SCOPE.env) return 'productionBlocked';
     if (g && g.env !== plan.env) return 'envMismatch';
-    if (plan.action.intent === 'exit' && browserConflicts(tx.engine, planPosition(plan))) return 'browserConflict';
+    if (plan.action.intent === 'exit' ? browserConflicts(tx.engine, planPosition(plan)) : entryBlocked(tx.engine, tx.now)) {
+        return plan.action.intent === 'exit' ? 'browserConflict' : 'entryBlocked';
+    }
     const ref = referenceOk(plan, own(tx.rt.sessions, plan.contract.code));
     if (ref === false || (ref === null && plan.status === 'held' && plan.reason === 'referenceChanged')) return 'referenceChanged';
     if (g && !g.webReachable) return 'webUnreachable';
@@ -264,12 +267,23 @@ function recordCloses(tx: Tx): void {
     }
 }
 
+/** 換日時清除早已結束的條件；仍有不明委託或還在監看標記的留著 */
+function prune(tx: Tx): void {
+    const today = taipeiDate(tx.now);
+    if (tx.rt.prunedOn === today) return;
+    tx.patch({ prunedOn: today });
+    const planIds = Object.values(tx.engine.plans).filter(p => isOver(p) && tx.now - p.updatedAt > PRUNE_AFTER_MS
+        && intentsOf(tx.engine, p.id).every(i => (i.watchTagUntil ?? 0) < tx.now
+            && (i.dispatch === 'accepted' ? i.progress.terminal : !['prepared', 'dispatchStarted', 'unknown'].includes(i.dispatch)))).map(p => p.id);
+    if (planIds.length) tx.emit({ t: 'pruned', planIds });
+}
+
 function dropStalePending(tx: Tx): void {
     for (const p of tx.livePlans()) {
         const { pending } = tx.mem(p.id);
         if (!pending || tx.now - pending.at <= PREPARE_TIMEOUT_MS) continue;
         if (pending.confirmed) tx.setMem(p.id, { pending: null });
-        else tx.move(p.id, 'needsConfirm', p.action.intent === 'exit' ? 'exitNotSent' : 'positionUnknown');
+        else tx.move(p.id, 'needsConfirm', p.action.intent === 'exit' ? 'exitNotSent' : 'ordersUnreadable');
     }
 }
 
@@ -323,12 +337,14 @@ function onCommand(tx: Tx, c: CoreCommand): void {
             const p = tx.plan(c.planId);
             if (p?.status !== 'needsConfirm' || tx.engine.pausedAll.on || tx.mem(p.id).pending) return;
             if (tx.now >= (p.askUntil ?? p.validity.endAt)) return;
+            if (p.action.intent === 'entry' && entryBlocked(tx.engine, tx.now)) return;
             const intents = intentsOf(tx.engine, p.id);
             const attempt = (intents.at(-1)?.attempt ?? 0) + 1;
             tx.setMem(p.id, { pending: { attempt, at: tx.now, confirmed: true, triggerPrice: null, freshAfter: null } });
             tx.effect({ type: 'prepare', planId: p.id, attempt, priority: p.action.intent });
             return;
         }
+        case 'cancelOrder': return requestCancel(tx, c.intentKey);
         case 'resolve': return applyDecision(tx, c.intentKey, c.decision);
         case 'pauseAll': return pauseEverything(tx, c.reason);
         case 'resumeAll': {
@@ -346,12 +362,17 @@ function onCommand(tx: Tx, c: CoreCommand): void {
             // null 表示這個頁面看不到觸價單，不是已移除：保留先前的摘要
             const digest: BrowserDigest = { ...c.digest, exits: c.digest.exits ?? prev?.exits ?? null };
             tx.emit({ t: 'browser', digest });
-            if (digest.locked && !tx.engine.pausedAll.on) pauseEverything(tx, 'riskLocked');
+            // 續租會一直帶 locked：只在剛鎖單時暫停，使用者之後在別處恢復就不再覆蓋
+            if (digest.locked && !prev?.locked && !tx.engine.pausedAll.on) pauseEverything(tx, 'riskLocked');
             return;
         }
-        case 'dismissBrowser':
-            if (own(tx.engine.browsers, c.clientId)) tx.emit({ t: 'browserDismissed', clientId: c.clientId });
+        case 'dismissBrowser': {
+            const b = own(tx.engine.browsers, c.clientId);
+            // 使用者只表示停損停利已不存在；還有效的虧損上限不可因此解除
+            if (b?.entryBlocked && entryBlocked({ ...tx.engine, browsers: { [c.clientId]: b } }, tx.now)) tx.emit({ t: 'browser', digest: { ...b, exits: [] } });
+            else if (b) tx.emit({ t: 'browserDismissed', clientId: c.clientId });
             return;
+        }
     }
 }
 
@@ -377,9 +398,11 @@ export function step(state: State, input: CoreInput): CoreResult<Runtime> {
             dropStalePending(tx);
             expireOrders(tx);
             recordCloses(tx);
+            prune(tx);
             break;
         case 'command': onCommand(tx, input.command); break;
         case 'dispatchResult': applyOutcome(tx, input.intentKey, input.outcome); break;
+        case 'cancelProgress': applyCancelProgress(tx, input.cancelKey, input.status); break;
         case 'orderReport': applyReport(tx, input.report); break;
         case 'orderList': applyOrderList(tx, input.instanceId, input.rows); break;
     }

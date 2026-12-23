@@ -6,7 +6,7 @@
 
 import {
     DISPATCH_TRANSITIONS, PLAN_TRANSITIONS, SCHEMA_VERSION,
-    type DispatchStatus, type EngineState, type JournalBody, type Plan, type PlanStatus, type ReasonCode, type SendIntent,
+    type CancelIntent, type DispatchStatus, type EngineState, type JournalBody, type Plan, type PlanStatus, type ReasonCode, type SendIntent,
 } from './model';
 import { nextStockClose, stockDayEnd } from './time';
 
@@ -32,6 +32,18 @@ export const emptyEngine = (): EngineState => ({
 
 export const canPlanMove = (from: PlanStatus, to: PlanStatus): boolean => PLAN_TRANSITIONS[from].includes(to);
 export const canDispatchMove = (from: DispatchStatus, to: DispatchStatus): boolean => DISPATCH_TRANSITIONS[from].includes(to);
+
+/** 刪單：accepted 只是券商收下請求，confirmed 才代表委託已終結 */
+export const CANCEL_TRANSITIONS: Readonly<Record<CancelIntent['status'], readonly CancelIntent['status'][]>> = {
+    prepared: ['dispatchStarted', 'notSent'],
+    dispatchStarted: ['accepted', 'refused', 'notSent', 'unknown', 'confirmed'],
+    accepted: ['confirmed'],
+    unknown: ['accepted', 'refused', 'notSent', 'confirmed'],
+    refused: [],
+    notSent: [],
+    confirmed: [],
+};
+export const isOver = (p: Plan): boolean => p.status === 'done' || p.status === 'expired' || p.status === 'cancelled';
 
 /** 今天已送不出去或出場單沒有送出：至少留到下一個交易日收盤，不讓它當天就無聲到期 */
 const KEEP_ASKING: readonly ReasonCode[] = ['closingTrade', 'exitNotSent', 'exitRefused'];
@@ -104,8 +116,15 @@ function apply(e: EngineState, body: JournalBody, at: number): EngineState {
             if (body.decision.result === 'found') return e;
             return withIntent(e, { ...moveDispatch(intent, 'closedNotSent'), watchTagUntil: stockDayEnd(at) });
         }
-        case 'cancel':
-            return { ...e, cancels: { ...e.cancels, [body.cancel.key]: body.cancel } };
+        case 'cancel': {
+            const { cancel } = body;
+            const cur = own(e.cancels, cancel.key);
+            intentOf(e, cancel.intentKey);
+            if (cur ? !CANCEL_TRANSITIONS[cur.status].includes(cancel.status) || cur.intentKey !== cancel.intentKey : cancel.status !== 'prepared') {
+                bad(`刪單 ${cancel.key} 不可由 ${cur?.status ?? '無'} 變成 ${cancel.status}`);
+            }
+            return { ...e, cancels: { ...e.cancels, [cancel.key]: cancel } };
+        }
         case 'group':
             return { ...e, groups: { ...e.groups, [body.group.id]: body.group } };
         case 'reservation':
@@ -122,6 +141,20 @@ function apply(e: EngineState, body: JournalBody, at: number): EngineState {
             const browsers = { ...e.browsers };
             delete browsers[body.clientId];
             return { ...e, browsers };
+        }
+        case 'pruned': {
+            const gone = new Set(body.planIds);
+            for (const id of gone) if (!isOver(planOf(e, id))) bad(`條件 ${id} 還沒結束，不可清除`);
+            const keep = <T>(rec: Record<string, T>, planId: (v: T) => string | undefined): Record<string, T> =>
+                Object.fromEntries(Object.entries(rec).filter(([, v]) => !gone.has(planId(v) ?? '')));
+            const ofIntent = (key: string) => own(e.intents, key)?.planId;
+            return {
+                ...e,
+                plans: keep(e.plans, p => p.id),
+                intents: keep(e.intents, i => i.planId),
+                reservations: keep(e.reservations, r => ofIntent(r.intentKey)),
+                cancels: keep(e.cancels, c => ofIntent(c.intentKey)),
+            };
         }
         // 只供歷程或行情記憶使用，不改變引擎狀態
         case 'epoch':

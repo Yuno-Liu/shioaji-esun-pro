@@ -225,7 +225,7 @@ const REQUESTS: { [R in ApiRoute]: Parser<ApiRequest<R>> } = {
     'POST /cond/v1/plans/:id/cancel-order': obj({ intentKey: token(120) }),
     'POST /cond/v1/pause-all': obj({ reason: oneOf('userPaused', 'riskLocked') }),
     'POST /cond/v1/resume-all': byRev,
-    'POST /cond/v1/leases': obj({ clientId: token(100), label: text(100), locked: bool, exits: nullable(list(browserExit, 0, 500)) }),
+    'POST /cond/v1/leases': obj({ clientId: token(100), label: text(100), locked: bool, entryBlocked: bool, exits: nullable(list(browserExit, 0, 500)) }),
     'POST /cond/v1/browsers/:id/dismiss': empty,
 };
 
