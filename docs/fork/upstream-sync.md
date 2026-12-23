@@ -383,4 +383,4 @@ docker build --target runner      -t shioaji-pro-web:sync .
 - [ ] 手機版（`src/mobile/**`）只呼叫 `src/lib` 既有函式；上游改了 lib 的型別或語意時，手機版的型別檢查、測試與 QA 都要重跑，
   並量測手機首屏（設計規格 §13 的目標）。
 - [ ] fork CI（`.github/workflows/fork-ci.yml`）與上游 CI 都通過後，才合併回 `main`。
-- [ ] 合併後重新部署：`pnpm run docker:deploy`（或 `./scripts/deploy-docker.sh up`），確認 `docker compose ps` 三個服務都 healthy。
+- [ ] 合併後重新部署：`pnpm run docker:deploy`（或 `./scripts/deploy-docker.sh up`），確認 `docker compose ps` 四個服務（含 `cond-engine`）都 healthy。

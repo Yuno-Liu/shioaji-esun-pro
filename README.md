@@ -63,8 +63,9 @@
 | `shioaji-pro-web` | `shioaji-pro-web` | `runner`（nginx） | 主機 `WEB_BIND:WEB_PORT`（預設 `127.0.0.1:8080`）→ 容器 `PORT`（8080） |
 | `shioaji-server` | `shioaji-pro-sinopac` | `shioaji` | 不發佈；`network_mode: service:shioaji-pro-web`，只綁 `127.0.0.1:21322` |
 | `esun-bridge` | `shioaji-pro-esun-bridge` | `esun-bridge` | 不發佈；compose 內網 `expose 8090` |
+| `cond-engine` | `shioaji-pro-cond-engine` | `cond-engine` | 不發佈；`network_mode: service:shioaji-pro-web`，只綁 `127.0.0.1:8091`。條件單引擎，預設只記錄不送單（[說明](docs/fork/conditional-orders.md)） |
 
-三個服務都有 healthcheck。永豐 sidecar 沒有金鑰時只待命並回報 unhealthy；玉山橋接停止時 web 照常運作，`/esun/` 回 502。
+四個服務都有 healthcheck。永豐 sidecar 沒有金鑰時只待命並回報 unhealthy；玉山橋接停止時 web 照常運作，`/esun/` 回 502。
 
 ## 需求
 
@@ -114,7 +115,7 @@ PowerShell 用 `Copy-Item` 取代 `cp`。編輯 `[Api] Key`／`Secret`、`[User]
 | `ESUN_BRIDGE_UPSTREAM`、`SHIOAJI_API_UPSTREAM` | `http://esun-bridge:8090`、`http://127.0.0.1:21322` | nginx 的上游位址，一般不需修改 |
 | `PORT` | `8080` | nginx 容器內部監聽埠，一般不需修改 |
 
-**5. 部署**（檢查 Docker、補齊 `.env`／設定檔／`certs/`、產生 token、建置並啟動三個服務）
+**5. 部署**（檢查 Docker、補齊 `.env`／設定檔／`certs/`、產生 token、建置並啟動四個服務）
 
 ```bash
 pnpm run docker:deploy                    # 需要 pwsh；或 .\scripts\deploy-docker.ps1 -Action up（Windows PowerShell 5.1 也可）
@@ -126,7 +127,7 @@ pnpm run docker:deploy                    # 需要 pwsh；或 .\scripts\deploy-d
 **6. 驗證**
 
 ```bash
-pnpm run docker:status                    # 或 ./scripts/deploy-docker.sh status；三個服務都應為 healthy
+pnpm run docker:status                    # 或 ./scripts/deploy-docker.sh status；四個服務都應為 healthy
 curl http://127.0.0.1:8080/api/v1/info    # 永豐 sidecar
 curl http://127.0.0.1:8080/esun/health    # 玉山登入狀態、環境、待配置項目
 ```
@@ -220,13 +221,13 @@ tailscale serve status    # 確認 https://<機器>.<tailnet>.ts.net 已轉到 1
 
 `deploy-docker.ps1` 另有 `-NoBuild`（不重新建置）、`-Port <埠>`、`-HostBridge`。修改 `.env` 後執行 `docker compose up -d` 套用。
 
-**`git pull` 之後更新**：執行 `pnpm run docker:deploy`（或 `./scripts/deploy-docker.sh up`）重新建置並啟動三個服務；指令不指定服務時，compose 會在 web 重建後一併重建永豐 sidecar。只想重建 web（前端、手機版、nginx）時，指令裡 **web 與永豐 sidecar 一定要一起寫**：
+**`git pull` 之後更新**：執行 `pnpm run docker:deploy`（或 `./scripts/deploy-docker.sh up`）重新建置並啟動 web、永豐 sidecar 與條件單引擎；玉山橋接已存在時不動它。只想重建 web（前端、手機版、nginx）時，指令裡 **web、永豐 sidecar 與條件單引擎一定要一起寫**：
 
 ```bash
-docker compose up -d --build shioaji-pro-web shioaji-server
+docker compose up -d --build --no-deps shioaji-pro-web shioaji-server cond-engine
 ```
 
-永豐 sidecar 使用 `network_mode: service:shioaji-pro-web`（共用 web 的網路命名空間）。指令只寫 web（例如 `docker compose up -d --build shioaji-pro-web`）時，compose 不會重建 sidecar，它還留在舊 web 的命名空間，nginx 連不到 `127.0.0.1:21322`，`/api/` 回 502。發生時執行 `docker compose up -d --force-recreate shioaji-pro-web shioaji-server` 讓兩者一起重建。
+永豐 sidecar 與條件單引擎都使用 `network_mode: service:shioaji-pro-web`（共用 web 的網路命名空間）。指令只寫 web（例如 `docker compose up -d --build shioaji-pro-web`）時，compose 不會重建另外兩個，它們還留在舊 web 的命名空間，nginx 連不到 `127.0.0.1:21322`，`/api/` 回 502。發生時執行 `docker compose up -d --no-deps --force-recreate shioaji-pro-web shioaji-server cond-engine` 讓三者一起重建。
 
 ## 模擬與正式環境
 
@@ -250,7 +251,7 @@ docker compose up -d --build shioaji-pro-web shioaji-server
 ## 排錯
 
 ```bash
-docker compose ps                                                     # 三個服務的狀態
+docker compose ps                                                     # 四個服務的狀態
 docker compose logs -f esun-bridge                                    # 或 shioaji-server、shioaji-pro-web
 docker compose exec esun-bridge curl -s localhost:8090/esun/livez     # 直接檢查橋接（不經 nginx）
 curl -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8080/esun/auth/reconnect   # 修正密碼後解除熔斷並重連
