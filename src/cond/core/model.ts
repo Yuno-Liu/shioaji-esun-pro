@@ -472,6 +472,8 @@ export interface SessionInfo {
     /** 今天已看過非試撮的真實成交 */
     tradedToday: boolean;
     phase: 'closed' | 'continuous' | 'closingAuction';
+    /** 券商合約標示暫停交易；讀不到為 null（不可當成沒有暫停） */
+    suspended: boolean | null;
 }
 
 // ───────────────────────── 核心介面（純函式） ─────────────────────────
@@ -514,6 +516,8 @@ export type CoreInput =
     | { type: 'clock'; now: number }
     | { type: 'command'; now: number; command: CoreCommand }
     | { type: 'dispatchResult'; now: number; intentKey: IntentKey; outcome: DispatchOutcome }
+    /** 刪單進度；confirmed 只由回報或委託清單證明 */
+    | { type: 'cancelProgress'; now: number; cancelKey: string; status: 'dispatchStarted' | 'accepted' | 'refused' | 'notSent' | 'unknown' }
     | { type: 'orderReport'; now: number; report: OrderReport }
     | { type: 'orderList'; now: number; instanceId: string; refreshed: boolean; rows: OrderRow[] };
 
@@ -521,6 +525,7 @@ export type CoreCommand =
     | { op: 'arm'; draftId: string; plans: Plan[] }
     | { op: 'pause' | 'resume' | 'cancel'; planId: string }
     | { op: 'confirm'; planId: string }
+    | { op: 'cancelOrder'; intentKey: IntentKey }
     | { op: 'resolve'; intentKey: IntentKey; decision: ResolveDecision }
     | { op: 'pauseAll' | 'resumeAll'; reason: ReasonCode }
     | { op: 'browser'; digest: BrowserDigest }
@@ -598,6 +603,8 @@ export interface BrowserDigest {
     clientId: string;
     label: string;
     locked: boolean;
+    /** 當日虧損達上限：只停進場，出場照常；當日收盤後失效 */
+    entryBlocked: boolean;
     /** null：這個頁面看不到觸價單（手機），不是「沒有」 */
     exits: BrowserExit[] | null;
     receivedAt: number;
@@ -627,6 +634,8 @@ export type JournalBody =
     | { t: 'entryStopped'; on: boolean; reason: ReasonCode }
     | { t: 'browser'; digest: BrowserDigest }
     | { t: 'browserDismissed'; clientId: string }
+    /** 清除早已結束且沒有不明委託的條件與 intent；歷程仍在 journal */
+    | { t: 'pruned'; planIds: string[] }
     | { t: 'note'; planId: string | null; reason: ReasonCode };
 
 /** 一行一筆；crc 涵蓋其餘欄位 */
@@ -675,6 +684,8 @@ export const INFO_FRESH_MS = 2_000;
 export const LEASE_TTL_MS = 90_000;
 export const CLOCK_SKEW_MS = 5_000;
 export const LATCH_DEFAULT_SEC = 5;
+/** 已結束的條件保留這麼久才清除 */
+export const PRUNE_AFTER_MS = 30 * 24 * 3_600_000;
 
 // ───────────────────────── 原因代碼 ─────────────────────────
 
@@ -687,6 +698,8 @@ export const REASONS = {
     closingTrade: { text: '收盤成交才觸發，今天無法送出；下一個交易日開盤後才能確認', needsAction: true },
     lateTime: { text: '超過指定時間 60 秒，沒有自動送出', needsAction: true },
     limitReached: { text: '達到單日或頻率上限', needsAction: true },
+    positionOccupied: { text: '庫存都被其他賣單占用，出場單沒有送出；請刪除其他賣單後再確認', needsAction: true },
+    ordersUnreadable: { text: '讀不到委託清單，沒有自動送出', needsAction: true },
     positionUnknown: { text: '讀不到庫存，無法確認可賣數量', needsAction: true },
     exitNotSent: { text: '出場單沒有送出，部位可能沒有保護', needsAction: true },
     exitRefused: { text: '出場單被拒絕，部位可能沒有保護', needsAction: true },
@@ -701,6 +714,7 @@ export const REASONS = {
     entryStopped: { text: '連續被拒絕，已停止進場', needsAction: true },
     instanceChanged: { text: '行情與下單服務重新啟動，已全部暫停', needsAction: true },
 
+    entryBlocked: { text: '當日虧損達上限，已停止進場；停損停利照常', needsAction: false },
     userPaused: { text: '你已暫停', needsAction: false },
     pausedAll: { text: '全部暫停中', needsAction: false },
     riskLocked: { text: '風控鎖單，已全部暫停', needsAction: false },
@@ -866,7 +880,7 @@ export interface ApiRoutes {
     'POST /cond/v1/pause-all': { req: { reason: 'userPaused' | 'riskLocked' }; res: { rev: number; paused: number; alreadyDispatched: string[] } };
     'POST /cond/v1/resume-all': { req: { rev: number }; res: { rev: number; resumed: number } };
     'POST /cond/v1/leases': {
-        req: { clientId: string; label: string; locked: boolean; exits: BrowserExit[] | null };
+        req: { clientId: string; label: string; locked: boolean; entryBlocked: boolean; exits: BrowserExit[] | null };
         res: { leaseUntil: number; watched: ContractRef[]; engineExits: PositionKey[]; conflicts: string[] };
     };
     /** 使用者確認那個瀏覽器的停損停利已不存在 */
