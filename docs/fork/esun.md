@@ -293,6 +293,37 @@ pnpm run docker:down                      # 或 docker compose down
 | bridge 還連不上券商（`wsOpen: false`） | 顯示「回報連線中斷」，已排定的自動重讀取消。這個提示不是常駐的：按「更新」或 App 回到前景的自動讀取會解除當下的提示，bridge 下一次補查（約 1 分鐘內）再提出；重新連上後才不再出現 |
 | `resync` 沒帶 `wsOpen`（較舊的 bridge，或 bridge 這次登入後還沒觀察到連線開啟） | 分不出上面兩種，維持手動：持倉待對帳保留到按「更新」 |
 
+### 條件單引擎上線與確認
+
+盤外進行（web 重建會中斷行情）。以下指令只顯示有沒有設定，不會印出 token：
+
+1. 確認 `.env` 已有 `COND_ENGINE_TOKEN`。部署腳本會自動產生；直接用 compose 時不會：
+
+   ```bash
+   grep -q '^COND_ENGINE_TOKEN=.' .env && echo "token 已設定" || echo "沒有 token：請先執行 ./scripts/deploy-docker.sh up"
+   ```
+
+2. 用部署腳本更新，再確認 web 與引擎的容器都拿到 token：
+
+   ```bash
+   ./scripts/deploy-docker.sh up
+   for c in shioaji-pro-web cond-engine; do
+     docker compose exec -T "$c" sh -c '[ -n "$COND_ENGINE_TOKEN" ] && echo "token 已設定" || echo "沒有 token"'
+   done
+   ```
+
+   任何一邊沒有 token，或 web 是在設定 token 之前建立的，引擎會拒絕所有條件單操作：手機不會出現入口（曾經連上過的瀏覽器會顯示沒有權限），鎖單也無法暫停引擎。
+
+3. 確認引擎健康，並讀得到狀態：
+
+   ```bash
+   docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine   # 要是 healthy
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/cond/v1/status  # 要是 200；403 是 token 不對，502 是引擎不在同一個網路命名空間
+   ```
+
+   開啟 Basic Auth 時，`curl` 要加上 `-u <帳號>`。
+4. 手機「委託」的「條件單」標題不是「尚未就緒，沒有在監看」，才算完成。
+
 ### 永豐 sidecar 與條件單引擎卡在舊的網路命名空間
 
 `shioaji-server` 與 `cond-engine` 以 `network_mode: service:shioaji-pro-web` 共用 web 的網路命名空間。web 單獨重啟（`docker restart`、
@@ -317,9 +348,17 @@ docker tag shioaji-pro-app-shioaji-pro-web:<回滾 tag> shioaji-pro-app-shioaji-
 docker compose up -d --no-build --no-deps shioaji-pro-web shioaji-server
 # 確認行情與畫面正常後，才啟動引擎
 docker compose up -d --no-build --no-deps cond-engine
+# 啟動約 30 秒後確認引擎在新的網路命名空間：要是 healthy
+docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine
 ```
 
-- 引擎停止期間條件不會判斷，已在券商的委託不受影響；退訂會自動改走 sidecar。
+不是 `healthy`（或 `/cond/` 回 502）時，引擎可能還留在舊的網路命名空間，強制重建它：
+
+```bash
+docker compose up -d --no-build --no-deps --force-recreate cond-engine
+```
+
+- 引擎停止期間條件不會判斷，已在券商的委託不受影響；退訂會自動改走 sidecar。瀏覽器的停損停利照常可以新增、恢復與送出。
 - 回滾到沒有 `/cond/` 的 web 映像時，不要啟動引擎：手機打不開畫面、無法暫停。
 - `docker compose stop` 停掉的引擎在 Docker 重啟後會再啟動（`restart: always`）。要長時間停用，另外把 `.env` 的 `COND_ENGINE_SEND`
   設為 `off`；要完全移除容器用 `docker compose rm -sf cond-engine`（狀態留在 `cond-state` volume）。

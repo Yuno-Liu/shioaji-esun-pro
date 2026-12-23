@@ -101,8 +101,10 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 | 檔案 | 接點 | 少了會怎樣 |
 | --- | --- | --- |
-| `src/lib/trigger-engine.ts` | 匯入 `assertNoServerExit`，並在 `createCommandBus` 的 `handle` 先呼叫它再執行 `handleCommand` | 伺服器已有同一部位的停損停利時，桌面仍會建立第二組，可能重複出場 |
+| `src/lib/trigger-engine.ts` | 匯入 `assertNoServerExit`，並在 `createCommandBus` 的 `handle` 先呼叫它再執行 `handleCommand` | 伺服器已有同一部位的停損停利時，桌面仍會建立第二組，引擎要靠摘要發現後暫停自己那一邊 |
 | `src/main.tsx` | 匯入並呼叫 `startCondDesktop()`，放在 `startConditionalRuntime()` 之後 | 桌面鎖單不會暫停伺服器條件單，伺服器也看不到桌面的停損停利 |
+
+`assertNoServerExit` 只在引擎清單新鮮、而且同一環境、帳戶、商品、方向、信用別的部位確實在清單中時才擋。連不到、清單逾時、安全模式，或無法確定是不是同一部位時一律放行：引擎停止時，瀏覽器的停損停利是唯一的保護，不可擋住玉山、正式環境或期貨的單。整個帳戶的收盤前平倉也放行。兩邊重複時，引擎依瀏覽器上報的摘要暫停自己的條件。
 
 合併後要檢查：
 
