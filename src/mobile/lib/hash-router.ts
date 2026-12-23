@@ -17,7 +17,8 @@ export type MobileRoute =
     | { name: 'trade'; code: string | null }
     /** 底部分頁「市場」：flow＝產業流向（#/market）、signals＝盤中異動（#/market/signals） */
     | { name: 'market'; segment: MarketSegment }
-    | { name: 'orders' }
+    /** view 'conditional'＝委託頁的「條件單」（#/orders/conditional） */
+    | { name: 'orders'; view?: 'conditional' }
     | { name: 'positions' }
     | { name: 'account' };
 
@@ -62,8 +63,10 @@ export function parseHash(hash: string): MobileRoute {
         case 'sector':
             if (rest.length === 0) return { name: 'market', segment: 'flow' };
             return head === 'market' && rest.length === 1 && rest[0] === 'signals' ? { name: 'market', segment: 'signals' } : DEFAULT_ROUTE;
-        case 'watchlist':
         case 'orders':
+            if (rest.length === 1 && rest[0] === 'conditional') return { name: 'orders', view: 'conditional' };
+            return rest.length === 0 ? { name: 'orders' } : DEFAULT_ROUTE;
+        case 'watchlist':
         case 'positions':
         case 'account':
             return rest.length === 0 ? { name: head } : DEFAULT_ROUTE;
@@ -88,6 +91,7 @@ export function formatRoute(route: MobileRoute): string {
         return isUsKey(key) ? `#/trade/${key}` : `#/trade/${encodeURIComponent(key)}`;
     }
     if (route.name === 'market') return route.segment === 'signals' ? '#/market/signals' : '#/market';
+    if (route.name === 'orders' && route.view) return `#/orders/${route.view}`;
     return `#/${route.name}`;
 }
 

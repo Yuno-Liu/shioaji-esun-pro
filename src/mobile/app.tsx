@@ -13,6 +13,7 @@ import { useTradingState } from '../lib/trading-state';
 import { ensureStream } from '../lib/stream';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
+import { closeCondWizard, useCondLink, useCondVisible, useCondWizardRequest } from './components/cond/cond-link';
 import { OrderConfirmSheet } from './components/order-confirm-sheet';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from './components/route-error-boundary';
 import { StatusBar } from './components/status-bar';
@@ -22,7 +23,7 @@ import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
 import { useRiskPnlFeed } from './hooks/use-risk-pnl-feed';
 import { useWakeLock } from './hooks/use-wake-lock';
-import { loadHoldingsList, loadNoticeCenterSheet, loadRankingList, loadSearchSheet, loadWatchListSheet, loadWatchSparkline } from './lib/deferred-modules';
+import { loadCondWatch, loadCondWizardSheet, loadHoldingsList, loadNoticeCenterSheet, loadRankingList, loadSearchSheet, loadWatchListSheet, loadWatchSparkline } from './lib/deferred-modules';
 import { formatRoute, isCanonicalHash, lastMarketSegment, navigate, parseHash, useHashRoute, type MobileRoute, type MobileTab } from './lib/hash-router';
 import { constrainedNetwork, currentConnection, schedulePrefetchSequence } from './lib/idle-prefetch';
 import { closeOrderAction, closeTicket, setActiveTab, setCurrentCode, useMobileUi } from './lib/mobile-store';
@@ -65,11 +66,13 @@ const PositionsPage = retryableLazy(() => loadPositionsPage().then(m => m.Positi
 const AccountPage = retryableLazy(() => loadAccountPage().then(m => m.AccountPage), 'AccountPage');
 const OrderTicketSheet = retryableLazy(() => loadTicketSheet().then(m => m.OrderTicketSheet), 'OrderTicketSheet');
 const OrderActionSheet = retryableLazy(() => loadActionSheet().then(m => m.OrderActionSheet), 'OrderActionSheet');
+const CondWizardSheet = retryableLazy(() => loadCondWizardSheet().then(m => m.CondWizardSheet), 'CondWizardSheet');
 
 const ROUTE_MODULES = [TradePage, MarketPage, OrdersPage, PositionsPage, AccountPage];
 const resetRouteModules = () => { for (const page of ROUTE_MODULES) page.reset(); };
 const resetTicketSheet = () => { OrderTicketSheet.reset(); };
 const resetActionSheet = () => { OrderActionSheet.reset(); };
+const resetCondWizard = () => { CondWizardSheet.reset(); };
 
 const PREFETCH_DELAY_MS = 1_500;
 
@@ -204,9 +207,9 @@ export function countWorkingOrders(trades: readonly Trade[]): number {
     return trades.reduce((n, t) => n + (remainingWorkingOrderQuantity(t) > 0 ? 1 : 0), 0);
 }
 
-/** 分頁的無障礙名稱：未成交筆數與待對帳（「結果未知」的長效提示就地化在委託分頁，設計規格 §6.4） */
-export function tabAriaLabel(label: string, badge: number, reconcile: boolean): string {
-    const base = badge > 0 ? `${label}（未成交 ${badge} 筆）` : label;
+/** 分頁的無障礙名稱：未成交筆數、需要處理的條件單與待對帳（「結果未知」的長效提示就地化在委託分頁，設計規格 §6.4） */
+export function tabAriaLabel(label: string, badge: number, reconcile: boolean, cond = 0): string {
+    const base = `${badge > 0 ? `${label}（未成交 ${badge} 筆）` : label}${cond > 0 ? `，條件單 ${cond} 筆需要處理` : ''}`;
     return reconcile ? `${base}，待對帳` : base;
 }
 
@@ -225,6 +228,7 @@ function scrollToTop(target: HTMLElement | null): void {
 function TabBar({ active, currentCode, onReselect }: { active: MobileTab; currentCode: string | null; onReselect: () => void }) {
     const trading = useTradingState();
     const working = countWorkingOrders(trading.trades);
+    const { attention } = useCondLink();
     // queries 可能尚未提供（測試替身）：當作不需對帳
     const reconcilePending = !!trading.queries?.orders?.needsReconcile;
     return (
@@ -234,7 +238,8 @@ function TabBar({ active, currentCode, onReselect }: { active: MobileTab; curren
                 // 市場分頁帶回本 session 上次的分段（產業流向／盤中異動）
                 const route: MobileRoute = tab === 'trade' ? { name: 'trade', code: currentCode }
                     : tab === 'market' ? { name: 'market', segment: lastMarketSegment() } : { name: tab };
-                const badge = tab === 'orders' && working > 0 ? working : 0;
+                const cond = tab === 'orders' ? attention : 0;
+                const badge = tab === 'orders' ? working + cond : 0;
                 const reconcile = tab === 'orders' && reconcilePending;
                 const current = active === tab;
                 return (
@@ -243,7 +248,7 @@ function TabBar({ active, currentCode, onReselect }: { active: MobileTab; curren
                         href={formatRoute(route)}
                         className={layout.tab}
                         aria-current={current ? 'page' : undefined}
-                        aria-label={tabAriaLabel(label, badge, reconcile)}
+                        aria-label={tabAriaLabel(label, badge - cond, reconcile, cond)}
                         data-testid={`tab-${tab}`}
                         onClick={e => {
                             // 點擊立即切換（瀏覽器改 hash）、無轉場；再點目前分頁則捲回頂端
@@ -270,7 +275,7 @@ function RoutePage({ route }: { route: MobileRoute }) {
         case 'watchlist': return <WatchlistPage />;
         case 'trade': return <TradePage code={route.code} />;
         case 'market': return <MarketPage segment={route.segment} />;
-        case 'orders': return <OrdersPage />;
+        case 'orders': return <OrdersPage view={route.view} />;
         case 'positions': return <PositionsPage />;
         case 'account': return <AccountPage />;
     }
@@ -279,6 +284,17 @@ function RoutePage({ route }: { route: MobileRoute }) {
 /** 風控損益餵送的葉節點：useTradingState 每次發布只重繪這裡，不連帶重繪整個殼層與目前頁面 */
 function RiskPnlFeed() {
     useRiskPnlFeed();
+    return null;
+}
+
+/** 條件單待處理數字：連上過條件單伺服器才載入並啟動（沒有部署時不載入、不多發請求）；首屏完成後才開始 */
+function CondWatch() {
+    const visible = useCondVisible();
+    useEffect(() => {
+        if (!visible) return undefined;
+        const timer = setTimeout(() => { void loadCondWatch().then(m => m.startCondWatch()).catch(() => undefined); }, PREFETCH_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [visible]);
     return null;
 }
 
@@ -300,6 +316,8 @@ export function MobileShell() {
     const envSwitchMounted = useMountedOnce(ui.envSwitch !== null);
     const ticketMounted = useMountedOnce(ui.ticket !== null);
     const actionMounted = useMountedOnce(ui.orderAction !== null);
+    const condRequest = useCondWizardRequest();
+    const condMounted = useMountedOnce(condRequest !== null);
 
     // ---- 殼層節點：面板 portal 目標、上方插槽、底部配件槽 ----
     const shellRef = useRef<HTMLDivElement | null>(null);
@@ -351,6 +369,7 @@ export function MobileShell() {
                     <div ref={shellRef} className={layout.shell} data-testid='mobile-shell' data-sheet-open={sheetOpen ? 'true' : 'false'}>
                         {/* 交易狀態訂閱只放在葉節點（本元件與 TabBar），lib 的 start 由它們的 effect 觸發 */}
                         <RiskPnlFeed />
+                        <CondWatch />
                         <div className={layout.statusWrap} {...background}>
                             <StatusBar />
                         </div>
@@ -394,6 +413,14 @@ export function MobileShell() {
                         >
                             <Suspense fallback={null}>
                                 {actionMounted && <OrderActionSheet />}
+                            </Suspense>
+                        </ModuleErrorBoundary>
+                        <ModuleErrorBoundary
+                            onRetry={resetCondWizard}
+                            fallback={props => <SheetLoadError {...props} open={condRequest !== null} onClose={closeCondWizard} testId='cond-wizard-load-error' />}
+                        >
+                            <Suspense fallback={null}>
+                                {condMounted && <CondWizardSheet request={condRequest} />}
                             </Suspense>
                         </ModuleErrorBoundary>
                         <OrderConfirmSheet />

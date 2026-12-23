@@ -43,3 +43,7 @@ export const loadNoticeCenterSheet = () => import('../components/notice-center-s
  * 只在展開時掛載，收合時不載入、不讀 K 線。載入中與載入失敗時指數列顯示收合的兩格。
  */
 export const loadWatchIndexPanel = () => import('../components/watch-index-panel');
+/** 條件單的背景讀取（待處理數字）：這個瀏覽器連上過條件單伺服器才載入並啟動 */
+export const loadCondWatch = () => import('../components/cond/cond-watch');
+/** 設定條件單面板（交易頁、持倉頁、條件單清單開啟時才載入） */
+export const loadCondWizardSheet = () => import('../components/cond/cond-wizard-sheet');
