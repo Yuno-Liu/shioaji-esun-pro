@@ -9,10 +9,13 @@
 // 4) 只有 secure context 才 bootstrap()：web 模式會檢查 /api/v1/health → 啟動交易狀態（含行情串流）→ 訂閱委託回報。
 //    在它之前先 startContractRefresh()：商品異動（期貨夜盤前換參考價與漲跌停）時重讀手機用到的商品。
 //    非 secure context 不建立任何連線，由 SecureContextGate 顯示 HTTPS 說明。
+// 5) secure context 另外啟動 startCondMobile()：鎖單時暫停伺服器條件單、向引擎續租、釘住引擎監看的行情
+//    （docs/fork/conditional-orders.md §8.5）。沒有部署引擎時只有間隔很長的背景請求，畫面不變。
 //
 // 刻意不呼叫（規格 §12）：startTriggerEngine、startBracketRuntime、startOddSpreadService、
 // startBackgroundExecution、startConditionalRuntime、startAnalytics。
 
+import { startCondMobile } from '../cond/client/mobile';
 import { clearActivity } from '../lib/activity';
 import { bootstrap } from '../lib/boot';
 import { startContractRefresh } from '../lib/contract-refresh';
@@ -61,4 +64,5 @@ export function startMobile(secure: boolean): void {
     if (!secure) return;
     startContractRefresh();
     bootstrap();
+    startCondMobile();
 }

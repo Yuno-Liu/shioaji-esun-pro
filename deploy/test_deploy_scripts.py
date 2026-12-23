@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -17,7 +18,6 @@ import unittest
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SH_SCRIPT = os.path.join(REPO_ROOT, "scripts", "deploy-docker.sh")
 PS_SCRIPT = os.path.join(REPO_ROOT, "scripts", "deploy-docker.ps1")
-TOKEN_RE = re.compile(r"^ESUN_BRIDGE_TOKEN=([0-9a-f]{64})\r?$", re.M)
 
 def _find_bash() -> str | None:
     if os.name != "nt":
@@ -39,7 +39,7 @@ if ($errs.Count -gt 0) { throw "parse errors: $($errs -join '; ')" }
 $funcs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
 foreach ($f in $funcs) { . ([scriptblock]::Create($f.Extent.Text)) }
 $EnvFile = $env:DEPLOY_ENV_FILE
-Initialize-BridgeToken
+& $env:DEPLOY_PS_FUNCTION
 """
 
 
@@ -77,12 +77,17 @@ def _init_git_repo(path: str, git_env: dict[str, str]) -> str:
 
 
 class _TokenCases:
-    """bash 與 PowerShell 版本共用的 token 產生案例。"""
+    """bash 與 PowerShell、兩種 token 共用的產生案例。"""
+
+    token_name = "ESUN_BRIDGE_TOKEN"
+    bash_function = "ensure_bridge_token"
+    ps_function = "Initialize-BridgeToken"
 
     def run_ensure(self, project_dir: str) -> str:  # pragma: no cover - 由子類別實作
         raise NotImplementedError
 
     def setUp(self) -> None:
+        self.token_re = re.compile(rf"^{self.token_name}=([0-9a-f]{{64}})\r?$", re.M)
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = self._tmp.name
         self.env = os.path.join(self.dir, ".env")
@@ -91,49 +96,49 @@ class _TokenCases:
         self._tmp.cleanup()
 
     def test_fills_empty_token_without_printing_it(self) -> None:
-        _write(self.env, "WEB_PORT=8080\nESUN_BRIDGE_TOKEN=\nSJ_API_KEY=abc\n")
+        _write(self.env, f"WEB_PORT=8080\n{self.token_name}=\nSJ_API_KEY=abc\n")
         output = self.run_ensure(self.dir)
         content = _read(self.env)
-        tokens = TOKEN_RE.findall(content)
+        tokens = self.token_re.findall(content)
         self.assertEqual(len(tokens), 1, content)
         self.assertNotIn(tokens[0], output)
         self.assertIn("WEB_PORT=8080\n", content)
         self.assertIn("SJ_API_KEY=abc\n", content)
-        self.assertEqual(content.count("ESUN_BRIDGE_TOKEN="), 1)
+        self.assertEqual(content.count(f"{self.token_name}="), 1)
 
     def test_appends_token_when_missing_and_is_idempotent(self) -> None:
         _write(self.env, "WEB_PORT=8080")
         self.run_ensure(self.dir)
         first = _read(self.env)
         self.assertTrue(first.startswith("WEB_PORT=8080\n"), first)
-        self.assertEqual(len(TOKEN_RE.findall(first)), 1, first)
+        self.assertEqual(len(self.token_re.findall(first)), 1, first)
         self.run_ensure(self.dir)
         self.assertEqual(_read(self.env), first)
 
     def test_keeps_existing_token(self) -> None:
-        _write(self.env, "ESUN_BRIDGE_TOKEN=keep-me\n")
+        _write(self.env, f"{self.token_name}=keep-me\n")
         self.run_ensure(self.dir)
-        self.assertEqual(_read(self.env), "ESUN_BRIDGE_TOKEN=keep-me\n")
+        self.assertEqual(_read(self.env), f"{self.token_name}=keep-me\n")
 
     def test_preserves_crlf_line_endings(self) -> None:
-        _write(self.env, "WEB_PORT=8080\r\nESUN_BRIDGE_TOKEN=\r\nPORT=8080\r\n")
+        _write(self.env, f"WEB_PORT=8080\r\n{self.token_name}=\r\nPORT=8080\r\n")
         self.run_ensure(self.dir)
         content = _read(self.env)
-        self.assertEqual(len(TOKEN_RE.findall(content)), 1, content)
+        self.assertEqual(len(self.token_re.findall(content)), 1, content)
         self.assertNotIn("\n", content.replace("\r\n", ""))
         self.assertTrue(content.endswith("PORT=8080\r\n"))
 
     def test_duplicate_token_rewrites_last_line_like_compose(self) -> None:
         # compose 以最後一行為準：最後一行為空時改寫最後一行，不動使用者第一行的值
-        _write(self.env, "ESUN_BRIDGE_TOKEN=mytoken\nWEB_PORT=8080\nESUN_BRIDGE_TOKEN=\n")
+        _write(self.env, f"{self.token_name}=mytoken\nWEB_PORT=8080\n{self.token_name}=\n")
         output = self.run_ensure(self.dir)
         content = _read(self.env)
         lines = content.splitlines()
-        self.assertEqual(lines[0], "ESUN_BRIDGE_TOKEN=mytoken", content)
+        self.assertEqual(lines[0], f"{self.token_name}=mytoken", content)
         self.assertEqual(lines[1], "WEB_PORT=8080", content)
-        self.assertRegex(lines[2], r"^ESUN_BRIDGE_TOKEN=[0-9a-f]{64}$")
+        self.assertRegex(lines[2], self.token_re)
         self.assertEqual(len(lines), 3, content)
-        self.assertIn("重複的 ESUN_BRIDGE_TOKEN", output)
+        self.assertIn(f"重複的 {self.token_name}", output)
         self.assertNotIn("mytoken", output)
         self.assertNotIn(lines[2].split("=", 1)[1], output)
         # 冪等：再次執行不再改寫
@@ -141,10 +146,10 @@ class _TokenCases:
         self.assertEqual(_read(self.env), content)
 
     def test_duplicate_token_with_value_on_last_line_is_kept(self) -> None:
-        _write(self.env, "ESUN_BRIDGE_TOKEN=\nESUN_BRIDGE_TOKEN=mytoken\n")
+        _write(self.env, f"{self.token_name}=\n{self.token_name}=mytoken\n")
         output = self.run_ensure(self.dir)
-        self.assertEqual(_read(self.env), "ESUN_BRIDGE_TOKEN=\nESUN_BRIDGE_TOKEN=mytoken\n")
-        self.assertIn("重複的 ESUN_BRIDGE_TOKEN", output)
+        self.assertEqual(_read(self.env), f"{self.token_name}=\n{self.token_name}=mytoken\n")
+        self.assertIn(f"重複的 {self.token_name}", output)
         self.assertNotIn("mytoken", output)
 
 
@@ -153,7 +158,7 @@ class BashDeployScriptTest(_TokenCases, unittest.TestCase):
     def run_ensure(self, project_dir: str) -> str:
         env = dict(os.environ, DEPLOY_PROJECT_ROOT=project_dir, DEPLOY_SH=SH_SCRIPT.replace("\\", "/"))
         res = subprocess.run(
-            [BASH, "-c", 'source "$DEPLOY_SH" && ensure_bridge_token'],
+            [BASH, "-c", f'source "$DEPLOY_SH" && {self.bash_function}'],
             env=env, capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(res.returncode, 0, res.stderr)
@@ -196,13 +201,115 @@ class BashDeployScriptTest(_TokenCases, unittest.TestCase):
 @unittest.skipUnless(PWSH, "需要 pwsh")
 class PowerShellDeployScriptTest(_TokenCases, unittest.TestCase):
     def run_ensure(self, project_dir: str) -> str:
-        env = dict(os.environ, DEPLOY_PS_SCRIPT=PS_SCRIPT, DEPLOY_ENV_FILE=os.path.join(project_dir, ".env"))
+        env = dict(os.environ, DEPLOY_PS_SCRIPT=PS_SCRIPT, DEPLOY_ENV_FILE=os.path.join(project_dir, ".env"),
+                   DEPLOY_PS_FUNCTION=self.ps_function)
         res = subprocess.run(
             [PWSH, "-NoProfile", "-NonInteractive", "-Command", PS_HARNESS],
             env=env, capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
         return res.stdout + res.stderr
+
+
+class BashCondTokenTest(BashDeployScriptTest):
+    token_name = "COND_ENGINE_TOKEN"
+    bash_function = "ensure_cond_token"
+
+
+class PowerShellCondTokenTest(PowerShellDeployScriptTest):
+    token_name = "COND_ENGINE_TOKEN"
+    ps_function = "Initialize-CondToken"
+
+
+# up 只處理這三個服務；--no-deps 讓 compose 不會連帶重建 esun-bridge
+SERVICES_UP = "--no-deps shioaji-pro-web shioaji-server cond-engine"
+BRIDGE_UP = "--no-deps --no-recreate esun-bridge"
+
+# 以函式替身取代 docker、curl、sleep 後執行 deploy-docker.sh 的 main，只記錄 docker 參數
+BASH_FLOW_HARNESS = r"""
+source "$DEPLOY_SH"
+docker() {
+    printf '%s\n' "$*" >> "$MOCK_DOCKER_LOG"
+    case "$*" in
+        "ps -a --filter name=^shioaji-pro-esun-bridge$ --format {{.Status}}")
+            [ -z "${MOCK_PS_FAILS:-}" ] || return 1
+            printf '%s' "${MOCK_BRIDGE_STATUS:-}" ;;
+        "compose up"*) [ -z "${MOCK_UP_FAILS:-}" ] || return 1 ;;
+    esac
+}
+curl() { return 1; }
+sleep() { :; }
+main "$DEPLOY_ACTION"
+"""
+
+
+@unittest.skipUnless(BASH, "需要 bash")
+class BashDeployFlowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+        self.env_file = os.path.join(self.dir, ".env")
+        self.log = os.path.join(self.dir, "docker.log")
+        _write(self.env_file, "WEB_PORT=8080\n")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_main(self, action: str = "up", expect: int = 0, **mock: str) -> list[str]:
+        cleared = ("WEB_PORT", "GIT_REVISION", "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_BRIDGE_TOKEN")
+        env = {k: v for k, v in os.environ.items() if k not in cleared}
+        env.update(DEPLOY_PROJECT_ROOT=self.dir, DEPLOY_SH=SH_SCRIPT.replace("\\", "/"), DEPLOY_ACTION=action,
+                   MOCK_DOCKER_LOG=self.log.replace("\\", "/"), **mock)
+        if os.path.exists(self.log):
+            os.remove(self.log)
+        res = subprocess.run([BASH, "-c", BASH_FLOW_HARNESS], env=env, capture_output=True, text=True, encoding="utf-8")
+        self.output = res.stdout + res.stderr
+        self.assertEqual(res.returncode, expect, self.output)
+        return _read(self.log).splitlines()
+
+    def test_up_names_services_and_leaves_existing_bridge_alone(self) -> None:
+        for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
+            with self.subTest(status=status):
+                calls = self.run_main(MOCK_BRIDGE_STATUS=status)
+                self.assertEqual([c for c in calls if c.startswith("compose up")], [f"compose up -d --build {SERVICES_UP}"])
+                self.assertFalse([c for c in calls if "esun-bridge" in c and not c.startswith("ps -a ")], calls)
+                self.assertIn(status, self.output)
+
+    def test_up_creates_missing_bridge_once_after_the_others(self) -> None:
+        calls = self.run_main()
+        self.assertEqual([c for c in calls if c.startswith("compose up")],
+                         [f"compose up -d --build {SERVICES_UP}", f"compose up -d --build {BRIDGE_UP}"])
+
+    def test_unknown_bridge_state_is_left_alone(self) -> None:
+        calls = self.run_main(MOCK_PS_FAILS="1")
+        self.assertFalse([c for c in calls if c.endswith("esun-bridge")], calls)
+        self.assertIn("無法查詢 esun-bridge", self.output)
+
+    def test_failed_up_stops_before_touching_the_bridge(self) -> None:
+        calls = self.run_main(expect=1, MOCK_UP_FAILS="1")
+        self.assertEqual(calls[-1], f"compose up -d --build {SERVICES_UP}")
+
+    def test_both_tokens_generated_once_and_never_printed(self) -> None:
+        self.run_main()
+        content = _read(self.env_file)
+        tokens = re.findall(r"^(?:ESUN_BRIDGE|COND_ENGINE)_TOKEN=([0-9a-f]{64})$", content, re.M)
+        self.assertEqual(len(set(tokens)), 2, "兩個 token 必須不同")
+        for token in tokens:
+            self.assertNotIn(token, self.output)
+        self.run_main()
+        self.assertEqual(_read(self.env_file), content)
+
+    def test_send_mode_defaults_to_off_and_is_reported(self) -> None:
+        self.run_main()
+        self.assertIn("COND_ENGINE_SEND=off", self.output)
+        self.assertNotIn("沒有 COND_ENGINE_TOKEN", self.output)
+        self.assertNotIn("COND_ENGINE_SEND", _read(self.env_file))
+
+    def test_without_env_file_warns_that_engine_refuses_everything(self) -> None:
+        os.remove(self.env_file)
+        self.run_main()
+        self.assertIn("沒有 COND_ENGINE_TOKEN", self.output)
+        self.assertFalse(os.path.exists(self.env_file))
 
 
 # 腳本會改動、且必須在結束時還原的行程環境變數
@@ -226,7 +333,14 @@ $global:Records = New-Object System.Collections.ArrayList
 function global:Add-MockRecord([string]$kind, $argList) {
     [void]$global:Records.Add([ordered]@{ kind = $kind; args = (@($argList) -join ' '); env = (Get-MockEnv) })
 }
-function global:docker { Add-MockRecord 'docker' $args; $global:LASTEXITCODE = 0 }
+function global:docker {
+    Add-MockRecord 'docker' $args
+    $global:LASTEXITCODE = 0
+    if ($args[0] -eq 'ps') {
+        if ($env:MOCK_PS_FAILS) { $global:LASTEXITCODE = 1; return }
+        if ($env:MOCK_BRIDGE_STATUS) { $env:MOCK_BRIDGE_STATUS }
+    }
+}
 function global:python {
     Add-MockRecord 'python' $args
     $joined = @($args) -join ' '
@@ -277,7 +391,8 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         result_file = os.path.join(self.dir, "result.json")
         with open(steps_file, "w", encoding="utf-8") as f:
             json.dump(steps, f, ensure_ascii=False)
-        cleared = set(MANAGED_ENV) | {"WEB_SERVER_NAMES", "ESUN_HOST_BRIDGE_BIND", "MOCK_ESUN_SDK_MISSING"}
+        cleared = set(MANAGED_ENV) | {"WEB_SERVER_NAMES", "ESUN_HOST_BRIDGE_BIND", "MOCK_ESUN_SDK_MISSING",
+                                      "COND_ENGINE_SEND", "COND_ENGINE_TOKEN"}
         env = {k: v for k, v in os.environ.items() if k.upper() not in cleared}
         env.update(
             DEPLOY_PROJECT_ROOT=self.dir, DEPLOY_PS_SCRIPT=PS_SCRIPT, DEPLOY_ENV_FILE=self.env_file,
@@ -299,9 +414,14 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         return [r for r in result["records"] if r["kind"] == kind]
 
     def compose_up(self, result: dict) -> dict:
-        ups = [r for r in self.records(result, "docker") if r["args"].startswith("compose up")]
+        """web、sidecar、條件單引擎那一次 up（建立 bridge 的另一次見 bridge_ups）。"""
+        ups = [r for r in self.records(result, "docker") if r["args"].endswith(SERVICES_UP)]
         assert len(ups) == 1, result
         return ups[0]
+
+    def bridge_ups(self, result: dict) -> list[str]:
+        return [r["args"] for r in self.records(result, "docker")
+                if r["args"].startswith("compose up") and not r["args"].endswith(SERVICES_UP)]
 
     def start_process(self, result: dict) -> dict:
         starts = self.records(result, "start-process")
@@ -312,6 +432,49 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         expected = expected or {}
         for name in MANAGED_ENV:
             self.assertEqual(result["envAfter"][name], expected.get(name), name)
+
+    def test_full_container_up_leaves_existing_bridge_alone(self) -> None:
+        for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
+            with self.subTest(status=status):
+                (result,) = self.run_steps([{"params": {"Action": "up"}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"}],
+                                           shell_env={"MOCK_BRIDGE_STATUS": status})
+                self.assertEqual(result["exit"], 0, self.output)
+                self.assertEqual(self.compose_up(result)["args"], f"compose up -d --build {SERVICES_UP}")
+                self.assertEqual(self.bridge_ups(result), [])
+                self.assertIn(status, self.output)
+
+    def test_full_container_up_creates_missing_bridge(self) -> None:
+        build, no_build = self.run_steps([
+            {"params": {"Action": "up"}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"},
+            {"params": {"Action": "up", "NoBuild": True}, "envFile": None},
+        ])
+        self.assertEqual(self.bridge_ups(build), [f"compose up -d --build {BRIDGE_UP}"])
+        self.assertEqual(self.bridge_ups(no_build), [f"compose up -d {BRIDGE_UP}"])
+        self.assertEqual(self.compose_up(no_build)["args"], f"compose up -d {SERVICES_UP}")
+
+    def test_unknown_bridge_state_is_left_alone(self) -> None:
+        (result,) = self.run_steps([{"params": {"Action": "up"}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"}],
+                                   shell_env={"MOCK_PS_FAILS": "1"})
+        self.assertEqual(result["exit"], 0, self.output)
+        self.assertEqual(self.bridge_ups(result), [])
+        self.assertIn("無法查詢 esun-bridge", self.output)
+
+    def test_host_bridge_never_touches_bridge_container(self) -> None:
+        (result,) = self.run_steps(
+            [{"params": {"Action": "up", "HostBridge": True}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"}])
+        self.assertEqual(self.compose_up(result)["args"], f"compose up -d --build {SERVICES_UP}")
+        self.assertFalse([r["args"] for r in self.records(result, "docker") if "esun-bridge" in r["args"]])
+
+    def test_both_paths_generate_cond_token_without_printing_it(self) -> None:
+        for params in ({"Action": "up"}, {"Action": "up", "HostBridge": True}):
+            with self.subTest(params=params):
+                self.run_steps([{"params": params, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"}])
+                content = _read(self.env_file)
+                (token,) = re.findall(r"^COND_ENGINE_TOKEN=([0-9a-f]{64})$", content, re.M)
+                self.assertNotIn(token, self.output)
+                self.assertIn("COND_ENGINE_SEND=off", self.output)
+                self.run_steps([{"params": params, "envFile": None}])
+                self.assertEqual(_read(self.env_file), content)
 
     def test_env_restored_and_reread_between_runs_in_same_session(self) -> None:
         base = (
@@ -389,7 +552,7 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         self.assertEqual(self.start_process(result)["env"]["ESUN_ALLOWED_HOSTS"], "explicit.lan")
 
     def test_host_bridge_uses_last_duplicate_token_like_compose(self) -> None:
-        env_file = "ESUN_BRIDGE_TOKEN=\nWEB_PORT=8080\nESUN_BRIDGE_TOKEN=mytoken\n"
+        env_file = "ESUN_BRIDGE_TOKEN=\nWEB_PORT=8080\nESUN_BRIDGE_TOKEN=mytoken\nCOND_ENGINE_TOKEN=cond\n"
         (result,) = self.run_steps([{"params": {"Action": "up", "HostBridge": True}, "envFile": env_file}])
         self.assertEqual(result["exit"], 0, self.output)
         # nginx 經 compose 取最後一行；宿主機 bridge 必須拿到同一個 token，.env 也不得被改寫
@@ -449,10 +612,57 @@ class ComposeAndDocsTest(unittest.TestCase):
         self.assertNotRegex(web, r"(?m)^    depends_on:")
         self.assertNotRegex(web, r"(?m)^\s+esun-bridge:")
 
+    def test_esun_bridge_service_is_unchanged(self) -> None:
+        # 改了這個區段（連註解），下一次未指定服務的 docker compose up 就可能重建連著玉山正式環境的 bridge。
+        # 確定要改時：排在收盤後重建 bridge 的那次更新，並同時更新這個雜湊
+        digest = hashlib.sha256(self.service_block("esun-bridge").rstrip("\n").encode("utf-8")).hexdigest()
+        self.assertEqual(digest, "c18931adbfb61272a47b95120b187801458d4c3693b0bd8d9938980f9611e62d")
+
+    def test_cond_engine_container(self) -> None:
+        block = self.service_block("cond-engine")
+        for line in (
+            'network_mode: "service:shioaji-pro-web"', "restart: always", "init: true", "read_only: true",
+            "tmpfs:\n      - /tmp", "cap_drop:\n      - ALL", "security_opt:\n      - no-new-privileges:true",
+            "volumes:\n      - cond-state:/app/state", "logging: *default-logging", "mem_limit: 256m",
+            "depends_on:\n      shioaji-pro-web:\n        condition: service_started\n        restart: true\n    environment:",
+        ):
+            self.assertIn(f"\n    {line}\n", block)
+        self.assertIn("\n      target: cond-engine\n", block)
+        # 只聽 loopback，也不拿任何券商憑證
+        for forbidden in ("ports:", "expose:", "SJ_API_KEY", "SJ_SEC_KEY", "SJ_CA_", "ESUN_", "certs", "env_file"):
+            self.assertNotIn(forbidden, block)
+        compose = _read(os.path.join(REPO_ROOT, "docker-compose.yml")).replace("\r\n", "\n")
+        self.assertRegex(compose, r"(?m)^volumes:\n(?:  \S+:\n)*  cond-state:$")
+
+    def test_cond_engine_environment(self) -> None:
+        def env(service: str) -> dict[str, str]:
+            return dict(re.findall(r"(?m)^      - ([A-Z_]+)=(.*)$", self.service_block(service)))
+        engine, web, sidecar = env("cond-engine"), env("shioaji-pro-web"), env("shioaji-server")
+        self.assertEqual(engine["COND_ENGINE_SEND"], "${COND_ENGINE_SEND:-off}")
+        # 引擎與 sidecar 對環境的認知必須來自同一個來源
+        self.assertEqual(engine["SJ_PRODUCTION"], sidecar["SJ_PRODUCTION"])
+        for name in ("COND_ENGINE_TOKEN", "WEB_BASIC_AUTH", "WEB_SERVER_NAMES", "PORT"):
+            self.assertEqual(engine[name], web[name], name)
+        self.assertIn(f'"{engine["WEB_BIND"]}:', self.service_block("shioaji-pro-web"))
+        self.assertEqual(engine["COND_ENGINE_SIDECAR_URL"], "http://" + sidecar["SJ_HTTP_ADDR"])
+        # token 只給 web（nginx）與引擎
+        for service in ("shioaji-server", "esun-bridge"):
+            self.assertNotIn("COND_ENGINE", self.service_block(service), service)
+
+    def test_cond_engine_healthcheck_also_checks_web(self) -> None:
+        block = self.service_block("cond-engine")
+        self.assertIn("http://127.0.0.1:8091/cond/healthz", block)
+        self.assertIn("'http://127.0.0.1:'+process.env.PORT+'/healthz'", block)
+
+    def test_docs_cover_recovery_and_rollback(self) -> None:
+        text = _read(os.path.join(REPO_ROOT, "docs", "fork", "esun.md"))
+        self.assertIn("docker compose up -d --no-deps --force-recreate shioaji-server cond-engine", text)
+        self.assertIn("docker compose stop cond-engine", text)
+
     def test_restart_policies(self) -> None:
         # web 與 sidecar 共用網路命名空間，必須同為 always：Docker Desktop 正常關閉會先停容器，
         # unless-stopped 之後不會再啟動（2026-11-13 兩次重啟後整組停著）。只改一邊會留下半套服務
-        for name in ("shioaji-pro-web", "shioaji-server"):
+        for name in ("shioaji-pro-web", "shioaji-server", "cond-engine"):
             self.assertRegex(self.service_block(name), r"(?m)^    restart: always$", name)
         # bridge 一啟動就登入玉山：Docker 重啟後是否啟動由使用者決定
         self.assertRegex(self.service_block("esun-bridge"), r"(?m)^    restart: unless-stopped$")
@@ -462,7 +672,7 @@ class ComposeAndDocsTest(unittest.TestCase):
         self.assertRegex(compose, r'(?m)^x-logging: &default-logging\n  driver: json-file\n  options:\n'
                                   r'    max-size: "10m"\n    max-file: "3"$')
         # bridge 的輪替於 2026-11-13 隨 bridge 更新（收盤後重建）一起加上
-        for name in ("shioaji-pro-web", "shioaji-server", "esun-bridge"):
+        for name in ("shioaji-pro-web", "shioaji-server", "cond-engine", "esun-bridge"):
             self.assertRegex(self.service_block(name), r"(?m)^    logging: \*default-logging$", name)
 
     def test_sidecar_healthcheck_also_checks_web(self) -> None:

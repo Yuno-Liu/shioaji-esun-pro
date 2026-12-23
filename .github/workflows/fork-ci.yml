@@ -55,6 +55,16 @@ jobs:
       - name: Build web (nginx) image
         run: docker build --target runner --build-arg GIT_REVISION="$(git rev-parse --short HEAD)" -t shioaji-pro-web:ci .
 
+      # 條件單引擎：以 vite.engine.config.ts 打包成單檔（Dockerfile 的 cond-engine-builder）
+      - name: Build cond-engine image
+        run: docker build --target cond-engine -t shioaji-pro-cond-engine:ci .
+
+      - name: Cond-engine image is non-root and contains only the bundle
+        run: |
+          test "$(docker run --rm --network none shioaji-pro-cond-engine:ci id -u)" = "10002"
+          test "$(docker run --rm --network none shioaji-pro-cond-engine:ci find /app -type f)" = "/app/main.mjs"
+          docker run --rm --network none shioaji-pro-cond-engine:ci node --check main.mjs
+
       - name: Web image contains the mobile entry (mobile.html)
         run: docker run --rm --entrypoint test shioaji-pro-web:ci -f /usr/share/nginx/html/mobile.html
 
@@ -83,8 +93,15 @@ jobs:
           docker run --rm \
             -e SHIOAJI_API_UPSTREAM=http://127.0.0.1:21322 \
             -e ESUN_BRIDGE_TOKEN=ci-token \
+            -e COND_ENGINE_TOKEN=ci-token \
             -e WEB_SERVER_NAMES="trade.example 192.0.2.10" \
             shioaji-pro-web:ci nginx -t
+
+      # 退訂備援、token 範圍與 /cond/ 的檢查：真正的 nginx ＋ 本機假上游
+      - name: nginx behaviour with fake upstreams
+        env:
+          SHIOAJI_NGINX_IMAGE: shioaji-pro-web:ci
+        run: python -m unittest discover -s deploy -p test_nginx_container.py -v
 
       - name: Bridge image runs as non-root with SDK importable
         run: |

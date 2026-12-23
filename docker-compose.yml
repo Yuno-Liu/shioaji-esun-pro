@@ -7,7 +7,7 @@
 # - 專案目錄以唯讀掛載給橋接（ESUN_CONFIG_HOST_DIR，預設 .），登入熔斷狀態存於具名 volume。
 # 需要區網存取時，請設定 WEB_BIND、WEB_SERVER_NAMES 並啟用 WEB_BASIC_AUTH，切勿直接開放 8080/8090。
 
-# 容器日誌輪替（json-file，每檔 10 MB、保留 3 檔）：三個服務都套用。
+# 容器日誌輪替（json-file，每檔 10 MB、保留 3 檔）：所有服務都套用。
 # 注意：修改 esun-bridge 的 compose 設定會讓下一次 docker compose up 重建連著玉山正式環境的 bridge，
 # 所以它的設定只在收盤後重建 bridge 時調整（日誌輪替於 2026-11-13 隨 bridge 更新一起加上）。
 x-logging: &default-logging
@@ -38,6 +38,8 @@ services:
       - SHIOAJI_API_UPSTREAM=${SHIOAJI_API_UPSTREAM:-http://127.0.0.1:21322}
       - ESUN_BRIDGE_UPSTREAM=${ESUN_BRIDGE_UPSTREAM:-http://esun-bridge:8090}
       - ESUN_BRIDGE_TOKEN=${ESUN_BRIDGE_TOKEN:-}
+      # 條件單引擎（上游固定為 127.0.0.1:8091，見 Dockerfile 的 COND_ENGINE_UPSTREAM）；token 沒設定時引擎拒絕所有操作，退訂直接走 sidecar
+      - COND_ENGINE_TOKEN=${COND_ENGINE_TOKEN:-}
       - WEB_SERVER_NAMES=${WEB_SERVER_NAMES:-}
       - WEB_BASIC_AUTH=${WEB_BASIC_AUTH:-off}
       # NGINX_ENVSUBST_FILTER 由 Dockerfile 的 runner stage 統一定義
@@ -93,6 +95,73 @@ services:
       fi;
       exec shioaji server start --no-open'
 
+  # 伺服器端條件單引擎（docs/fork/conditional-orders.md）。web 重建會連帶重建它，所以 web 一律盤外部署；
+  # 回滾 web 或 sidecar 之前先 docker compose stop cond-engine。
+  cond-engine:
+    container_name: shioaji-pro-cond-engine
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: cond-engine
+    restart: always
+    logging: *default-logging
+    init: true
+    # 送單逾時 10 秒：讓進行中的請求有機會收到結果並落盤，避免留下結果不明的委託
+    stop_grace_period: 15s
+    # 與 sidecar 相同：共用 web 的網路命名空間，只聽 127.0.0.1:8091，不發佈任何埠
+    network_mode: "service:shioaji-pro-web"
+    depends_on:
+      shioaji-pro-web:
+        condition: service_started
+        restart: true
+    environment:
+      # off＝影子模式，只記錄不送單；simulation＝在永豐模擬環境送單。其他值引擎拒絕啟動，沒有正式環境的選項
+      - COND_ENGINE_SEND=${COND_ENGINE_SEND:-off}
+      # 與 shioaji-server 同一個來源；不是完全等於 false 時引擎拒絕送單
+      - SJ_PRODUCTION=${SJ_PRODUCTION:-false}
+      - COND_ENGINE_TOKEN=${COND_ENGINE_TOKEN:-}
+      - COND_ENGINE_SIDECAR_URL=http://127.0.0.1:21322
+      # 與 web 相同的值：判斷暴露範圍（沒有 Basic Auth 又不只綁本機時禁止啟用條件）與 web 是否存活
+      - WEB_BIND=${WEB_BIND:-127.0.0.1}
+      - WEB_BASIC_AUTH=${WEB_BASIC_AUTH:-off}
+      - WEB_SERVER_NAMES=${WEB_SERVER_NAMES:-}
+      - PORT=${PORT:-8080}
+      # 上限（docs/fork/conditional-orders.md §8.3）；格式錯誤時引擎拒絕啟動
+      - COND_LIMIT_LOTS_PER_ORDER=${COND_LIMIT_LOTS_PER_ORDER:-10}
+      - COND_LIMIT_AMOUNT_PER_ORDER=${COND_LIMIT_AMOUNT_PER_ORDER:-1000000}
+      - COND_LIMIT_ENTRIES_PER_DAY=${COND_LIMIT_ENTRIES_PER_DAY:-20}
+      - COND_LIMIT_ENTRY_AMOUNT_PER_DAY=${COND_LIMIT_ENTRY_AMOUNT_PER_DAY:-3000000}
+      - COND_LIMIT_EXITS_PER_DAY=${COND_LIMIT_EXITS_PER_DAY:-200}
+      - COND_LIMIT_SENDS_PER_SYMBOL_PER_MINUTE=${COND_LIMIT_SENDS_PER_SYMBOL_PER_MINUTE:-3}
+      - COND_LIMIT_ACTIVE_PLANS=${COND_LIMIT_ACTIVE_PLANS:-30}
+      - COND_LIMIT_WATCHED_SYMBOLS=${COND_LIMIT_WATCHED_SYMBOLS:-20}
+      - COND_LIMIT_VALIDITY_DAYS=${COND_LIMIT_VALIDITY_DAYS:-30}
+      - COND_LIMIT_ENTRY_GUARD_PCT=${COND_LIMIT_ENTRY_GUARD_PCT:-2}
+    volumes:
+      - cond-state:/app/state
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    # 估計常駐 60–90 MB，healthcheck 另外短暫啟動一個 node；上線後依實際用量調整
+    mem_limit: 256m
+    healthcheck:
+      # 同 sidecar：一併檢查 web 的 /healthz，web 單獨重啟而引擎留在舊的網路命名空間時回報 unhealthy。
+      # 恢復：docker compose up -d --no-deps --force-recreate shioaji-server cond-engine
+      test:
+        - CMD
+        - node
+        - -e
+        - "Promise.all(['http://127.0.0.1:8091/cond/healthz','http://127.0.0.1:'+process.env.PORT+'/healthz'].map(u=>fetch(u,{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)throw r.status}))).then(()=>process.exit(0),()=>process.exit(1))"
+      interval: 30s
+      timeout: 10s
+      start_period: 20s
+      retries: 3
+
   esun-bridge:
     container_name: shioaji-pro-esun-bridge
     build:
@@ -132,4 +201,5 @@ services:
     pids_limit: 512
 
 volumes:
+  cond-state:
   esun-state:

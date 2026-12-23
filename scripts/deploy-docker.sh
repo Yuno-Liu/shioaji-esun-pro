@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
 # Shioaji Pro Web — Docker 一鍵部署管理腳本 (Linux / macOS / Git Bash)
-# 首次執行會自動在 .env 產生 ESUN_BRIDGE_TOKEN（不會顯示於畫面）。
+# 首次執行會自動在 .env 產生 ESUN_BRIDGE_TOKEN 與 COND_ENGINE_TOKEN（不會顯示於畫面，之後不更換）。
+# up 只重建 web、永豐 sidecar 與條件單引擎；已存在的 esun-bridge 容器一律不動。
 # ─────────────────────────────────────────────────────────────────────────────
 
 set -eu
@@ -46,35 +47,37 @@ generate_token() {
     fi
 }
 
-# 若 .env 沒有（或為空的）ESUN_BRIDGE_TOKEN，產生 32 bytes 隨機 token 寫入；不輸出 token 內容
-ensure_bridge_token() {
+# 若 .env 沒有（或為空的）指定的 token，產生 32 bytes 隨機值寫入；不輸出 token 內容
+# 參數：變數名稱、新增該行時寫在上一行的說明
+ensure_env_token() {
+    local name="$1" comment="$2"
     if [ ! -f .env ]; then
-        warn "找不到 .env，略過 ESUN_BRIDGE_TOKEN 產生"
+        warn "找不到 .env，略過 ${name} 產生"
         return 0
     fi
     # 與 docker compose 相同：同名鍵重複時最後一行生效（dotenv_value 讀最後一行，這裡也改寫最後一行）
-    local token_re='^[[:space:]]*ESUN_BRIDGE_TOKEN[[:space:]]*=' count last
+    local token_re="^[[:space:]]*${name}[[:space:]]*=" count last
     count="$(grep -Ec "$token_re" .env || true)"
     if [ "$count" -gt 1 ]; then
-        warn "偵測到 .env 有重複的 ESUN_BRIDGE_TOKEN（${count} 行），以最後一行為準（與 docker compose 相同），請刪除多餘的行"
+        warn "偵測到 .env 有重複的 ${name}（${count} 行），以最後一行為準（與 docker compose 相同），請刪除多餘的行"
     fi
-    if [ -n "$(dotenv_value ESUN_BRIDGE_TOKEN)" ]; then
+    if [ -n "$(dotenv_value "$name")" ]; then
         return 0
     fi
 
     local token tmp
     token="$(generate_token)"
     if [ "${#token}" -ne 64 ]; then
-        error "無法產生 ESUN_BRIDGE_TOKEN"
+        error "無法產生 ${name}"
         return 1
     fi
     tmp="$(mktemp "${TMPDIR:-/tmp}/shioaji-env.XXXXXX")"
     if [ "$count" -gt 0 ]; then
         last="$(grep -En "$token_re" .env | tail -n 1 | cut -d: -f1)"
-        TOKEN="$token" awk -v BINMODE=3 -v last="$last" '
+        TOKEN="$token" awk -v BINMODE=3 -v last="$last" -v name="$name" '
             FNR == last {
                 cr = ($0 ~ /\r$/) ? "\r" : ""
-                print "ESUN_BRIDGE_TOKEN=" ENVIRON["TOKEN"] cr
+                print name "=" ENVIRON["TOKEN"] cr
                 next
             }
             { print }
@@ -84,14 +87,21 @@ ensure_bridge_token() {
         if [ -s "$tmp" ] && [ "$(tail -c 1 "$tmp" | od -An -c | tr -d ' ')" != '\n' ]; then
             printf '\n' >> "$tmp"
         fi
-        printf '# 由 deploy-docker 自動產生：nginx 以此 token 存取玉山橋接（瀏覽器不持有）\n' >> "$tmp"
-        printf 'ESUN_BRIDGE_TOKEN=%s\n' "$token" >> "$tmp"
+        printf '# %s\n%s=%s\n' "$comment" "$name" "$token" >> "$tmp"
     fi
     # 以 cat 覆寫，保留 .env 原本的權限與擁有者
     cat "$tmp" > .env
     rm -f "$tmp"
     token=""
-    success "已在 .env 產生 ESUN_BRIDGE_TOKEN（內容不顯示）"
+    success "已在 .env 產生 ${name}（內容不顯示）"
+}
+
+ensure_bridge_token() {
+    ensure_env_token ESUN_BRIDGE_TOKEN "由 deploy-docker 自動產生：nginx 以此 token 存取玉山橋接（瀏覽器不持有）"
+}
+
+ensure_cond_token() {
+    ensure_env_token COND_ENGINE_TOKEN "由 deploy-docker 自動產生：nginx 以此 token 存取條件單引擎（瀏覽器不持有）"
 }
 
 check_docker() {
@@ -153,6 +163,7 @@ init_files() {
     fi
 
     ensure_bridge_token
+    ensure_cond_token
 }
 
 # 建置版本標籤：docker-compose.yml 以 GIT_REVISION 傳給 web 映像（畫面顯示「dev · <commit>」）。
@@ -165,17 +176,48 @@ export_git_revision() {
     fi
 }
 
+# bridge 一啟動就登入玉山、可能連著正式環境：容器已存在（不論是否執行中）就完全不動，只有不存在時才建立。
+# 查不到狀態時當作已存在，不冒險重建；--no-recreate 是第二道保護
+ensure_bridge_container() {
+    local state
+    if ! state="$(docker ps -a --filter 'name=^shioaji-pro-esun-bridge$' --format '{{.Status}}')"; then
+        warn "無法查詢 esun-bridge 容器狀態，這次不處理 bridge"
+        return 0
+    fi
+    if [ -n "$state" ]; then
+        info "esun-bridge 容器已存在，不重建也不啟動（目前狀態：${state}）"
+        return 0
+    fi
+    info "找不到 esun-bridge 容器，建立並啟動..."
+    if ! docker compose up -d --build --no-deps --no-recreate esun-bridge; then
+        error "docker compose up esun-bridge 失敗，請檢查上方訊息（web、sidecar 與條件單引擎已更新）。"
+        exit 1
+    fi
+}
+
+# 讓使用者知道條件單引擎會不會送單；token 只說有沒有，不顯示內容
+report_cond_settings() {
+    info "條件單引擎 COND_ENGINE_SEND=$(effective_setting COND_ENGINE_SEND off)（off＝只記錄，不送單）"
+    if [ -z "$(effective_setting COND_ENGINE_TOKEN "")" ]; then
+        warn "沒有 COND_ENGINE_TOKEN：條件單引擎會拒絕所有操作，其他功能不受影響"
+    fi
+}
+
 action_up() {
     check_docker
     init_files
 
     export_git_revision
 
-    info "以全容器化模式啟動 Shioaji Pro Web 與 esun-bridge 容器..."
-    if ! docker compose up -d --build; then
+    report_cond_settings
+
+    info "以全容器化模式更新 web、永豐 sidecar 與條件單引擎..."
+    # 指定服務並加 --no-deps：不連帶重建 esun-bridge
+    if ! docker compose up -d --build --no-deps shioaji-pro-web shioaji-server cond-engine; then
         error "docker compose up 失敗，請檢查上方建置訊息（舊容器狀態不代表新版已部署）。"
         exit 1
     fi
+    ensure_bridge_container
 
     info "等待服務就緒 (3 秒)..."
     sleep 3
@@ -216,6 +258,12 @@ action_status() {
         echo "  - 運行環境: ${ENVIRONMENT:-未知}"
     else
         warn "玉山 Sidecar (/esun/health): 無法連線或尚未就緒 -> ${HEALTH_URL}"
+    fi
+
+    if curl -s -f -m 5 "${WEB_URL}/cond/healthz" > /dev/null 2>&1; then
+        success "條件單引擎 (/cond/healthz): 連線正常"
+    else
+        warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> ${WEB_URL}/cond/healthz"
     fi
 
     echo -e "${CYAN}────────────────────────────────────────────────────────────────────────${NC}"

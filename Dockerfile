@@ -18,7 +18,7 @@ COPY package.json pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --ignore-scripts
 
 # Copy application source files
-COPY tsconfig*.json vite.config.ts vite.fork.config.ts index.html approval.html mobile.html SHIOAJI_VERSION ./
+COPY tsconfig*.json vite.config.ts vite.fork.config.ts vite.engine.config.ts index.html approval.html mobile.html SHIOAJI_VERSION ./
 COPY public ./public
 COPY schemas ./schemas
 COPY src ./src
@@ -35,6 +35,34 @@ COPY scripts/chart-fills-demo ./scripts/chart-fills-demo
 # 預設 unknown 時維持上游行為（dev · unknown）。ARG 放在依賴安裝之後，commit 改變不會讓 pnpm install 快取失效。
 ARG GIT_REVISION=unknown
 RUN pnpm exec tsc -b && SHIOAJI_BUILD_REVISION="${GIT_REVISION}" pnpm exec vite build --config vite.fork.config.ts
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Stage 1b: 伺服器端條件單引擎（docs/fork/conditional-orders.md §2.2）
+# 從 builder 接續，只多跑一次打包；輸出單檔 /app/dist-engine/main.mjs
+# ─────────────────────────────────────────────────────────────────────────────
+FROM builder AS cond-engine-builder
+RUN pnpm exec vite build --config vite.engine.config.ts
+
+# 執行期只有 Node 與打包結果：沒有 node_modules、原始碼或任何憑證
+FROM node:22-bookworm-slim AS cond-engine
+
+WORKDIR /app
+
+ENV NODE_ENV=production
+
+COPY --from=cond-engine-builder /app/dist-engine/main.mjs ./main.mjs
+
+# 以非 root 使用者執行；具名 volume 首次建立時會沿用 /app/state 的擁有者與權限（狀態檔只有引擎可讀）
+RUN groupadd --system --gid 10002 cond \
+    && useradd --uid 10002 --gid cond --no-create-home --home-dir /tmp cond \
+    && mkdir -p /app/state \
+    && chown cond:cond /app/state \
+    && chmod 700 /app/state
+
+USER cond
+
+# 只聽 127.0.0.1:8091（與 web 共用網路命名空間），不 EXPOSE；healthcheck 在 docker-compose.yml
+CMD ["node", "main.mjs"]
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Stage 2: SinoPac Shioaji API server (行情 sidecar)
@@ -137,12 +165,14 @@ ENV PORT=8080
 ENV SHIOAJI_API_UPSTREAM=http://host.docker.internal:21322
 ENV ESUN_BRIDGE_UPSTREAM=http://esun-bridge:8090
 ENV ESUN_BRIDGE_TOKEN=
+ENV COND_ENGINE_UPSTREAM=http://127.0.0.1:8091
+ENV COND_ENGINE_TOKEN=
 ENV WEB_SERVER_NAMES=
 ENV WEB_BASIC_AUTH=off
 # 讓官方 entrypoint 由 /etc/resolv.conf 匯出 NGINX_LOCAL_RESOLVERS，
 # /esun/ 以 resolver 在執行期解析上游（橋接未啟動或 IP 改變都不會讓 nginx 起不來）
 ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
-ENV NGINX_ENVSUBST_FILTER="^(PORT|SHIOAJI_API_UPSTREAM|ESUN_BRIDGE_UPSTREAM|ESUN_BRIDGE_TOKEN|WEB_SERVER_NAMES|WEB_BASIC_AUTH|NGINX_LOCAL_RESOLVERS)\$"
+ENV NGINX_ENVSUBST_FILTER="^(PORT|SHIOAJI_API_UPSTREAM|ESUN_BRIDGE_UPSTREAM|ESUN_BRIDGE_TOKEN|COND_ENGINE_UPSTREAM|COND_ENGINE_TOKEN|WEB_SERVER_NAMES|WEB_BASIC_AUTH|NGINX_LOCAL_RESOLVERS)\$"
 
 EXPOSE 8080
 

@@ -32,6 +32,7 @@ git merge upstream/main                         # 不要 rebase：保留可追�
 
 | 檔案 | 上游 90 天 | 上游 30 天 | fork +／− | 處理原則 |
 | --- | ---: | ---: | ---: | --- |
+| `src/lib/trigger-engine.ts`（2026-12-23 統計） | 130 | 73 | +18／−7 | 只留掛鉤與 `reserveKeyFor` 的修正；伺服器條件單的接點見[下方](#伺服器條件單的接點與重用清單) |
 | `src/App.tsx` | 109 | 75 | +7／−3 | 只留掛鉤 |
 | `src/components/flash-order.tsx` | 86 | 80 | +5／−2 | 只留掛鉤 |
 | `src/components/candle-chart.tsx` | 84 | 65 | +3／−1 | 只留掛鉤 |
@@ -49,12 +50,13 @@ git merge upstream/main                         # 不要 rebase：保留可追�
 | `src/components/chart-order-popover.tsx` | 14 | 14 | +2／−0 | 只留掛鉤 |
 | `src/components/hud-header.tsx` | 13 | 7 | +304／−11 | 頂欄元件移到 `src/components/header-*.tsx` |
 | `src/components/hud-header.css.ts` | 11 | 4 | +274／−0 | 樣式移到 fork 新檔 |
+| `src/main.tsx`（2026-12-23 統計） | 8 | 2 | +2／−0 | 只啟動 `startCondDesktop()` |
 | `vite.config.ts` | 9 | 0 | +198／−1 → 只剩 `/esun` proxy | 不再加入 fork 邏輯 |
 | `src/lib/account-store.ts` | 8 | 7 | +106／−18 | 只新增、不改簽章 |
 | `package.json` | 7 | 3 | +7／−2 | 只動 `scripts` 的 `esun-bridge`／`docker:*`；`name` 已改為 fork 名稱 |
 | `README.md` | 7 | 4 | +237／−13 → +290／−0（開頭連續區塊） | fork 說明只放在檔案最前面、`# Shioaji Pro — 專業交易終端 Trading Terminal` 之前的一個連續區塊；從這一行到檔尾與上游逐位元組相同，衝突只會出現在開頭區塊。詳細內容放 `docs/fork/` |
 
-fork 自有、不會與上游衝突的檔案：`server/**`、`src/lib/esun/**`、`deploy/**`、`docs/fork/**`、`Dockerfile`、
+fork 自有、不會與上游衝突的檔案：`server/**`、`src/lib/esun/**`、`src/cond/**`、`deploy/**`、`docs/fork/**`、`Dockerfile`、
 `docker-compose.yml`、`scripts/deploy-docker.*`、`esun-config*.example`、`.env.docker.example`、`.github/workflows/fork-ci.yml`，
 以及手機版（[mobile.md](mobile.md)）的 `mobile.html`、`vite.fork.config.ts`、`src/mobile/**`、`deploy/Caddyfile.mobile.example`。
 手機入口由 `vite.fork.config.ts` 合併上游 `vite.config.ts` 加入，不在上游設定檔加 fork 邏輯；`src/mobile/**` 只呼叫 `src/lib` 既有函式。
@@ -92,6 +94,30 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 測試時序修正（2026-11-08，使用者同意修改上游測試檔）：`src/components/candle-chart-order.test.tsx` 的兩個信用條件案例在 CI 負載高時常失敗——「融券／借券只能賣」點價後沒等下單函式被呼叫就讀參數，改為先 `vi.waitFor` 等到呼叫；「融券買進查無空單」的 `withTradingState` 改為整個檔案只在第一次換成帶 `getTradingState` 的 mock、之後不再換回（原本每個測試結束時 `vi.doMock` 換回、下一個再換過去，CI 負載高時動態 `import()` 會取到換回的那份：`No "getTradingState" export is defined on the mock`），並先載入一次。合併上游時保留這兩處（上游若自行修正則以上游為準）。
 
 相關測試：`src/lib/odd-lot.test.ts`、`src/lib/trade-credit.test.ts`、`src/lib/credit-eligibility.test.ts`、`src/lib/chart-order-settings.test.ts`、`src/lib/flash-trigger.test.ts`、`src/components/order-ticket-credit.test.tsx`、`src/components/flash-order-credit.test.tsx`、`src/components/flash-order-short-cover.test.tsx`、`src/components/flash-order-cost.test.tsx`；2026-11-11 起另有 `src/lib/trigger-credit.test.ts`、`src/lib/trigger-background.test.ts`、`src/components/flash-order-trigger-credit.test.tsx`（三處融券觸買改為 fork 文字）與 `src/lib/bracket.test.ts` 的「fork：」案例。上游若改寫這些規則，這些測試應該會失敗；不要直接改回上游的預期。
+
+## 伺服器條件單的接點與重用清單
+
+設計見 [conditional-orders.md](conditional-orders.md)。上游檔案只有兩個接點，合併時要保留：
+
+| 檔案 | 接點 | 少了會怎樣 |
+| --- | --- | --- |
+| `src/lib/trigger-engine.ts` | 匯入 `assertNoServerExit`，並在 `createCommandBus` 的 `handle` 先呼叫它再執行 `handleCommand` | 伺服器已有同一部位的停損停利時，桌面仍會建立第二組，引擎要靠摘要發現後暫停自己那一邊 |
+| `src/main.tsx` | 匯入並呼叫 `startCondDesktop()`，放在 `startConditionalRuntime()` 之後 | 桌面鎖單不會暫停伺服器條件單，伺服器也看不到桌面的停損停利 |
+
+`assertNoServerExit` 只在引擎清單新鮮、而且同一環境、帳戶、商品、方向、信用別的部位確實在清單中時才擋。連不到、清單逾時、安全模式，或無法確定是不是同一部位時一律放行：引擎停止時，瀏覽器的停損停利是唯一的保護，不可擋住玉山、正式環境或期貨的單。整個帳戶的收盤前平倉也放行。兩邊重複時，引擎依瀏覽器上報的摘要暫停自己的條件。
+
+合併後要檢查：
+
+- **觸價單指令**：上游在 `Command` 新增指令時，`src/cond/client/exit-guard.test.ts` 會失敗。會新增、放大或恢復出場的指令加進 `CHECKED_OPS` 並在 `subjectsOf` 處理，其他加進 `UNCHECKED_OPS`。
+- **觸價單、括號單的欄位**：`src/cond/client/exit-shape.ts` 讀 `TriggerOrder` 的 `kind`、`role`、`time`、`account`、`env`、`orderCode`、`orderLot`、`orderCond`、`daytradeShort`、`octype`、`pending`、`bracketId`，以及 `BracketPlan` 的 `env`、`account`、`market`、`orderCode`、`orderLot`、`action`。上游改變語意時一起改。
+- **瀏覽器端用到的上游函式**：`getTriggers`、`onBecomeExecutor`、`getBrackets`、`isLive`、`envBase`、`pinQuote`、`subscribeRiskSettings`、`isMainWindow`。
+- **玉山代號**：`src/cond/client/account-key.ts` 為了讓伺服器直接使用，另外寫了一份 `isEsunBroker` 的規則；兩邊不同時測試會失敗。帳戶 key 的算法不可改，改了伺服器上既有的條件會對不到帳戶。
+
+伺服器引擎重用的上游純函式。上游改了規則，伺服器的判斷會跟著改，合併後要重跑 `src/cond` 的測試：
+
+- 直接使用：`odd-lot`、`warrant-rules`、`trial-frame`、`contract-market`、`display-book`、`trigger-credit`、`stock-exit-cond`、`conditional/session`、`order-refusal`、`order-outcome`、`order-status-label`、`working-order-quantity`（都在 `src/lib/`）；玉山階段另加 `esun/order-mapping`、`esun/report-adapter`。
+- 以 alias 切掉依賴後使用：`ticksize`、`limit-state`。`tick-bands`、`server-info-store`（必要時 `shioaji`）換成引擎自己的實作；上游若新增匯入，可能把瀏覽器專用的模組帶進引擎。
+- 不可使用：`risk.ts`（頂層使用 `window`）、`trigger-engine.ts`、`bracket.ts`。
 
 ## 同步紀錄
 
@@ -357,4 +383,4 @@ docker build --target runner      -t shioaji-pro-web:sync .
 - [ ] 手機版（`src/mobile/**`）只呼叫 `src/lib` 既有函式；上游改了 lib 的型別或語意時，手機版的型別檢查、測試與 QA 都要重跑，
   並量測手機首屏（設計規格 §13 的目標）。
 - [ ] fork CI（`.github/workflows/fork-ci.yml`）與上游 CI 都通過後，才合併回 `main`。
-- [ ] 合併後重新部署：`pnpm run docker:deploy`（或 `./scripts/deploy-docker.sh up`），確認 `docker compose ps` 三個服務都 healthy。
+- [ ] 合併後重新部署：`pnpm run docker:deploy`（或 `./scripts/deploy-docker.sh up`），確認 `docker compose ps` 四個服務（含 `cond-engine`）都 healthy。

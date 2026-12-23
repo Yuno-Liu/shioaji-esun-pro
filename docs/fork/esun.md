@@ -14,11 +14,14 @@ flowchart TD
     subgraph Docker["Docker Compose"]
         Nginx["shioaji-pro-web（nginx 1.30）<br/>127.0.0.1:8080 → 容器 :8080<br/>SPA ＋ 零緩衝 SSE 反向代理"]
         Sinopac["shioaji-pro-sinopac（shioaji-cli，版本＝SHIOAJI_VERSION）<br/>共用 web 網路命名空間 127.0.0.1:21322"]
+        CondEngine["shioaji-pro-cond-engine（Node 22，uid 10002）<br/>共用 web 網路命名空間 127.0.0.1:8091"]
         EsunBridge["shioaji-pro-esun-bridge（Python 3.11，uid 10001）<br/>compose 內網 :8090，不發佈到主機"]
     end
-    Client -->|"/、/api/*、/esun/*"| Nginx
+    Client -->|"/、/api/*、/esun/*、/cond/*"| Nginx
     Nginx -->|"/api/*"| Sinopac
     Nginx -->|"/esun/*（注入 X-Esun-Bridge-Token）"| EsunBridge
+    Nginx -->|"/cond/*、退訂（注入 X-Cond-Engine-Token）"| CondEngine
+    CondEngine -->|"行情、下單"| Sinopac
     Sinopac --> SinopacCloud["永豐金證券"]
     EsunBridge -->|"REST ＋ WebSocket"| EsunCloud["玉山證券"]
 ```
@@ -27,6 +30,7 @@ flowchart TD
 | --- | --- | --- |
 | `shioaji-pro-web`（`shioaji-pro-web`） | `runner` | nginx 代管建置後的 SPA（`index.html`、`approval.html`），反向代理 `/api/` 與 `/esun/`。只接受允許的 Host，拒絕跨來源請求，加上防點擊劫持等安全標頭。 |
 | `shioaji-server`（`shioaji-pro-sinopac`） | `shioaji` | 永豐 Shioaji API server。版本取自 repo 根目錄 `SHIOAJI_VERSION`（與上游 CI 同一來源）；讀取 `.env` 的 `SJ_API_KEY`／`SJ_SEC_KEY`，未設定時只待命並回報 unhealthy。 |
+| `cond-engine`（`shioaji-pro-cond-engine`） | `cond-engine` | 伺服器端條件單引擎（[conditional-orders.md](conditional-orders.md)）。預設 `COND_ENGINE_SEND=off` 只記錄、不送單。以非 root（uid 10002）、唯讀檔案系統執行，狀態存於具名 volume `cond-state`（`/app/state`），記憶體上限 256 MB。沒有它時其他功能照常。 |
 | `esun-bridge`（`shioaji-pro-esun-bridge`） | `esun-bridge` | 玉山證券橋接（`server/`）：委託、改價、減量、刪單、庫存、餘額、交割款、損益，以及 WebSocket 轉 `/esun/stream/orders` SSE。以非 root（uid 10001）執行，設定檔目錄唯讀掛載，登入熔斷狀態存於具名 volume `esun-state`（`/app/state`）。 |
 
 ## 前置準備
@@ -100,6 +104,8 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 | `WEB_SERVER_NAMES` | 空 | 額外允許的 Host（空白分隔），同時是 nginx `server_name` 與橋接 `ESUN_ALLOWED_HOSTS`。 |
 | `WEB_BASIC_AUTH` | `off` | nginx Basic Auth 的 realm；`off` 表示停用。 |
 | `ESUN_BRIDGE_TOKEN` | 空 | nginx 存取橋接的共享 token；部署腳本會自動產生（不顯示）。瀏覽器不持有 token。 |
+| `COND_ENGINE_SEND` | `off` | 條件單引擎的送單模式：`off` 只記錄；`simulation` 在永豐模擬環境送單。其他值引擎拒絕啟動，沒有正式環境的選項。 |
+| `COND_ENGINE_TOKEN` | 空 | nginx 存取條件單引擎的共享 token；部署腳本會自動產生（不顯示），重複執行不更換。空值時引擎拒絕所有條件單操作，退訂直接走 sidecar，其他功能不受影響。 |
 | `ESUN_CONFIG_HOST_DIR` | `.` | 玉山設定檔所在的主機目錄，唯讀掛載到橋接的 `/app/host-config`。 |
 | `ESUN_BRIDGE_UPSTREAM` | `http://esun-bridge:8090` | nginx 的橋接上游（結尾不要加 `/`）。 |
 | `SHIOAJI_API_UPSTREAM` | `http://127.0.0.1:21322` | nginx 的永豐上游。 |
@@ -109,8 +115,18 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 
 ## 啟動
 
-一鍵部署腳本會檢查 Docker、初始化缺少的 `.env`／設定檔／`certs/`、產生 `ESUN_BRIDGE_TOKEN`，並建置與啟動所有容器；
+一鍵部署腳本會檢查 Docker、初始化缺少的 `.env`／設定檔／`certs/`、產生 `ESUN_BRIDGE_TOKEN` 與
+`COND_ENGINE_TOKEN`，再建置並更新 web、永豐 sidecar 與條件單引擎（指定服務並加 `--no-deps`）；
 任何 docker 指令失敗都會中止並回報，不會把舊容器的狀態誤報成新版已部署。
+
+`up` 不動已存在的 `esun-bridge` 容器（不論執行中或停止），只印出目前狀態；容器不存在時（首次安裝、`down` 之後）才建立。
+`restart` 等於 `down` 再 `up`，會連 bridge 一起停掉並重新登入玉山。要更新 bridge 請在收盤後明確執行：
+
+```bash
+docker compose up -d --build --no-deps esun-bridge
+```
+
+**web 一律盤外部署**：web 重建時，共用它網路命名空間的 sidecar 與條件單引擎都會跟著重建，期間行情中斷、條件不會判斷。
 
 ```powershell
 pnpm run docker:deploy                 # 需要 PowerShell 7（pwsh）
@@ -121,7 +137,8 @@ pnpm run docker:deploy                 # 需要 PowerShell 7（pwsh）
 ./scripts/deploy-docker.sh up          # Linux / macOS / Git Bash
 ```
 
-或直接使用 compose（不會自動產生 token；沒有 token 時橋接只在 compose 內網可達）：
+或直接使用 compose（不會自動產生 token；沒有 token 時橋接只在 compose 內網可達，條件單引擎拒絕所有操作）。
+不指定服務時會包含 `esun-bridge`，映像或設定有變就會重建它：
 
 ```bash
 docker compose up -d --build
@@ -139,7 +156,7 @@ docker compose up -d --build
 ```
 
 腳本會以 `deploy/install_sdk.py` 安裝並驗證 Windows wheel，在宿主機背景啟動 `server/esun_trade_server.py`
-（預設只綁 `127.0.0.1:8090`，日誌在 `esun-bridge.log`／`esun-bridge.err.log`），再以 `--no-deps` 啟動 web 與永豐容器，
+（預設只綁 `127.0.0.1:8090`，日誌在 `esun-bridge.log`／`esun-bridge.err.log`），再以 `--no-deps` 啟動 web、永豐與條件單引擎容器，
 nginx 透過 `host.docker.internal` 代理到宿主機。若容器連不到宿主機的 127.0.0.1，可設定 `ESUN_HOST_BRIDGE_BIND=0.0.0.0`
 （橋接仍要求 `ESUN_BRIDGE_TOKEN`）。
 
@@ -160,6 +177,8 @@ nginx 透過 `host.docker.internal` 代理到宿主機。若容器連不到宿�
 - **跨來源防護**：`/api/` 與 `/esun/` 拒絕 Origin 與 Host 不符、`Origin: null`、`Sec-Fetch-Site: cross-site/same-site` 的請求（403）。
 - **橋接 token**：nginx 在 `/esun/` 注入 `X-Esun-Bridge-Token` 並覆寫客戶端自帶的同名標頭；橋接以常數時間比對。
   也就是說，nginx 本身就是信任邊界——能連到 nginx 的人就能操作交易端點。
+- **條件單引擎**：`/cond/` 套用與 `/api/` 相同的來源與 JSON 檢查，只允許 GET／POST，本文上限 64 KiB。`X-Cond-Engine-Token` 只注入
+  `/cond/` 與 `POST /api/v1/stream/unsubscribe`，不會送到 sidecar 或 bridge。引擎不持有任何券商金鑰，只聽容器內的 127.0.0.1。
 - **安全標頭**：`X-Frame-Options: DENY`、`Content-Security-Policy: frame-ancestors 'none'`、`X-Content-Type-Options: nosniff`、
   `Referrer-Policy: same-origin`；`index.html`／`approval.html` 不快取，只有帶雜湊的資產長期快取。
 - **最小權限**：橋接以 uid 10001 執行、`cap_drop: ALL`、`no-new-privileges`，設定檔目錄唯讀掛載。
@@ -245,8 +264,8 @@ pnpm run docker:status                    # 或 docker compose ps
 curl http://127.0.0.1:8080/esun/health    # 玉山登入狀態、環境、待配置項目
 curl http://127.0.0.1:8080/api/v1/info    # 永豐 sidecar 狀態
 docker compose exec esun-bridge curl -s localhost:8090/esun/livez   # 直接檢查橋接存活（不經 nginx）
-docker compose up -d                      # 修改 .env 後重新載入
-docker compose logs -f esun-bridge        # 或 shioaji-server、shioaji-pro-web
+./scripts/deploy-docker.sh up             # 修改 .env 後重新載入 web、sidecar、條件單引擎（盤外；bridge 另外處理）
+docker compose logs -f esun-bridge        # 或 shioaji-server、shioaji-pro-web、cond-engine
 pnpm run docker:down                      # 或 docker compose down
 ```
 
@@ -274,36 +293,94 @@ pnpm run docker:down                      # 或 docker compose down
 | bridge 還連不上券商（`wsOpen: false`） | 顯示「回報連線中斷」，已排定的自動重讀取消。這個提示不是常駐的：按「更新」或 App 回到前景的自動讀取會解除當下的提示，bridge 下一次補查（約 1 分鐘內）再提出；重新連上後才不再出現 |
 | `resync` 沒帶 `wsOpen`（較舊的 bridge，或 bridge 這次登入後還沒觀察到連線開啟） | 分不出上面兩種，維持手動：持倉待對帳保留到按「更新」 |
 
-### 永豐 sidecar 卡在舊的網路命名空間
+### 條件單引擎上線與確認
 
-`shioaji-server` 以 `network_mode: service:shioaji-pro-web` 共用 web 的網路命名空間。web 單獨重啟（`docker restart`、
-當掉後依 restart 政策自動重啟）或單獨重建時，sidecar 仍留在舊的命名空間，nginx 連不到 `127.0.0.1:21322`，`/api/` 回 502。
-sidecar 的 healthcheck 同時檢查自己的 `/api/v1/info` 與 web 的 `/healthz`（免 Basic Auth），這時會顯示 unhealthy。恢復：
+盤外進行（web 重建會中斷行情）。以下指令只顯示有沒有設定，不會印出 token：
+
+1. 確認 `.env` 已有 `COND_ENGINE_TOKEN`。部署腳本會自動產生；直接用 compose 時不會：
+
+   ```bash
+   grep -q '^COND_ENGINE_TOKEN=.' .env && echo "token 已設定" || echo "沒有 token：請先執行 ./scripts/deploy-docker.sh up"
+   ```
+
+2. 用部署腳本更新，再確認 web 與引擎的容器都拿到 token：
+
+   ```bash
+   ./scripts/deploy-docker.sh up
+   for c in shioaji-pro-web cond-engine; do
+     docker compose exec -T "$c" sh -c '[ -n "$COND_ENGINE_TOKEN" ] && echo "token 已設定" || echo "沒有 token"'
+   done
+   ```
+
+   任何一邊沒有 token，或 web 是在設定 token 之前建立的，引擎會拒絕所有條件單操作：手機不會出現入口（曾經連上過的瀏覽器會顯示沒有權限），鎖單也無法暫停引擎。
+
+3. 確認引擎健康，並讀得到狀態：
+
+   ```bash
+   docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine   # 要是 healthy
+   curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/cond/v1/status  # 要是 200；403 是 token 不對，502 是引擎不在同一個網路命名空間
+   ```
+
+   開啟 Basic Auth 時，`curl` 要加上 `-u <帳號>`。
+4. 手機「委託」的「條件單」標題不是「尚未就緒，沒有在監看」，才算完成。
+
+### 永豐 sidecar 與條件單引擎卡在舊的網路命名空間
+
+`shioaji-server` 與 `cond-engine` 以 `network_mode: service:shioaji-pro-web` 共用 web 的網路命名空間。web 單獨重啟（`docker restart`、
+當掉後依 restart 政策自動重啟）或單獨重建時，兩者仍留在舊的命名空間，nginx 連不到它們，`/api/` 與 `/cond/` 回 502。
+sidecar 的 healthcheck 同時檢查自己的 `/api/v1/info` 與 web 的 `/healthz`（免 Basic Auth），這時會顯示 unhealthy；
+條件單引擎的 healthcheck 也一樣，而且連不到 web 時會自己停止送單。恢復時兩個一起重建：
 
 ```bash
-docker compose up -d --no-deps --force-recreate shioaji-server
+docker compose up -d --no-deps --force-recreate shioaji-server cond-engine
 ```
 
-只重建 sidecar，不碰 web 與玉山 bridge。`--force-recreate` 不可省：web 是「重啟」（容器 ID 不變）時，compose 認為 sidecar
+只重建這兩個，不碰 web 與玉山 bridge（沒有部署條件單引擎時去掉 `cond-engine`）。`--force-recreate` 不可省：web 是「重啟」（容器 ID 不變）時，compose 認為 sidecar
 設定沒變、狀態為 Running，不加這個參數會什麼都不做（2026-11-13 以一次性 compose 專案實測；web 是「重建」時，不加也會重建）。
+
+### 回滾
+
+**先停條件單引擎**，再回滾 web 或 sidecar，避免引擎在新舊版本混用時判斷或送單：
+
+```bash
+docker compose stop cond-engine
+docker tag shioaji-pro-app-shioaji-pro-web:<回滾 tag> shioaji-pro-app-shioaji-pro-web:latest
+docker compose up -d --no-build --no-deps shioaji-pro-web shioaji-server
+# 確認行情與畫面正常後，才啟動引擎
+docker compose up -d --no-build --no-deps cond-engine
+# 啟動約 30 秒後確認引擎在新的網路命名空間：要是 healthy
+docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine
+```
+
+不是 `healthy`（或 `/cond/` 回 502）時，引擎可能還留在舊的網路命名空間，強制重建它：
+
+```bash
+docker compose up -d --no-build --no-deps --force-recreate cond-engine
+```
+
+- 引擎停止期間條件不會判斷，已在券商的委託不受影響；退訂會自動改走 sidecar。瀏覽器的停損停利照常可以新增、恢復與送出。
+- 回滾到沒有 `/cond/` 的 web 映像時，不要啟動引擎：手機打不開畫面、無法暫停。
+- `docker compose stop` 停掉的引擎在 Docker 重啟後會再啟動（`restart: always`）。要長時間停用，另外把 `.env` 的 `COND_ENGINE_SEND`
+  設為 `off`；要完全移除容器用 `docker compose rm -sf cond-engine`（狀態留在 `cond-state` volume）。
+- 狀態檔版本比程式新時，引擎進入安全模式（只能查看），不會嘗試轉換。不要刪除 `cond-state`：裡面有條件、委託紀錄與暫停狀態。
 
 ### 日誌輪替
 
-三個服務都使用 json-file 日誌輪替（每檔 10 MB、保留 3 檔，`docker-compose.yml` 的 `x-logging`），重建容器後生效。
+所有服務都使用 json-file 日誌輪替（每檔 10 MB、保留 3 檔，`docker-compose.yml` 的 `x-logging`），重建容器後生效。
 `esun-bridge` 的輪替在 2026-11-13 加入設定。注意：修改 `esun-bridge` 的 compose 設定會讓下一次 `docker compose up`
 重建連著玉山正式環境的 bridge，所以它的設定只在收盤後、準備重建 bridge 時調整。
 
 ### web 不依賴 esun-bridge
 
 `shioaji-pro-web` 沒有 `depends_on: esun-bridge`：nginx 以 resolver 在執行期解析 bridge，bridge 停止時 web 照常運作，
-`/esun/` 回 502。因此 `docker compose up -d shioaji-pro-web shioaji-server` 不會把刻意停掉的 bridge 啟動起來；
+`/esun/` 回 502。因此 `docker compose up -d shioaji-pro-web shioaji-server cond-engine` 不會把刻意停掉的 bridge 啟動起來；
 要啟動 bridge 時請明確寫出 `esun-bridge`，或不指定服務。
 
 ### 重啟策略
 
 | 服務 | `restart` | 原因 |
 | --- | --- | --- |
-| `shioaji-pro-web`、`shioaji-server` | `always` | Docker Desktop 或主機重啟後自動啟動。兩者共用網路命名空間，必須用同一個策略 |
+| `shioaji-pro-web`、`shioaji-server`、`cond-engine` | `always` | Docker Desktop 或主機重啟後自動啟動。三者共用網路命名空間，必須用同一個策略 |
 | `esun-bridge` | `unless-stopped` | 一啟動就登入玉山，重啟後要不要啟動由使用者決定 |
 
 原本三個都是 `unless-stopped`。Docker Desktop 正常關閉時會先停掉容器，`unless-stopped` 之後就不再啟動：2026-11-13 主機重開機與
@@ -340,3 +417,6 @@ Invoke-RestMethod -Method Post -ContentType 'application/json' -Body '{}' http:/
 `pnpm dev` 會把 `/esun` 代理到 `VITE_ESUN_BRIDGE_TARGET`（預設 `http://127.0.0.1:8090`）；`.env` 或環境變數有
 `ESUN_BRIDGE_TOKEN` 時由 dev proxy 注入標頭。橋接需另外以 `pnpm run esun-bridge`（或 `python server/esun_trade_server.py`）啟動；
 橋接離線時 `/esun` 請求會直接失敗，由前端顯示離線狀態。
+
+條件單的 `/cond/` 代理只在 fork 的設定裡：`pnpm exec vite --config vite.fork.config.ts`。預設連 `http://127.0.0.1:8091`，可用
+`VITE_COND_ENGINE_TARGET` 改；`COND_ENGINE_TOKEN` 同樣由代理注入。退訂攔截只在 nginx 做，開發伺服器的退訂直接到 sidecar。

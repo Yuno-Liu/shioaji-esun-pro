@@ -3,7 +3,7 @@
 // 規格：docs/fork/mobile-trading-spec.md §4.3
 import fs from 'node:fs';
 import path from 'node:path';
-import { defineConfig, mergeConfig, normalizePath, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
+import { defineConfig, loadEnv, mergeConfig, normalizePath, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
 import upstream from './vite.config';
 import { buildVersionLabel } from './src/lib/build-version';
 import {
@@ -124,10 +124,20 @@ function buildRevisionDefine(command: ConfigEnv['command']): Record<string, stri
 export default defineConfig(async (env: ConfigEnv) => {
     // 上游設定是函式型（依 mode／command 產生），用同一組 env 取得實際設定
     const base = (typeof upstream === 'function' ? await upstream(env) : upstream) as UserConfig;
+    const vars = loadEnv(env.mode, process.cwd(), '');
     // mergeConfig 會深層合併：rolldownOptions.input 保留 main、approval，再加上 mobile；plugins 陣列串接
     const merged = mergeConfig(base, {
         plugins: [mobileManifestPlugin()],
         define: buildRevisionDefine(env.command),
+        server: {
+            proxy: {
+                // 條件單引擎；token 只在代理端注入，瀏覽器不持有。退訂攔截只在 nginx 做，開發伺服器的退訂直接到 sidecar
+                '/cond/': {
+                    target: vars.VITE_COND_ENGINE_TARGET ?? 'http://127.0.0.1:8091',
+                    headers: vars.COND_ENGINE_TOKEN ? { 'X-Cond-Engine-Token': vars.COND_ENGINE_TOKEN } : {},
+                },
+            },
+        },
         build: {
             rolldownOptions: {
                 input: { mobile: path.resolve(__dirname, 'mobile.html') },

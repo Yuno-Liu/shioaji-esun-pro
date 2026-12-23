@@ -48,6 +48,7 @@ import { loadCompanyTab } from '../components/company/load-company-tab';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
 import { ChartPeriodRow } from '../components/chart-period-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
+import { CondTradeEntry } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { TickList } from '../components/tick-list';
 import { TradeChart } from '../components/trade-chart';
@@ -750,6 +751,7 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
             )}
 
             <TradePositionSummary orderable={orderable} sym={sym} isStock={isStock} />
+            <CondTradeEntry contract={contract} />
 
             {infoMounted && contract && (
                 <ModuleErrorBoundary

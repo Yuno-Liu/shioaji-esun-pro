@@ -12,7 +12,9 @@
 // - 券商＋環境＋帳戶：依目前商品的市場槽位（股票 selectedStock／期權 selectedFutures；該槽位未選擇時
 //   顯示「未選擇證券帳戶」／「未選擇期貨帳戶」，不借用另一個市場的帳戶）；商品未知時才先看證券、再看期貨；
 //   環境實心小膠囊：「正式」danger、「模擬」accent、「環境未確認」amber。點擊開啟帳戶切換面板。
-// - 風控鎖：鎖定時 danger 實心「已鎖單」（lucide 鎖頭）；未鎖定時點擊立即鎖定，解鎖需滑動確認。此鎖只對本裝置有效。
+// - 風控鎖：鎖定時 danger 實心「已鎖單」（lucide 鎖頭）；未鎖定時點擊立即鎖定，解鎖需滑動確認。
+//   新單鎖定只對本裝置有效；伺服器條件單會一併暫停（cond/client/risk-lease.ts），結果以通知顯示，並列在解除鎖單面板；
+//   尚未暫停時膠囊加上「！」。解鎖不會恢復伺服器條件單。
 //   鎖單改變與連線狀態（維持 2 秒以上）以視覺隱藏的 aria-live 宣告。
 // - 通知鈴（風控左側）：IconButton＋未讀數徽章（無障礙名稱「通知，N 則未讀」，徽章只是視覺）。來源是 src/lib/trade.ts 的
 //   記憶體通知紀錄；未讀＝ts 晚於上次開啟（或關閉）通知中心的時間，這個時間只放記憶體（紀錄本身也只在記憶體，重新整理後
@@ -21,6 +23,7 @@
 
 import { ChevronDown, createLucideIcon, Lock, LockOpen } from 'lucide-react';
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { lockPauseText, lockPauseWarns, useLockPause } from '../../cond/client/risk-lease';
 import { useAccounts } from '../../lib/account-store';
 import { useContract } from '../../lib/contracts-cache';
 import { getEsunStreamStatus } from '../../lib/esun/stream';
@@ -145,9 +148,11 @@ function ConnectionDetails({ open, onClose, stream, gate, serverLost }: { open: 
 }
 
 function RiskUnlockSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+    const serverPause = lockPauseText(useLockPause());
     return (
         <BottomSheet open={open} onClose={onClose} title='解除鎖單' testId='risk-unlock-sheet'>
-            <p className={styles.note}>解除後可以再下新單。此鎖定只對本裝置（這個瀏覽器）有效，不會影響桌面或其他裝置。</p>
+            {serverPause && <p className={styles.note} data-testid='status-server-pause'>{serverPause}</p>}
+            <p className={styles.note}>解除後可以再下新單。新單鎖定只對本裝置（這個瀏覽器）有效，不會影響桌面或其他裝置；伺服器條件單在鎖單時一併暫停，解除後不會自動恢復。</p>
             <div className={styles.sheetActions}>
                 <SlideToConfirm
                     label='滑動解除鎖單'
@@ -171,7 +176,7 @@ export const CONNECTION_ANNOUNCE_DELAY_MS = 2_000;
  */
 export const LOCK_ANNOUNCE_DELAY_MS = 300;
 
-export const LOCK_ANNOUNCE_TEXT = { locked: '已鎖單（只對本裝置有效）', unlocked: '已解除鎖單' } as const;
+export const LOCK_ANNOUNCE_TEXT = { locked: '已鎖單（新單鎖定只對本裝置有效；伺服器條件單會一併暫停）', unlocked: '已解除鎖單' } as const;
 
 /**
  * 視覺隱藏的 aria-live 文字：鎖單狀態「改變」時宣告；連線狀態改變且維持 CONNECTION_ANNOUNCE_DELAY_MS 以上才宣告。
@@ -206,6 +211,8 @@ export function StatusBar() {
     const stream = useStreamStatus();
     const resume = useResumeGate();
     const risk = useRiskSettings();
+    const lockPause = useLockPause();
+    const notPaused = risk.locked && lockPauseWarns(lockPause);
     const accounts = useAccounts();
     const ui = useMobileUi();
     const priv = usePrivacyMode();
@@ -287,7 +294,7 @@ export function StatusBar() {
                     type='button'
                     className={styles.risk}
                     onClick={() => (risk.locked ? setSheet('unlock') : setRiskSettings({ locked: true }))}
-                    aria-label={risk.locked ? '已鎖單，點擊解除' : '風控：點擊立即鎖單'}
+                    aria-label={notPaused ? `已鎖單，但伺服器條件單${lockPause.phase === 'resumed' ? '目前沒有暫停' : '尚未暫停'}，點擊查看或解除` : risk.locked ? '已鎖單，點擊解除' : '風控：點擊立即鎖單'}
                     data-testid='status-risk'
                     data-locked={risk.locked ? 'true' : 'false'}
                 >
@@ -295,7 +302,7 @@ export function StatusBar() {
                         ? (
                             <span className={`${styles.riskLocked} ${fill.danger.strong}`}>
                                 <Lock size={14} strokeWidth={2.25} aria-hidden='true' focusable='false' />
-                                已鎖單
+                                {notPaused ? '已鎖單！' : '已鎖單'}
                             </span>
                         )
                         : (

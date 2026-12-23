@@ -106,6 +106,7 @@ import {
 import { PositionSummaryCard } from '../components/position-summary';
 import { ResumeGateNote } from '../components/resume-gate-note';
 import { RouteBadge } from '../components/route-badge';
+import { CondCloseNote, CondPositionButton } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
 import { useResumeGate } from '../hooks/use-resume-gate';
@@ -753,6 +754,7 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                 )}
                 <button type='button' className={styles.action.close} disabled={closeDisabled} onClick={onClose} data-testid='position-close'>平倉</button>
                 <button type='button' className={styles.action.addOn} disabled={addOnReason !== null} onClick={() => onAddOn(contract)} data-testid='position-add'>加碼</button>
+                <CondPositionButton p={p} contract={contract} className={styles.action.addOn} />
                 <button type='button' className={styles.action.chart} onClick={() => navigate({ name: 'trade', code: p.code })} data-testid='position-chart'>
                     看圖
                     <ChevronRight className={styles.actionIcon} aria-hidden='true' focusable='false' />
@@ -1013,6 +1015,7 @@ function CloseSheet({ position, gate, gateProblem, busy, feedback, privMoney, on
                     )}
                 </GroupedSection>
                 <p className={styles.sheetText}>按「繼續」後會出現確認面板，滑動確認後才會送出；確認只出現一次。</p>
+                <CondCloseNote code={position?.code} />
                 {problem && <InlineNote tone='warn' role='alert' testId='position-close-problem'>{problem}</InlineNote>}
                 <ResumeGateNote gate={gate} disabled={busy} showReason={false} testId='position-close-stale' />
                 <SheetFooter>
