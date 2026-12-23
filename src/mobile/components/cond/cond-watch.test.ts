@@ -24,8 +24,11 @@ it('發布、未知、停止', async () => {
     const stop = startCondWatch();
     expect(startCondWatch()).toBe(stop);
     await vi.advanceTimersByTimeAsync(0);
-    expect(link.publish).toHaveBeenLastCalledWith({ attention: 1, unknown: false, counts: { 2330: 2 } });
+    expect(link.publish).toHaveBeenLastCalledWith({ attention: 1, unknown: false, counts: { 2330: { watching: 1, other: 1 } } });
     expect(api.status).toHaveBeenCalledTimes(1);
+    api.status.mockImplementation(async () => ok(status({ attention: 1, ready: false })));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(link.publish).toHaveBeenLastCalledWith({ attention: 1, unknown: false, counts: { 2330: { watching: 0, other: 2 } } });
     api.status.mockResolvedValue(fail(unreachable));
     await vi.advanceTimersByTimeAsync(15_000);
     expect(link.publish).toHaveBeenLastCalledWith(expect.objectContaining({ attention: 0, unknown: true }));

@@ -4,15 +4,20 @@
 
 import { getCondSnapshot, startCondPolling, subscribeCond } from '../../../cond/client/store';
 import { isEnded } from './cond-text';
-import { publishCondLink } from './cond-link';
+import { publishCondLink, type CondCount } from './cond-link';
+import { engineReady } from './engine-view';
 
 let stop: (() => void) | null = null;
 
 function publish(): void {
     const s = getCondSnapshot();
-    const counts: Record<string, number> = {};
-    for (const v of s.plans ?? []) {
-        if (!isEnded(v.plan.status)) counts[v.plan.contract.code] = (counts[v.plan.contract.code] ?? 0) + 1;
+    const counts: Record<string, CondCount> = {};
+    const ready = engineReady(s.status);
+    for (const { plan } of s.plans ?? []) {
+        if (isEnded(plan.status)) continue;
+        const c = counts[plan.contract.code] ??= { watching: 0, other: 0 };
+        if (ready && plan.status === 'armed') c.watching += 1;
+        else c.other += 1;
     }
     const unknown = s.connection === 'unreachable' || s.connection === 'rejected';
     publishCondLink({ attention: unknown ? 0 : s.status?.attention ?? 0, unknown, counts });

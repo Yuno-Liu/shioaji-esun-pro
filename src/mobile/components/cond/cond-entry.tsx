@@ -9,21 +9,27 @@ import type { ContractInfo } from '../../../lib/types/contract';
 import type { AccountedPosition } from '../../../lib/types/portfolio';
 import { GroupedSection, ListRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
-import { contractRefOf, openCondWizard, useCondLink, useCondVisible } from './cond-link';
+import { contractRefOf, openCondWizard, useCondLink, useCondVisible, type CondCount } from './cond-link';
 import { productProblem } from './engine-view';
+
+/** 「1 個條件單監看中，另有 2 個沒有在監看」；沒有條件時回 null */
+function countText(c: CondCount | undefined): string | null {
+    if (!c || c.watching + c.other === 0) return null;
+    if (c.watching === 0) return `${c.other} 個條件單沒有在監看`;
+    return `${c.watching} 個條件單監看中${c.other > 0 ? `，另有 ${c.other} 個沒有在監看` : ''}`;
+}
 
 /** 交易頁：設條件單 */
 export function CondTradeEntry({ contract }: { contract: ContractInfo | undefined }) {
     const visible = useCondVisible();
     const link = useCondLink();
     if (!visible || !contract || contract.security_type === 'IND') return null;
-    const count = link.counts[contract.code] ?? 0;
-    const known = count > 0 && !link.unknown;
+    const count = link.unknown ? null : countText(link.counts[contract.code]);
     return (
         <GroupedSection testId='trade-cond'>
             <ListRow
                 title='設條件單'
-                subtitle={known ? `這檔已有 ${count} 個條件單在監看` : '到價買進、停損停利，由家裡的電腦監看'}
+                subtitle={count ? `這檔有 ${count}` : '到價買進、停損停利，由家裡的電腦監看'}
                 chevron
                 onClick={() => openCondWizard({ contract: contractRefOf(contract), problem: productProblem(contract) })}
                 testId='trade-cond-open'
@@ -68,13 +74,13 @@ export function CondPositionButton({ p, contract, className }: { p: AccountedPos
 export function CondCloseNote({ code }: { code: string | undefined }) {
     const visible = useCondVisible();
     const link = useCondLink();
-    const count = code ? link.counts[code] ?? 0 : 0;
-    if (!visible || (count === 0 && !link.unknown)) return null;
+    const count = countText(code ? link.counts[code] : undefined);
+    if (!visible || (count === null && !link.unknown)) return null;
     return (
         <InlineNote tone={link.unknown ? 'warn' : 'info'} role='status' testId='position-close-cond'>
             {link.unknown
                 ? '目前連不到條件單伺服器，不知道這檔有沒有條件單在監看。平倉後請到「委託」的「條件單」核對。'
-                : `這檔有 ${count} 個條件單。平倉後它們不會自動取消，不需要的請到「委託」的「條件單」取消。`}
+                : `這檔有 ${count}。平倉後它們不會自動取消，不需要的請到「委託」的「條件單」取消。`}
         </InlineNote>
     );
 }

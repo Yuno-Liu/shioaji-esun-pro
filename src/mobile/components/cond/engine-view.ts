@@ -21,7 +21,12 @@ export interface EngineNote {
 
 /** 不是現況（連不到、被拒絕、太久沒更新、剛回前景） */
 export const isUnknown = (s: CondSnapshot): boolean => s.stale || s.status === null;
+/** 正在判斷條件；false 時不可顯示成監看中 */
+export const engineReady = (st: EngineStatus | null): boolean => !!st && st.ready && st.env !== null && !st.safeMode;
 const failed = (s: CondSnapshot): boolean => s.connection === 'unreachable' || s.connection === 'rejected';
+
+export const SHADOW_TITLE = '測試中：只記錄，不會送單';
+export const NOT_READY_TITLE = '尚未就緒，沒有在監看';
 
 /** 頂部狀態列的一句話 */
 export function engineHeadline(s: CondSnapshot): { text: string; tone: 'ok' | 'warn' | 'danger' } {
@@ -29,6 +34,7 @@ export function engineHeadline(s: CondSnapshot): { text: string; tone: 'ok' | 'w
     if (isUnknown(s)) return { text: s.dataAt === null ? '讀取中…' : '更新中…', tone: 'warn' };
     const st = s.status!;
     if (st.safeMode) return { text: '狀態異常，已停止送單', tone: 'danger' };
+    if (!engineReady(st)) return { text: NOT_READY_TITLE, tone: 'warn' };
     if (st.pausedAll.on) return { text: '全部暫停中', tone: 'warn' };
     if (st.send === 'off') return { text: '測試中，不會送單', tone: 'warn' };
     return { text: '監看中', tone: 'ok' };
@@ -40,7 +46,6 @@ export function envLabel(s: CondSnapshot): string {
     return s.status!.env === 'simulation' ? '模擬環境' : '正式環境';
 }
 
-export const SHADOW_TITLE = '測試中：只記錄，不會送單';
 
 export function engineNotes(s: CondSnapshot, now: number): EngineNote[] {
     const at = s.dataAt ? `下面是 ${taipeiClock(s.dataAt)} 讀到的內容，不是現在的狀態。` : undefined;
@@ -51,6 +56,7 @@ export function engineNotes(s: CondSnapshot, now: number): EngineNote[] {
     const out: EngineNote[] = [];
     if (st.send === 'off') out.push({ key: 'shadow', tone: 'warn', title: SHADOW_TITLE, body: '條件成立時只會留下紀錄，方便核對，股票不會真的買賣，也沒有停損保護。' });
     if (st.safeMode) out.push({ key: 'safeMode', tone: 'danger', title: '狀態異常，已停止送單', body: `${reasonText('safeMode')}。只能查看，條件單目前沒有保護作用。` });
+    else if (!engineReady(st)) out.push({ key: 'notReady', tone: 'warn', title: NOT_READY_TITLE, body: '伺服器剛啟動或正在重新連線，條件成立也不會動作；就緒後會自動開始。' });
     if (!st.webReachable) out.push({ key: 'web', tone: 'danger', title: reasonText('webUnreachable') });
     if (st.pausedAll.on) out.push({ key: 'pausedAll', tone: 'warn', title: '全部暫停中，條件成立也不會送單', body: [st.pausedAll.reason ? reasonText(st.pausedAll.reason) : '', st.pausedAll.at ? `從 ${whenText(st.pausedAll.at, now)} 開始` : ''].filter(Boolean).join('；') || undefined });
     if (st.entryStopped.on) out.push({ key: 'entryStopped', tone: 'warn', title: '連續被拒絕，已停止進場；停損停利仍會送出', body: '確認原因後按「恢復全部」才會再進場。' });

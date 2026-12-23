@@ -5,10 +5,10 @@
 // - 每一步沒有問題才能往下；問題在離開欄位所在的步驟前就顯示。
 // - 修改＝用同樣的表單建立新內容，並帶 replaces；啟用時伺服器同時取消舊的。畫面做不出來的內容不開放修改，避免默默改掉。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { useQuote } from '../../../hooks/use-stream';
 import { condApi } from '../../../cond/client/api';
-import { refreshCond, useCond } from '../../../cond/client/store';
+import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import { MAX_LEAVES, type EngineStatus } from '../../../cond/core/model';
 import { ensureContract, useContract } from '../../../lib/contracts-cache';
 import { navigate } from '../../lib/hash-router';
@@ -19,8 +19,9 @@ import { Skeleton } from '../../ui/skeleton';
 import { BottomSheet, SheetFooter } from '../bottom-sheet';
 import { closeCondWizard, contractRefOf, type CondWizardRequest } from './cond-link';
 import { addDays, nameOf, sideWord, taipeiDate } from './cond-text';
+import { notWatchingText } from './cond-outcome';
 import * as s from './cond.css';
-import { accountText, createProblem, engineNotes, isUnknown, productProblem, SHADOW_TITLE, usableAccounts } from './engine-view';
+import { accountText, createProblem, engineNotes, engineReady, isUnknown, productProblem, SHADOW_TITLE, usableAccounts } from './engine-view';
 import { DateTimeField, Field, lastPriceOf, LeafCard, NumberField, PriceField, ProductPicker } from './wizard-fields';
 import {
     closedFeatures, enabledKinds, fillDefaultPrices, formFromPlan, hints, LEAF_SPECS, maxLeaves, newForm, newLeaf, nextLeafId,
@@ -33,7 +34,7 @@ type Request = CondWizardRequest & { id: number };
 const PURPOSES: readonly { id: Purpose; title: string; about: string }[] = [
     { id: 'entry', title: '到價買進', about: '股價到了你要的位置，自動買進。' },
     { id: 'exit', title: '停損或停利', about: '跌到某個價格就賣出止住虧損，或漲到某個價格就賣出獲利。' },
-    { id: 'flatten', title: '收盤前出清', about: '到了指定時間就賣掉，不留到明天。' },
+    { id: 'flatten', title: '收盤前出清', about: '到了指定時間就賣掉，不留到明天。只會執行一次。' },
     { id: 'custom', title: '自己設定', about: '看掛單量、漲跌幅、成交量或時間，最多四個條件一起成立才下單。' },
 ];
 const PURPOSE_TEXT = Object.fromEntries(PURPOSES.map(p => [p.id, p.title])) as Record<Purpose, string>;
@@ -55,7 +56,40 @@ function Blocked({ text, retry }: { text: string; retry: boolean }) {
     );
 }
 
-function Form({ request, initial, status, blocked, onBusy }: { request: Request; initial: WizardForm; status: EngineStatus; blocked: string | null; onBusy: (busy: boolean) => void }) {
+/** 啟用成功之後：依伺服器回報的狀態說明是不是真的在監看 */
+function Armed({ planId, snapshot, edit, titleRef }: { planId: string; snapshot: CondSnapshot; edit: boolean; titleRef: RefObject<HTMLHeadingElement | null> }) {
+    const unknown = isUnknown(snapshot);
+    const plan = unknown ? undefined : snapshot.plans?.find(v => v.plan.id === planId)?.plan;
+    const shadow = snapshot.status?.send === 'off';
+    const why = plan ? notWatchingText(plan, engineReady(snapshot.status)) : null;
+    let title: string;
+    let text: string;
+    if (!plan) {
+        title = '已啟用';
+        text = snapshot.failure ? '目前讀不到伺服器的狀態，不知道有沒有開始。請稍後到「條件單」查看。' : '正在讀取目前的狀態…';
+    } else if (why) {
+        title = plan.status === 'needsConfirm' || plan.status === 'firing' || plan.status === 'done' ? '條件已經成立' : '已啟用，但目前沒有在監看';
+        text = `${why}。`;
+    } else {
+        title = shadow ? '已啟用（測試中）' : edit ? '已改用新的條件，監看中' : '已啟用，監看中';
+        text = shadow ? '條件成立時只會留下紀錄，不會送單。' : '條件成立時，家裡的電腦會幫你處理。請讓電腦保持開機、不要睡眠。';
+    }
+    return (
+        <div className={s.sheet} data-testid='cond-armed'>
+            <h3 className={s.stepTitle} tabIndex={-1} ref={titleRef}>{title}</h3>
+            <p className={s.text} role='status'>{text}</p>
+            <p className={s.note}>需要你確認時不會推播通知，請打開「委託」裡的「條件單」查看。</p>
+            <SheetFooter>
+                <div className={s.buttonRow}>
+                    <button type='button' className={s.button.plain} onClick={closeCondWizard}>完成</button>
+                    <button type='button' className={s.button.primary} onClick={() => { closeCondWizard(); navigate({ name: 'orders', view: 'conditional' }); }} data-testid='cond-armed-view'>查看條件單</button>
+                </div>
+            </SheetFooter>
+        </div>
+    );
+}
+
+function Form({ request, initial, status, snapshot, blocked, onBusy }: { request: Request; initial: WizardForm; status: EngineStatus; snapshot: CondSnapshot; blocked: string | null; onBusy: (busy: boolean) => void }) {
     const [form, setForm] = useState(initial);
     const [step, setStep] = useState(initial.contract && initial.accountKey && (request.purpose || request.edit) ? 1 : 0);
     const [picking, setPicking] = useState<{ replace: string | null } | null>(null);
@@ -72,7 +106,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
     const last = lastPriceOf(useQuote(code));
     useEffect(() => { if (code) ensureContract(code).catch(() => undefined); }, [code]);
     // 價格預設：合約與現價到了才帶入，已經填過的不改
-    useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, last, Date.now())); }, [contract, last === null]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, last, condNow())); }, [contract, last === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 可賣張數（伺服器以股計，扣掉其他在途的賣單）
     const sell = form.side === 'Sell';
@@ -89,7 +123,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
     const closableNow = closable && closable.key === closableKey ? closable : null;
 
     const features = status.features;
-    const ctx: CheckContext = { now: Date.now(), contract, limits: status.limits ?? null, closableLots: closableNow?.lots ?? null, last };
+    const ctx: CheckContext = { now: condNow(), contract, limits: status.limits ?? null, closableLots: closableNow?.lots ?? null, last };
     const current = STEPS[step]!.id;
     const problems = stepProblems(form, current, ctx);
     const kinds = enabledKinds(features, form.purpose);
@@ -109,8 +143,8 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
     }, [step, picking, armed]);
 
     const choosePurpose = (purpose: Purpose) => setForm(f => {
-        const next = newForm(purpose, Date.now(), { contract: f.contract, accountKey: f.accountKey });
-        return contract ? fillDefaultPrices(next, contract, last, Date.now()) : next;
+        const next = newForm(purpose, condNow(), { contract: f.contract, accountKey: f.accountKey });
+        return contract ? fillDefaultPrices(next, contract, last, condNow()) : next;
     });
     const pickProduct = (picked: string) => {
         setPickProblem(null);
@@ -127,7 +161,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
             const at = picking?.replace ?? null;
             const leaf = newLeaf(kind, at ?? nextLeafId(f.leaves));
             const next = { ...f, leaves: at ? f.leaves.map(l => (l.id === at ? leaf : l)) : [...f.leaves, leaf] };
-            return contract ? fillDefaultPrices(next, contract, last, Date.now()) : next;
+            return contract ? fillDefaultPrices(next, contract, last, condNow()) : next;
         });
         setPicking(null);
     };
@@ -140,26 +174,13 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
                 return { ...l, f: { ...l.f, ...p, ...(flip ? { price: '' } : {}) } };
             }),
         };
-        return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, last, Date.now()) : next;
+        return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, last, condNow()) : next;
     });
 
-    if (armed) {
-        const shadow = status.send === 'off';
-        return (
-            <div className={s.sheet} data-testid='cond-armed'>
-                <h3 className={s.stepTitle} tabIndex={-1} ref={titleRef}>{shadow ? '已啟用（測試中）' : request.edit ? '已改用新的條件' : '已啟用，開始監看'}</h3>
-                <p className={s.text}>{shadow ? '條件成立時只會留下紀錄，不會送單。' : '條件成立時，家裡的電腦會幫你處理。請讓電腦保持開機、不要睡眠。'}</p>
-                <p className={s.note}>需要你確認時不會推播通知，請打開「委託」裡的「條件單」查看。</p>
-                <SheetFooter>
-                    <div className={s.buttonRow}>
-                        <button type='button' className={s.button.plain} onClick={closeCondWizard}>完成</button>
-                        <button type='button' className={s.button.primary} onClick={() => { closeCondWizard(); navigate({ name: 'orders', view: 'conditional' }); }} data-testid='cond-armed-view'>查看條件單</button>
-                    </div>
-                </SheetFooter>
-            </div>
-        );
-    }
+    if (armed) return <Armed planId={armed} snapshot={snapshot} edit={request.edit !== undefined} titleRef={titleRef} />;
 
+    const idle = status.pausedAll.on ? '目前全部暫停中：啟用後不會開始監看，要到條件單清單按「恢復全部」。'
+        : !engineReady(status) ? '伺服器尚未就緒：啟用後要等它就緒才會開始監看。' : null;
     const notes = hints(form, current, ctx);
     const today = taipeiDate(ctx.now);
     const days = { min: today, max: addDays(today, status.limits?.validityDays ?? 30) };
@@ -173,7 +194,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
                 <h3 className={s.stepTitle} tabIndex={-1} ref={titleRef}>{picking ? '選一個條件' : STEPS[step]!.title}</h3>
             </div>
             {status.send === 'off' && current !== 'preview' && <InlineNote tone='warn' testId='cond-wizard-shadow'>{SHADOW_TITLE}</InlineNote>}
-            {!blocked && status.pausedAll.on && <InlineNote tone='warn' role='status' testId='cond-wizard-paused'>目前全部暫停中：啟用後也不會動作，要到條件單清單按「恢復全部」。</InlineNote>}
+            {!blocked && status.pausedAll.on && current !== 'preview' && <InlineNote tone='warn' role='status' testId='cond-wizard-paused'>目前全部暫停中：啟用後也不會動作，要到條件單清單按「恢復全部」。</InlineNote>}
             {blocked && current !== 'preview' && <InlineNote tone='danger' role='alert' testId='cond-wizard-unavailable'>{blocked}</InlineNote>}
 
             {current === 'purpose' && (
@@ -283,7 +304,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
             {current === 'validity' && (
                 <>
                     <Field label='監看到什麼時候' problem={problems.validity} hint={form.validity === 'today' ? '到今天 13:30 收盤為止，之後自動失效。' : '到那天 13:30 收盤為止，中間每個交易日都會監看。'}>
-                        {() => <Segmented items={[{ value: 'today' as const, label: '只有今天' }, { value: 'date' as const, label: '指定日期' }]} value={form.validity} onChange={validity => patch({ validity })} semantics='toggle' ariaLabel='監看到什麼時候' testId='cond-validity' />}
+                        {() => <Segmented items={[{ value: 'today' as const, label: '只有今天' }, { value: 'date' as const, label: '指定日期', testId: 'cond-validity-date' }]} value={form.validity} onChange={validity => patch({ validity })} semantics='toggle' ariaLabel='監看到什麼時候' testId='cond-validity' />}
                     </Field>
                     {form.validity === 'date' && <DateTimeField type='date' label='最後一天' value={form.date} onChange={date => patch({ date })} problem={problems.date} {...days} testId='cond-date' />}
                     <Field label='備註（選填）'>
@@ -295,7 +316,7 @@ function Form({ request, initial, status, blocked, onBusy }: { request: Request;
             {current !== 'preview' && notes.map(n => <InlineNote key={n} tone='info'>{n}</InlineNote>)}
 
             {current === 'preview'
-                ? <WizardPreview input={toPlanInput(form)} replaces={request.edit?.plan.id ?? null} shadow={status.send === 'off'} blocked={blocked} onBack={() => go(step - 1)} onArmed={setArmed} onBusy={onBusy} />
+                ? <WizardPreview input={toPlanInput(form)} replaces={request.edit?.plan.id ?? null} shadow={status.send === 'off'} idle={idle} entryGuardPct={status.limits?.entryGuardPct ?? null} blocked={blocked} onBack={() => go(step - 1)} onArmed={setArmed} onBusy={onBusy} />
                 : (
                     <SheetFooter>
                         {!picking && Object.keys(problems).length > 0 && <p className={s.note} data-testid='cond-next-reason'>{Object.values(problems)[0]}</p>}
@@ -329,16 +350,16 @@ function Body({ request, onBusy }: { request: Request; onBusy: (busy: boolean) =
             return;
         }
         const accountKey = request.accountKey ?? (accounts.length === 1 ? accounts[0]!.account.key : null);
-        setReady({ initial: newForm(request.purpose ?? 'exit', Date.now(), { contract: request.contract ?? null, accountKey }), status });
+        setReady({ initial: newForm(request.purpose ?? 'exit', condNow(), { contract: request.contract ?? null, accountKey }), status });
     }, [ready, problem, snapshot, request]);
 
     if (request.problem) return <Blocked text={request.problem} retry={false} />;
     if (ready && 'reason' in ready) return <Blocked text={ready.reason} retry={false} />;
-    if (ready) return <Form request={request} initial={ready.initial} status={isUnknown(snapshot) ? ready.status : snapshot.status!} blocked={problem} onBusy={onBusy} />;
+    if (ready) return <Form request={request} initial={ready.initial} status={isUnknown(snapshot) ? ready.status : snapshot.status!} snapshot={snapshot} blocked={problem} onBusy={onBusy} />;
     if (snapshot.connection === 'idle' || snapshot.connection === 'loading' || (snapshot.connection === 'ok' && isUnknown(snapshot))) {
         return <div className={s.sheet}><Skeleton label='讀取條件單伺服器的狀態…' rows={4} testId='cond-wizard-loading' /></div>;
     }
-    return problem ? <Blocked text={problem} retry={engineNotes(snapshot, Date.now()).some(n => n.key === 'unreachable')} /> : null;
+    return problem ? <Blocked text={problem} retry={engineNotes(snapshot, condNow()).some(n => n.key === 'unreachable')} /> : null;
 }
 
 export function CondWizardSheet({ request }: { request: Request | null }) {

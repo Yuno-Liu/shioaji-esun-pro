@@ -58,7 +58,7 @@ const boot = async () => { engine.startTriggerEngine(); await flush(); };
 const addStop = (over: Record<string, unknown> = {}) =>
     engine.addTrigger({ code: '2330', condition: 'below', price: 900, action: 'Sell', quantity: 1, kind: 'stop', ...over }, TSMC as never);
 const exitOnEngine = () => ({ env: 'simulation' as const, accountKey: key.condAccountKey(S1), code: '2330', cond: 'Cash' as const, exitSide: 'Sell' as const });
-const setList = (taken: boolean) => link.recordEngineList({ requestedAt: Date.now(), watched: [], engineExits: taken ? [exitOnEngine()] : [], conflicts: [] });
+const setList = (taken: boolean) => link.recordEngineList({ requestedAt: Date.now(), watched: [], engineExits: taken ? [exitOnEngine()] : [], conflicts: [], pausedAll: false, safeMode: false });
 
 describe('觸價引擎的指令入口', () => {
     it('沒有引擎：新增、修改、恢復都照常', async () => {
@@ -92,13 +92,26 @@ describe('觸價引擎的指令入口', () => {
         expect(engine.getTriggers()).toHaveLength(0);
         expect(m.place).not.toHaveBeenCalled();
     });
+
+    it('引擎停止 90 秒後：新增、恢復停損都照常，不必重新整理', async () => {
+        await boot();
+        setList(true);
+        expect(await addStop()).toBeNull();
+        await vi.advanceTimersByTimeAsync(90_001);
+        const t = await addStop();
+        expect(t).not.toBeNull();
+        await engine.setTriggerPaused(t!.id, true);
+        await engine.setTriggerPaused(t!.id, false);
+        expect(engine.getTriggers()).toMatchObject([{ price: 900 }]);
+        expect(engine.getTriggers()[0]!.paused).toBeFalsy();
+    });
 });
 
 describe('startCondDesktop', () => {
     const start = async () => { (await import('./desktop')).startCondDesktop(); };
 
     it('成為執行視窗後才上報；新增停損一秒內上報，30 秒續租', async () => {
-        m.lease.mockResolvedValue({ ok: true, value: { leaseUntil: 0, watched: [], engineExits: [], conflicts: [] } });
+        m.lease.mockResolvedValue({ ok: true, value: { leaseUntil: 0, watched: [], engineExits: [], conflicts: [], pausedAll: false, safeMode: false } });
         await start();
         await vi.advanceTimersByTimeAsync(5000);
         expect(m.lease).not.toHaveBeenCalled();

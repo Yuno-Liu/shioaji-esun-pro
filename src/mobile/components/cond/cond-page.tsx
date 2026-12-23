@@ -9,8 +9,9 @@
 import { ListChecks } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { condApi } from '../../../cond/client/api';
-import { refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
+import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import type { PlanView } from '../../../cond/core/model';
+import { useRiskSettings } from '../../../lib/risk';
 import { taipeiClock } from '../../lib/taipei-clock';
 import { EmptyState } from '../../ui/empty-state';
 import { GroupedSection } from '../../ui/grouped';
@@ -18,12 +19,13 @@ import { InlineNote } from '../../ui/inline-note';
 import { Skeleton } from '../../ui/skeleton';
 import { BottomSheet, SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm } from '../slide-to-confirm';
-import { ActionNoteView, useCondAction } from './cond-action';
+import { ActionNoteView, useCondAction, type ActionNote } from './cond-action';
 import { CondDetailSheet } from './cond-detail-sheet';
 import { openCondWizard } from './cond-link';
+import { resumeAllNote } from './cond-outcome';
 import { actionText, groupPlans, nameOf, planStatusText, reasonText, rulesText, validityText, type PlanGroup } from './cond-text';
 import * as s from './cond.css';
-import { createProblem, engineHeadline, engineNotes, envLabel, isUnknown, unprotectedText } from './engine-view';
+import { createProblem, engineHeadline, engineNotes, engineReady, envLabel, isUnknown, NOT_READY_TITLE, unprotectedText } from './engine-view';
 
 export const COND_PAGE_TEXT = {
     limits: '條件由家裡的電腦監看並送單，手機鎖屏或關掉都有效；電腦關機、睡眠或斷網時不會動作。需要你處理時不會推播通知，要打開這裡才看得到。',
@@ -31,24 +33,34 @@ export const COND_PAGE_TEXT = {
     emptyBody: '例如：跌到某個價格就賣出，或漲到某個價格就買進。',
 } as const;
 
-function ResumeAllSheet({ open, snapshot, onClose }: { open: boolean; snapshot: CondSnapshot; onClose: () => void }) {
+function ResumeAllSheet({ open, snapshot, onClose, onNote }: { open: boolean; snapshot: CondSnapshot; onClose: () => void; onNote: (note: ActionNote) => void }) {
     const action = useCondAction();
+    const { locked } = useRiskSettings();
     const unknown = isUnknown(snapshot);
     const st = snapshot.status;
     const resume = async () => {
         if (!st) return;
-        const ok = await action.run(() => condApi.resumeAll(st.rev), () => { void refreshCond(); });
-        if (ok) onClose();
+        const ok = await action.run(() => condApi.resumeAll(st.rev), () => undefined);
+        if (!ok) return;
+        onClose();
+        onNote(resumeAllNote(await refreshCond()));
     };
     return (
         <BottomSheet open={open} onClose={onClose} dismissible={!action.busy} title='恢復全部' testId='cond-resume-all-sheet'>
             <div className={s.sheet}>
                 <p className={s.text}>恢復後會繼續監看。暫停期間價格已經到了的條件，不會直接送單，會先問你。</p>
+                {locked && (
+                    <InlineNote tone='danger' role='alert' testId='cond-resume-locked'>
+                        <strong className={s.noteTitle}>這個裝置目前鎖單中</strong>
+                        鎖單只擋這個裝置的新單。恢復後，伺服器條件單成立時仍會送單。
+                    </InlineNote>
+                )}
                 <SheetFooter>
                     <div className={s.stack}>
                         <ActionNoteView action={action} />
                         <SlideToConfirm
-                            label='滑動恢復全部'
+                            label={locked ? '滑動確認：鎖單中仍要恢復' : '滑動恢復全部'}
+                            tone={locked ? 'danger' : 'neutral'}
                             testId='cond-resume-all-slide'
                             disabled={action.busy || action.unsure || unknown}
                             disabledReason={action.busy ? '處理中…' : unknown || action.unsure ? '目前狀態未知，讀到後才能恢復' : null}
@@ -63,7 +75,7 @@ function ResumeAllSheet({ open, snapshot, onClose }: { open: boolean; snapshot: 
     );
 }
 
-function PlanRow({ view, now, past, onOpen }: { view: PlanView; now: number; past: boolean; onOpen: (id: string) => void }) {
+function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; onOpen: (id: string) => void }) {
     const { plan } = view;
     const conflict = plan.reason === 'browserConflict';
     return (
@@ -71,11 +83,12 @@ function PlanRow({ view, now, past, onOpen }: { view: PlanView; now: number; pas
             <button type='button' className={s.plan} onClick={() => onOpen(plan.id)} aria-haspopup='dialog' data-testid='cond-plan' data-plan-id={plan.id}>
                 <span className={s.planTop}>
                     <span className={s.planName}>{nameOf(plan.contract)}</span>
-                    <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{planStatusText(plan)}</span>
+                    <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)}</span>
                 </span>
                 <span className={s.strong}>{rulesText(plan.rule.all)}</span>
                 <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action)}</span>
                 {plan.reason && <span className={s.strong} data-testid='cond-plan-reason'>{reasonText(plan.reason)}{conflict ? '。點開處理' : ''}</span>}
+                {plan.alert && <span className={s.strong} data-testid='cond-plan-alert'>{reasonText(plan.alert)}</span>}
                 <span className={s.sub}>{validityText(plan.validity, now)}</span>
             </button>
         </li>
@@ -93,9 +106,11 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
     const action = useCondAction();
     const [detail, setDetail] = useState<string | null>(null);
     const [resumeOpen, setResumeOpen] = useState(false);
-    const now = Date.now();
+    const now = condNow();
 
-    const absent = snapshot.failure?.kind === 'unreachable' && snapshot.failure.cause === 'notDeployed' && !snapshot.deployed;
+    const { failure } = snapshot;
+    // 沒有設定 token 的伺服器一律拒絕（FORBIDDEN），和沒有部署一樣不能用
+    const absent = !snapshot.deployed && ((failure?.kind === 'unreachable' && failure.cause === 'notDeployed') || (failure?.kind === 'rejected' && failure.code === 'FORBIDDEN'));
     useEffect(() => { if (absent) onAbsent?.(); }, [absent, onAbsent]);
     if (absent) return null;
 
@@ -104,8 +119,19 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
     const notes = engineNotes(snapshot, now);
     const blocked = createProblem(snapshot);
     const paused = !isUnknown(snapshot) && snapshot.status!.pausedAll.on;
-    const entryStopped = !isUnknown(snapshot) && snapshot.status!.entryStopped.on;
     const groups = snapshot.plans ? groupPlans(snapshot.plans) : null;
+    // 不是現況時照上次的內容列出，由「上次」標示
+    const ready = isUnknown(snapshot) || engineReady(snapshot.status);
+    const header = (id: PlanGroup, title: string): string => {
+        const list = groups![id];
+        if (failed && id === 'watching') return `上次是監看中${list.length > 0 ? `（${list.length}）` : ''}`;
+        if (id === 'watching' && list.length > 0) {
+            const watching = list.filter(v => v.plan.status === 'armed').length;
+            const other = list.length - watching;
+            return `${ready ? '監看中' : NOT_READY_TITLE}（${watching}）${other > 0 ? `・其他狀態（${other}）` : ''}`;
+        }
+        return `${title}${list.length > 0 ? `（${list.length}）` : ''}`;
+    };
     const total = groups ? groups.attention.length + groups.watching.length + groups.ended.length : 0;
     const unprotected = isUnknown(snapshot) ? [] : snapshot.status!.unprotected ?? [];
 
@@ -173,17 +199,17 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
                         {failed && total > 0 && <p className={s.foot} data-testid='cond-stale-list'>上次（{taipeiClock(snapshot.dataAt)}）讀到的內容，不是目前狀態：</p>}
                         {total === 0 && !failed && <EmptyState icon={ListChecks} title={COND_PAGE_TEXT.empty} description={COND_PAGE_TEXT.emptyBody} testId='cond-empty' />}
                         {total > 0 && GROUPS.map(g => (groups[g.id].length > 0 || g.empty) && (
-                            <GroupedSection key={g.id} header={`${failed && g.id === 'watching' ? '上次是監看中' : g.title}${groups[g.id].length > 0 ? `（${groups[g.id].length}）` : ''}`} testId={`cond-group-${g.id}`}>
+                            <GroupedSection key={g.id} header={header(g.id, g.title)} testId={`cond-group-${g.id}`}>
                                 {groups[g.id].length === 0
                                     ? <p className={`${s.item} ${s.sub}`}>{g.empty}</p>
-                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} onOpen={setDetail} />)}</ul>}
+                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} ready={ready} onOpen={setDetail} />)}</ul>}
                             </GroupedSection>
                         ))}
                     </>
                 )}
             <p className={s.foot}>{COND_PAGE_TEXT.limits}</p>
 
-            <ResumeAllSheet open={resumeOpen} snapshot={snapshot} onClose={() => setResumeOpen(false)} />
+            <ResumeAllSheet open={resumeOpen} snapshot={snapshot} onClose={() => setResumeOpen(false)} onNote={action.setNote} />
             <CondDetailSheet planId={detail} snapshot={snapshot} onClose={() => setDetail(null)} />
         </div>
     );

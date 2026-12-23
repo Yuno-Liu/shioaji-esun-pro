@@ -71,6 +71,15 @@ describe('狀態列', () => {
         expect(textOf(one('status-server-pause'))).toBe('伺服器條件單尚未暫停，請檢查連線');
     });
 
+    it('引擎的暫停已在別處解除：膠囊加上「！」，不可說已暫停', async () => {
+        m.pause = { phase: 'resumed', at: 0 };
+        await render(StatusBar);
+        expect(textOf(one('status-risk'))).toBe('已鎖單！');
+        expect(one('status-risk').props['aria-label']).toContain('伺服器條件單目前沒有暫停');
+        await act(async () => { one('status-risk').props.onClick(); });
+        expect(textOf(one('status-server-pause'))).toContain('目前沒有暫停');
+    });
+
     it('從未連上引擎：膠囊與面板都沒有結果文字', async () => {
         for (const state of [failed(false), { phase: 'pausing', known: false }, { phase: 'idle' }] as LockPauseState[]) {
             m.pause = state;

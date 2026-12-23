@@ -7,7 +7,7 @@ import { engineSeen, resetEngineLinkForTest } from './engine-link';
 const fetchMock = vi.fn<(path: string, init: RequestInit) => Promise<Response>>();
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const html = (status: number) => new Response('<!doctype html><html></html>', { status, headers: { 'content-type': 'text/html' } });
-const planView = { plan: { id: 'p1', rev: 2, status: 'paused' }, leaves: [], intents: [] };
+const planView = { plan: { id: 'p1', rev: 2, status: 'paused' }, leaves: [], intents: [], cancels: [] };
 const failureOf = async (p: Promise<{ ok: boolean; failure?: CondFailure }>) => {
     const r = await p;
     if (r.ok) throw new Error('預期失敗');
@@ -43,6 +43,9 @@ describe('請求格式', () => {
         expect(fetchMock.mock.calls[0]![0]).toBe('/cond/v1/plans/a%2Fb/pause');
         expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string)).toEqual({ rev: 7 });
         expect(fetchMock.mock.calls[0]![1].headers).toMatchObject({ 'Content-Type': 'application/json' });
+        await condApi.acknowledge('p1', 8);
+        expect(fetchMock.mock.calls[1]![0]).toBe('/cond/v1/plans/p1/acknowledge');
+        expect(JSON.parse(fetchMock.mock.calls[1]![1].body as string)).toEqual({ rev: 8 });
     });
 });
 
@@ -52,6 +55,18 @@ describe('失敗分類', () => {
         const f = await failureOf(condApi.pause('p1', 1));
         expect(f).toEqual({ kind: 'rejected', code: 'LIMIT_EXCEEDED', status: 422, message: '超過上限', field: 'quantity', detail: { max: 10 } });
         expect(engineSeen()).toBe(true);
+    });
+
+    it('FORBIDDEN（例如沒有設定 token）：不算連上引擎，入口不會因此出現', async () => {
+        fetchMock.mockImplementation(async () => json({ error: { code: 'FORBIDDEN', message: '沒有權限' } }, 403));
+        expect(await failureOf(condApi.status())).toMatchObject({ kind: 'rejected', code: 'FORBIDDEN' });
+        expect(await failureOf(condApi.pauseAll('riskLocked'))).toMatchObject({ kind: 'rejected', code: 'FORBIDDEN' });
+        expect(engineSeen()).toBe(false);
+    });
+
+    it('CONFIRM_BLOCKED：保留原因代碼', async () => {
+        fetchMock.mockResolvedValue(json({ error: { code: 'CONFIRM_BLOCKED', message: '沒有送出', detail: { reason: 'positionOccupied' } } }, 422));
+        expect(await failureOf(condApi.confirm('p1', 'd'))).toMatchObject({ kind: 'rejected', code: 'CONFIRM_BLOCKED', detail: { reason: 'positionOccupied' } });
     });
 
     it('每一個 API_ERRORS 都是「引擎拒絕」，不會變成連不到（含 404 與 503）', async () => {

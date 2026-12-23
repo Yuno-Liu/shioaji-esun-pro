@@ -67,18 +67,19 @@ const SAFE_POSTS: ReadonlySet<ApiRoute> = new Set<ApiRoute>([
 const REQUIRED: { [R in ApiRoute]: readonly (keyof ApiResponse<R> & string)[] } = {
     'GET /cond/v1/status': ['rev', 'send', 'pausedAll', 'entryStopped', 'accounts', 'features', 'exposure', 'attention'],
     'GET /cond/v1/plans': ['rev', 'plans'],
-    'GET /cond/v1/plans/:id': ['plan', 'leaves', 'intents', 'history', 'candidates'],
+    'GET /cond/v1/plans/:id': ['plan', 'leaves', 'intents', 'cancels', 'history', 'candidates'],
     'GET /cond/v1/events': ['events', 'next'],
     'GET /cond/v1/closable': ['position', 'held', 'available'],
     'POST /cond/v1/drafts': ['draftId', 'digest', 'previews', 'expiresAt'],
     'POST /cond/v1/drafts/:id/arm': ['rev', 'planIds'],
-    'POST /cond/v1/plans/:id/pause': ['plan', 'leaves', 'intents'],
-    'POST /cond/v1/plans/:id/resume': ['plan', 'leaves', 'intents'],
-    'POST /cond/v1/plans/:id/cancel': ['plan', 'leaves', 'intents'],
+    'POST /cond/v1/plans/:id/pause': ['plan', 'leaves', 'intents', 'cancels'],
+    'POST /cond/v1/plans/:id/resume': ['plan', 'leaves', 'intents', 'cancels'],
+    'POST /cond/v1/plans/:id/cancel': ['plan', 'leaves', 'intents', 'cancels'],
     'POST /cond/v1/plans/:id/confirm-offer': ['planId', 'orders', 'priceRange', 'expiresAt', 'confirmDigest'],
-    'POST /cond/v1/plans/:id/confirm': ['plan', 'leaves', 'intents'],
-    'POST /cond/v1/plans/:id/resolve': ['plan', 'leaves', 'intents'],
-    'POST /cond/v1/plans/:id/cancel-order': ['plan', 'leaves', 'intents'],
+    'POST /cond/v1/plans/:id/confirm': ['plan', 'leaves', 'intents', 'cancels'],
+    'POST /cond/v1/plans/:id/acknowledge': ['plan', 'leaves', 'intents', 'cancels'],
+    'POST /cond/v1/plans/:id/resolve': ['plan', 'leaves', 'intents', 'cancels'],
+    'POST /cond/v1/plans/:id/cancel-order': ['plan', 'leaves', 'intents', 'cancels'],
     'POST /cond/v1/pause-all': ['rev', 'paused', 'alreadyDispatched'],
     'POST /cond/v1/resume-all': ['rev', 'resumed'],
     'POST /cond/v1/leases': ['leaseUntil', 'watched', 'engineExits', 'conflicts'],
@@ -122,7 +123,8 @@ function classify<R extends ApiRoute>(route: R, status: number, contentType: str
     if (status >= 400) {
         const rejected = engineError(body, status);
         if (rejected) {
-            noteEngineContact();
+            // 沒有設定 token 時引擎拒絕所有請求：不能用，不算連上過，入口與鎖單說明才不會出現
+            if (rejected.code !== 'FORBIDDEN') noteEngineContact();
             return { ok: false, failure: rejected };
         }
     }
@@ -202,6 +204,8 @@ export const condApi = {
     cancel: (id: string, rev: number, o?: CondRequestOptions) => condRequest('POST /cond/v1/plans/:id/cancel', { id, req: { rev } }, o),
     confirmOffer: (id: string, rev: number, o?: CondRequestOptions) => condRequest('POST /cond/v1/plans/:id/confirm-offer', { id, req: { rev } }, o),
     confirm: (id: string, confirmDigest: string, o?: CondRequestOptions) => condRequest('POST /cond/v1/plans/:id/confirm', { id, req: { confirmDigest } }, o),
+    /** 使用者已看過 plan.alert */
+    acknowledge: (id: string, rev: number, o?: CondRequestOptions) => condRequest('POST /cond/v1/plans/:id/acknowledge', { id, req: { rev } }, o),
     resolve: (id: string, intentKey: string, decision: ResolveDecision, o?: CondRequestOptions) =>
         condRequest('POST /cond/v1/plans/:id/resolve', { id, req: { intentKey, decision } }, o),
     /** 刪除引擎送出且仍在場上的委託 */

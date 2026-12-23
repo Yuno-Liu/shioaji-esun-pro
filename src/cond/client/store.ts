@@ -5,6 +5,7 @@
 //   const cond = useCond('background');   // 其他頁（徽章、平倉提示）：每 15 秒，而且只在有未結束的條件時
 //   cond.stale / cond.dataAt              // 不是現況時要標示「資料時間」並停用建立；不可把舊清單當成目前狀態
 //   applyPlanView(view)                   // 寫入成功後先套用回傳的 PlanView
+//   condNow()                         // 用伺服器時間校正過的現在；判斷到期、過期一律用它，手機時鐘可能不準
 //   await refreshCond()                   // 寫入結果不明、arm、全部暫停／恢復之後：立即重讀（回傳時已是呼叫之後的資料）
 //
 // - 頁面隱藏時停止並取消進行中的讀取；回到前景立即讀一次，讀到之前 stale 為 true。
@@ -16,7 +17,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import type { EngineStatus, PlanStatus, PlanView } from '../core/model';
 import { condApi, type CondFailure } from './api';
-import { engineSeen } from './engine-link';
+import { engineSeen, notePausedAll } from './engine-link';
 
 export type CondMode = 'page' | 'background';
 
@@ -56,6 +57,8 @@ let failures = 0;
 let lastAttemptAt = 0;
 /** 本地套用過寫入結果：在它之前送出的清單讀取不可蓋回舊資料 */
 let localChanges = 0;
+/** 伺服器時間減手機時間；以請求與回應的中點估計 */
+let clockOffset = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let staleTimer: ReturnType<typeof setTimeout> | null = null;
 let current: { abort: AbortController; done: Promise<void> } | null = null;
@@ -113,6 +116,11 @@ async function readOnce(signal: AbortSignal): Promise<void> {
     // 條件單頁兩個一起讀；背景先看狀態的 rev，有變動才讀清單
     const together = mode() === 'page' ? condApi.plans(known, { signal }) : null;
     const status = await statusRead;
+    if (status.ok && !signal.aborted) {
+        const { now, pausedAll } = status.value;
+        if (Number.isFinite(now)) clockOffset = Math.round(now - (startedAt + Date.now()) / 2);
+        if (typeof pausedAll?.on === 'boolean') notePausedAll(pausedAll.on, startedAt);
+    }
     const unchanged = status.ok && known !== undefined && status.value.rev === known;
     const plans = together ? await together : !status.ok ? null : unchanged ? null : await condApi.plans(known, { signal });
     if (signal.aborted) return;
@@ -214,14 +222,17 @@ export async function refreshCond(): Promise<CondSnapshot> {
 /** 套用寫入成功後回傳的 PlanView（也接受詳細頁的回應）；比手上舊的不套用 */
 export function applyPlanView(view: PlanView): void {
     localChanges += 1;
-    const { plan, leaves, intents } = view;
+    const { plan, leaves, intents, cancels } = view;
     const list = snapshot.plans ?? [];
     const at = list.findIndex(v => v.plan.id === plan.id);
     if (at >= 0 && list[at]!.plan.rev > plan.rev) return;
-    const next = { plan, leaves, intents };
+    const next = { plan, leaves, intents, cancels };
     if (snapshot.plans === null) return; // 還沒有清單：不可用一筆冒充完整清單，等讀取
     set({ plans: at >= 0 ? list.map((v, i) => (i === at ? next : v)) : [next, ...list] });
 }
+
+/** 現在的伺服器時間；還沒讀到狀態時是手機的時間 */
+export const condNow = (): number => Date.now() + clockOffset;
 
 export function getCondSnapshot(): CondSnapshot {
     return snapshot;
@@ -258,4 +269,5 @@ export function resetCondStoreForTest(): void {
     failures = 0;
     lastAttemptAt = 0;
     localChanges = 0;
+    clockOffset = 0;
 }

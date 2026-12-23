@@ -16,8 +16,10 @@ export interface CondLink {
     /** 最近一次讀取失敗：數字不是現況 */
     unknown: boolean;
     /** 還沒結束的條件單筆數（依下單商品代碼） */
-    counts: Readonly<Record<string, number>>;
+    counts: Readonly<Record<string, CondCount>>;
 }
+/** watching：確實在監看；other：暫停、無法監看、等你確認、已觸發 */
+export interface CondCount { watching: number; other: number }
 
 export interface CondWizardRequest {
     contract?: ContractRef | null;
@@ -56,7 +58,7 @@ export function useCondVisible(): boolean {
 export function publishCondLink(next: CondLink): void {
     const codes = Object.keys(next.counts);
     if (next.attention === link.attention && next.unknown === link.unknown && codes.length === Object.keys(link.counts).length
-        && codes.every(c => next.counts[c] === link.counts[c])) return;
+        && codes.every(c => next.counts[c]!.watching === link.counts[c]?.watching && next.counts[c]!.other === link.counts[c]?.other)) return;
     link = next;
     emit();
 }

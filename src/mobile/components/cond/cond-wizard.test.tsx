@@ -69,7 +69,7 @@ beforeEach(() => {
     api.plans.mockImplementation(async () => ok({ rev: engine.status.rev, plans: engine.plans }));
     api.closable.mockResolvedValue(ok(preview().closable!));
     api.createDraft.mockImplementation(async () => ok({ draftId: `d${api.createDraft.mock.calls.length}`, digest: 'dg', previews: [preview()], expiresAt: Date.now() + 300_000 }));
-    api.arm.mockResolvedValue(ok({ rev: 8, planIds: ['new'] }));
+    api.arm.mockImplementation(async () => { engine.plans = [view({ id: 'new' })]; return ok({ rev: 8, planIds: ['new'] }); });
     resetEngineLinkForTest();
     noteEngineContact(NOW);
 });
@@ -106,7 +106,7 @@ describe('流程', () => {
         expect(m.pin.mock.invocationCallOrder[0]!).toBeLessThan(api.arm.mock.invocationCallOrder[0]!);
         expect(api.arm).toHaveBeenCalledTimes(1);
         expect(api.arm).toHaveBeenCalledWith('d1', 'dg', []);
-        expect(text(one('cond-armed'))).toContain('已啟用');
+        expect(text(one('cond-armed'))).toContain('已啟用，監看中');
         await click('cond-armed-view');
         expect(m.navigate).toHaveBeenCalledWith({ name: 'orders', view: 'conditional' });
         expect(getCondWizardRequest()).toBeNull();
@@ -170,11 +170,77 @@ describe('流程', () => {
     });
 });
 
+describe('啟用後依實際狀態顯示', () => {
+    it.each([
+        [{ status: 'paused', reason: 'pausedAll' }, {}, '全部暫停中'],
+        [{ status: 'held', reason: 'feedDown' }, {}, '行情中斷，暫停判斷'],
+        [{ status: 'held', reason: 'browserConflict' }, {}, '瀏覽器已有同一部位'],
+        [{ status: 'needsConfirm', reason: 'askFirst' }, {}, '需要你確認'],
+        [{ status: 'armed' }, { ready: false }, '尚未就緒'],
+    ] as const)('%j %j：不說監看中', async (over, st, words) => {
+        engine.status = status(st);
+        api.arm.mockImplementation(async () => { engine.plans = [view({ id: 'new', ...over })]; return ok({ rev: 8, planIds: ['new'] }); });
+        await start();
+        await toPreview();
+        await slide();
+        expect(text(one('cond-armed'))).toContain(words);
+        expect(text(one('cond-armed'))).not.toMatch(/監看中|開始監看/);
+    });
+    it('啟用後讀不到狀態：明說未知', async () => {
+        api.arm.mockImplementation(async () => { api.status.mockResolvedValue(fail(unreachable)); return ok({ rev: 8, planIds: ['new'] }); });
+        await start();
+        await toPreview();
+        await slide();
+        expect(text(one('cond-armed'))).toContain('目前讀不到');
+        expect(text(one('cond-armed'))).not.toContain('監看中');
+    });
+});
+
+it('預覽：列出實際的價格範圍，標示系統自動加的', async () => {
+    const action = { ...plan().action, side: 'Buy', intent: 'entry', quantity: 1, guard: { min: 931, max: 960 } } as const;
+    api.createDraft.mockImplementation(async () => ok({ draftId: 'd', digest: 'dg', previews: [preview({ plan: plan({ id: 'new', status: 'draft', action, inputGuard: { min: null, max: 965 } }) })], expiresAt: Date.now() + 300_000 }));
+    await start({ contract: REF, purpose: 'entry', accountKey: 'key-sim' });
+    await toPreview();
+    expect(text(one('cond-guard-min'))).toBe('931 元（系統自動加）');
+    expect(text(one('cond-guard-max'))).toBe('960 元（系統收窄，你填的是 965 元）');
+    expect(text(one('cond-preview'))).toContain('會先問你');
+});
+
+it('手機時鐘快 10 分鐘：預覽不會一開始就過期', async () => {
+    const skew = -600_000;
+    engine.status = status();
+    Object.defineProperty(engine.status, 'now', { get: () => Date.now() + skew });
+    api.createDraft.mockImplementation(async () => ok({ draftId: 'd', digest: 'dg', previews: [preview()], expiresAt: Date.now() + skew + 300_000 }));
+    await start();
+    await toPreview();
+    expect(slideOff()).toBe(false);
+    await flush(301_000);
+    expect(slideOff()).toBe(true);
+});
+
+it('收盤前出清：說明只觸發一次；多日有效時在期限與預覽都提醒', async () => {
+    const flat = plan({ id: 'new', status: 'draft', validity: { kind: 'date', endAt: NOW + 5 * 86_400_000, session: 'day' }, rule: { all: [{ id: 'c1', kind: 'flatten', contract: REF, params: { time: '13:20' }, latchSec: 0 }] } });
+    api.createDraft.mockImplementation(async () => ok({ draftId: 'd', digest: 'dg', previews: [preview({ plan: flat })], expiresAt: Date.now() + 300_000 }));
+    await start({ contract: REF, purpose: 'flatten', accountKey: 'key-sim' });
+    expect(text(one('cond-wizard'))).toContain('只會觸發一次');
+    expect(text(one('cond-wizard'))).not.toContain('每天');
+    while (step() !== 'validity') await click('cond-next');
+    expect(text(one('cond-wizard'))).not.toContain('不會每天重複');
+    await click('cond-validity-date');
+    await type('cond-date', '2026-12-25');
+    expect(text(one('cond-wizard'))).toContain('不會每天重複');
+    await click('cond-next');
+    expect(text(one('cond-preview'))).toContain('不會每天重複');
+});
+
 it('全部暫停中：可以建立，但說明啟用後不會動作', async () => {
     engine.status = status({ pausedAll: { on: true, reason: 'userPaused', at: NOW } });
     await start();
     expect(text(one('cond-wizard-paused'))).toContain('啟用後也不會動作');
     expect(one('cond-next').props.disabled).toBe(false);
+    await toPreview();
+    expect(text(one('cond-preview-idle'))).toContain('啟用後不會開始監看');
+    expect(text(one('cond-preview'))).toContain('滑動啟用（先不監看）');
 });
 
 describe('不能建立', () => {
@@ -313,13 +379,16 @@ describe('啟用', () => {
 
 it('修改：帶回原內容並以 replaces 取代；達到數量上限也能修改', async () => {
     engine.status = status({ usage: { ...status().usage, activePlans: 30 } });
-    const original = { ...view(), plan: plan({ id: 'old', note: '原本' }) };
+    const action = { ...plan().action, guard: { min: 931, max: 969 } };
+    const original = { ...view(), plan: plan({ id: 'old', note: '原本', action, inputGuard: { min: null, max: 1000 } }) };
     await start({ edit: original });
     expect(step()).toBe('rules');
     expect(one('cond-c1-price').props.value).toBe('950');
     await type('cond-c1-price', '940');
     await toPreview();
     expect(api.createDraft.mock.calls[0]![0].replaces).toBe('old');
+    // 系統自動加上的範圍不可變成使用者填的
+    expect(sent().action.guard).toEqual({ min: null, max: 1000 });
     expect(sent()).toMatchObject({ note: '原本', rule: { all: [{ id: 'c1', params: { price: 940 } }] } });
     closeCondWizard();
 });

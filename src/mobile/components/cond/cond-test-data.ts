@@ -3,7 +3,7 @@ import type { CondFailure } from '../../../cond/client/api';
 import type { CondSnapshot } from '../../../cond/client/store';
 import {
     DEFAULT_LIMITS, FIRST_BATCH_FEATURES,
-    type AccountView, type ConfirmOffer, type ContractRef, type EngineStatus, type Leaf, type OrderPreview, type OrderRow, type Plan, type PlanView, type ResolvedOrder, type SendIntent,
+    type AccountView, type CancelIntent, type ConfirmOffer, type ContractRef, type EngineStatus, type Leaf, type OrderPreview, type OrderRow, type Plan, type PlanView, type ResolvedOrder, type SendIntent,
 } from '../../../cond/core/model';
 import type { ContractInfo } from '../../../lib/types/contract';
 
@@ -19,7 +19,7 @@ export const ACCOUNT: AccountView = { account: { broker: 'sinopac', kind: 'S', k
 
 export function status(over: Partial<EngineStatus> = {}): EngineStatus {
     return {
-        rev: 7, version: 'test', schema: 1, send: 'simulation', env: 'simulation', instanceId: 'i1',
+        rev: 7, get now() { return Date.now(); }, ready: true, version: 'test', schema: 1, send: 'simulation', env: 'simulation', instanceId: 'i1',
         exposure: { bind: 'loopback', basicAuth: false, serverNames: false, writable: true },
         pausedAll: { on: false, reason: null, at: null }, entryStopped: { on: false, reason: null },
         safeMode: false, webReachable: true, clockSkewMs: 0, feed: [], limits: DEFAULT_LIMITS,
@@ -34,11 +34,12 @@ export function plan(over: Partial<Plan> = {}): Plan {
         id: 'p1', rev: 3, env: 'simulation', account: ACCOUNT.account, contract: REF, status: 'armed', reason: null, askUntil: null, result: null,
         validity: { kind: 'today', endAt: Date.UTC(2026, 11, 23, 5, 30), session: 'day' }, rule: { all: [stopLeaf] }, onFire: 'send',
         action: { side: 'Sell', intent: 'exit', lot: 'Common', quantity: 'allClosable', cond: 'Cash', daytradeShort: false, price: { kind: 'market' }, tif: 'IOC', guard: { min: null, max: null } },
-        protect: null, group: null, replaces: null, note: '', digest: 'dg', createdAt: NOW, updatedAt: NOW, lastClose: null, ...over,
+        protect: null, group: null, replaces: null, note: '', digest: 'dg', createdAt: NOW, updatedAt: NOW,
+        inputGuard: { min: null, max: null }, alert: null, lastClose: null, ...over,
     };
 }
 export const view = (over: Partial<Plan> = {}, rest: Partial<PlanView> = {}): PlanView => ({
-    plan: plan(over), leaves: [{ leafId: 'c1', value: 'false', askFirst: null, observed: 1000, reason: null, asOf: NOW }], intents: [], ...rest,
+    plan: plan(over), leaves: [{ leafId: 'c1', value: 'false', askFirst: null, observed: 1000, reason: null, asOf: NOW }], intents: [], cancels: [], ...rest,
 });
 export const order: ResolvedOrder = { contract: REF, side: 'Sell', lot: 'Common', quantity: 3, cond: 'Cash', daytradeShort: false, priceType: 'MKT', price: 0, tif: 'IOC', ocType: null };
 export function intent(over: Partial<SendIntent> = {}): SendIntent {
@@ -48,6 +49,7 @@ export function intent(over: Partial<SendIntent> = {}): SendIntent {
         progress: { filled: 0, cancelled: 0, fills: {}, terminal: false, terminalKind: null, reserved: false }, error: null, preparedAt: NOW, dispatchedAt: NOW, watchTagUntil: null, ...over,
     };
 }
+export const cancel = (status: CancelIntent['status'], over: Partial<CancelIntent> = {}): CancelIntent => ({ key: 'x1', intentKey: 'p1#1#1', cause: 'user', status, at: NOW, ...over });
 export const row: OrderRow = {
     ref: { broker: 'sinopac', tradeId: 't9', instanceId: 'i1', seqno: '1', ordno: 'A1', orderDate: '2026-12-23' }, accountKey: 'key-sim', tag: null, code: '2330', side: 'Sell', lot: 'Common',
     price: 0, quantity: 3, filled: 0, cancelled: 0, terminal: false, placedAt: NOW,

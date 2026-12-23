@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
     status: vi.fn(), plans: vi.fn(), plan: vi.fn(), pause: vi.fn(), resume: vi.fn(), cancel: vi.fn(), confirmOffer: vi.fn(), confirm: vi.fn(),
-    resolve: vi.fn(), cancelIntentOrder: vi.fn(), pauseAll: vi.fn(), resumeAll: vi.fn(), dismissBrowser: vi.fn(),
+    resolve: vi.fn(), acknowledge: vi.fn(), cancelIntentOrder: vi.fn(), pauseAll: vi.fn(), resumeAll: vi.fn(), dismissBrowser: vi.fn(),
 }));
+const risk = vi.hoisted(() => ({ locked: false }));
+vi.mock('../../../lib/risk', () => ({ useRiskSettings: () => ({ locked: risk.locked }) }));
 vi.mock('../../../cond/client/api', async original => ({ ...await original<typeof import('../../../cond/client/api')>(), condApi: api }));
 
 import { resetCondStoreForTest } from '../../../cond/client/store';
@@ -14,7 +16,7 @@ import type { EngineStatus, PlanView } from '../../../cond/core/model';
 import { noteEngineContact, resetEngineLinkForTest } from '../../../cond/client/engine-link';
 import { CondPage } from './cond-page';
 import { getCondWizardRequest, resetCondLinkForTest } from './cond-link';
-import { fail, intent, notDeployed, NOW, offer, ok, order, plan, rejected, row, status, unknownOutcome, unreachable, view } from './cond-test-data';
+import { cancel, fail, intent, notDeployed, NOW, offer, ok, order, plan, rejected, row, status, unknownOutcome, unreachable, view } from './cond-test-data';
 
 let tree: ReactTestRenderer | undefined;
 let engine: { status: EngineStatus; plans: PlanView[] };
@@ -40,6 +42,7 @@ const open = async (v: PlanView, detail: object = {}) => {
 beforeEach(() => {
     vi.useFakeTimers({ now: NOW });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    risk.locked = false;
     engine = { status: status(), plans: [] };
     for (const f of Object.values(api)) f.mockReset();
     api.status.mockImplementation(async () => ok(engine.status));
@@ -129,7 +132,60 @@ describe('清單', () => {
     });
 });
 
+it('沒有設定 token（FORBIDDEN）且從未連上：當成沒有部署', async () => {
+    resetEngineLinkForTest();
+    api.status.mockResolvedValue(fail(rejected('FORBIDDEN', '沒有權限')));
+    api.plans.mockResolvedValue(fail(rejected('FORBIDDEN', '沒有權限')));
+    const onAbsent = vi.fn();
+    await render(createElement(CondPage, { onAbsent }));
+    expect(onAbsent).toHaveBeenCalled();
+    expect(tree!.toJSON()).toBeNull();
+});
+
+it.each([['還沒就緒', { ready: false }], ['環境未知', { env: null }]])('%s：標題與清單都不說監看中', async (_, over) => {
+    engine.status = status(over as Partial<EngineStatus>);
+    engine.plans = [view()];
+    await render();
+    expect(text(one('cond-headline'))).toBe('尚未就緒，沒有在監看');
+    expect(text(one('cond-note-notReady'))).toContain('條件成立也不會動作');
+    expect(text(one('cond-page'))).not.toContain('監看中');
+});
+
+it('監看中的數量不含暫停與已觸發的', async () => {
+    engine.plans = [view({ id: 'a' }), view({ id: 'b', status: 'paused', reason: 'userPaused' }), view({ id: 'c', status: 'firing' })];
+    await render();
+    expect(text(one('cond-group-watching'))).toContain('監看中（1）・其他狀態（2）');
+});
+
 describe('全部暫停與恢復', () => {
+    it('本機鎖單中：明確警告，仍要滑動；恢復後說明還有幾個沒有在監看', async () => {
+        risk.locked = true;
+        engine.status = status({ pausedAll: { on: true, reason: 'riskLocked', at: NOW } });
+        api.resumeAll.mockImplementation(async () => {
+            engine.status = status({ rev: 9 });
+            engine.plans = [view({ id: 'a' }), view({ id: 'b', status: 'held', reason: 'feedDown' })];
+            return ok({ rev: 9, resumed: 1 });
+        });
+        await render();
+        await click('cond-resume-all');
+        expect(text(one('cond-resume-locked'))).toContain('鎖單中');
+        expect(text(one('cond-resume-locked'))).toContain('仍會送單');
+        expect(text(one('cond-resume-all-sheet'))).toContain('滑動確認：鎖單中仍要恢復');
+        expect(api.resumeAll).not.toHaveBeenCalled();
+        await slide('cond-resume-all-slide');
+        expect(api.resumeAll).toHaveBeenCalledTimes(1);
+        expect(text(one('cond-action-note'))).toBe('已恢復全部，監看中 1 個；另有 1 個沒有在監看，原因列在下面。');
+    });
+    it('沒有鎖單：沒有這個警告；恢復後讀不到狀態要說明', async () => {
+        engine.status = status({ pausedAll: { on: true, reason: 'userPaused', at: NOW } });
+        api.resumeAll.mockImplementation(async () => { api.status.mockResolvedValue(fail(unreachable)); return ok({ rev: 9, resumed: 1 }); });
+        await render();
+        await click('cond-resume-all');
+        expect(all('cond-resume-locked')).toHaveLength(0);
+        await slide('cond-resume-all-slide');
+        expect(text(one('cond-action-note'))).toContain('目前讀不到狀態');
+    });
+
     it('連點只送一次，並說明來不及攔下的筆數', async () => {
         let done!: (v: unknown) => void;
         api.pauseAll.mockReturnValue(new Promise(r => { done = r; }));
@@ -207,6 +263,49 @@ describe('詳細', () => {
         expect(api.confirm).toHaveBeenCalledTimes(1);
         expect(api.confirm).toHaveBeenCalledWith('p1', 'cd1');
         expect(text(one('cond-action-note'))).toContain('已確認');
+    });
+
+    const confirmed = async (result: unknown) => {
+        await open(view({ status: 'needsConfirm', reason: 'askFirst' }));
+        api.confirmOffer.mockResolvedValue(ok(offer()));
+        api.confirm.mockResolvedValue(result);
+        await click('cond-offer-get');
+        await slide('cond-detail-slide');
+        return text(one('cond-action-note'));
+    };
+    it('確認被擋：顯示沒有送出與原因，要重新取得報價', async () => {
+        const blocked = { ...rejected('CONFIRM_BLOCKED', '沒有送出，請看原因後再確認'), detail: { reason: 'positionOccupied' } };
+        expect(await confirmed(fail(blocked as never))).toBe('沒有送出：庫存都被其他賣單占用，出場單沒有送出；請刪除其他賣單後再確認');
+        expect(all('cond-offer')).toHaveLength(0);
+        expect(all('cond-offer-get')).toHaveLength(1);
+    });
+    it('回來仍是待確認：不可說已送出', async () => {
+        expect(await confirmed(ok(view({ status: 'needsConfirm', reason: 'guardExceeded', rev: 4 })))).toBe('沒有送出：價格超出你設定的範圍');
+    });
+    it.each([
+        ['新的委託已被接受', view({ status: 'firing', rev: 4 }, { intents: [intent()] }), '已送出'],
+        ['已觸發、還在處理', view({ status: 'firing', rev: 4 }), '已確認，正在送出'],
+        ['被券商拒絕', view({ status: 'needsConfirm', reason: 'exitRefused', rev: 4 }, { intents: [intent({ dispatch: 'refused', error: { code: 'X', message: '庫存不足' } })] }), '沒有成立：券商拒絕，庫存不足'],
+        ['結果不明', view({ status: 'firing', reason: 'unknownOutcome', rev: 4 }, { intents: [intent({ dispatch: 'unknown' })] }), '委託可能已成立'],
+        ['影子模式', view({ status: 'done', result: 'shadow', rev: 4 }, { intents: [intent({ dispatch: 'shadow' })] }), '已記錄，沒有送單'],
+    ])('%s', async (_, v, words) => {
+        expect(await confirmed(ok(v))).toContain(words);
+    });
+
+    it('手機時鐘快或慢 5 分鐘：以伺服器時間判斷確認期限', async () => {
+        for (const skew of [300_000, -300_000]) {
+            engine.status = status();
+            Object.defineProperty(engine.status, 'now', { get: () => Date.now() + skew });
+            await open(view({ status: 'needsConfirm', reason: 'askFirst' }));
+            api.confirmOffer.mockResolvedValue(ok(offer({ expiresAt: Date.now() + skew + 30_000 })));
+            await click('cond-offer-get');
+            expect(text(one('cond-pending-text'))).toContain('請在 30 秒內確認');
+            expect(slideOff('cond-detail-slide')).toBe(false);
+            await flush(31_000);
+            expect(all('cond-reoffer')).toHaveLength(1);
+            await act(async () => tree!.unmount());
+            resetCondStoreForTest();
+        }
     });
 
     it('報價逾時不能滑；伺服器說過期就回到重新取得', async () => {
@@ -293,6 +392,54 @@ describe('詳細', () => {
         expect(api.resume).toHaveBeenCalledWith('p1', 3, ['referenceChanged']);
     });
 
+    it.each([
+        [{ status: 'armed' }, {}, '已恢復監看'],
+        [{ status: 'armed' }, { ready: false }, '已恢復，但伺服器尚未就緒'],
+        [{ status: 'held', reason: 'feedDown' }, {}, '已恢復，但暫時無法監看：行情中斷，暫停判斷'],
+        [{ status: 'paused', reason: 'pausedAll' }, {}, '仍是暫停：全部暫停中'],
+        [{ status: 'needsConfirm', reason: 'crossedInGap' }, {}, '需要你確認：行情中斷期間已到價，沒有自動送出'],
+    ] as const)('恢復後依回傳的狀態說明 %j %j', async (over, st, words) => {
+        engine.status = status(st);
+        await open(view({ status: 'paused', reason: 'userPaused' }));
+        api.resume.mockResolvedValue(ok(view({ ...over, rev: 5 })));
+        await click('cond-resume');
+        await slide('cond-detail-slide');
+        expect(text(one('cond-action-note'))).toContain(words);
+        if (words !== '已恢復監看') expect(text(one('cond-action-note'))).not.toContain('已恢復監看');
+    });
+
+    it('出場沒有全部成交：列在需要你處理，可以重新取得報價', async () => {
+        await open(view({ status: 'needsConfirm', reason: 'exitUnfilled' }));
+        expect(text(one('cond-group-attention'))).toContain('剩餘的部位沒有保護');
+        expect(all('cond-offer-get')).toHaveLength(1);
+    });
+
+    it('結束後才發生的事：列在需要你處理，按「我知道了」清除', async () => {
+        await open(view({ status: 'done', result: 'notSent', alert: 'lateOrderFound' }));
+        expect(text(one('cond-group-attention'))).toContain('先前結案為沒有送出的委託後來出現了');
+        expect(text(one('cond-alert'))).toContain('請核對');
+        api.acknowledge.mockImplementation(async () => { engine.plans = [view({ status: 'done', result: 'notSent', rev: 4 })]; return ok(engine.plans[0]); });
+        await click('cond-acknowledge');
+        expect(api.acknowledge).toHaveBeenCalledExactlyOnceWith('p1', 3);
+        expect(all('cond-alert')).toHaveLength(0);
+        expect(all('cond-group-attention')).toHaveLength(0);
+    });
+
+    it.each([
+        ['dispatchStarted', '刪單送出中', false], ['accepted', '刪單已送出，等待確認', false], ['refused', '刪單被拒絕，委託還在', true],
+        ['notSent', '刪單沒有送出，委託還在', true], ['unknown', '刪單結果不明，請到委託頁核對', true],
+    ] as const)('刪單結果 %s 顯示在委託列', async (state, words, again) => {
+        await open(view({ status: 'firing' }, { intents: [intent()], cancels: [cancel('refused', { key: 'x0', at: NOW - 1 }), cancel(state), cancel('confirmed', { key: 'y', intentKey: 'other', at: NOW + 1 })] }));
+        expect(text(one('cond-cancel-state'))).toBe(words);
+        expect(all('cond-cancel-order')).toHaveLength(again ? 1 : 0);
+    });
+
+    it('價格範圍標示系統自動加的', async () => {
+        await open(view({ action: { ...plan().action, side: 'Buy', intent: 'entry', guard: { min: 931, max: 960 } }, inputGuard: { min: null, max: 960 } }));
+        expect(text(one('cond-guard-min'))).toBe('931 元（系統自動加）');
+        expect(text(one('cond-guard-max'))).toBe('960 元');
+    });
+
     it('已在送出：無法取消，附委託頁連結', async () => {
         await open(view());
         api.cancel.mockResolvedValue(fail(rejected('ALREADY_DISPATCHED', '委託已在送出，無法取消；請到委託頁處理')));
@@ -304,11 +451,12 @@ describe('詳細', () => {
 
     it('刪單要滑動；斷線時停用，暫停仍可按', async () => {
         await open(view({}, { intents: [intent({ order })] }));
-        api.cancelIntentOrder.mockResolvedValue(ok(view({ rev: 4 })));
+        api.cancelIntentOrder.mockResolvedValue(ok(view({ rev: 4 }, { intents: [intent({ order })], cancels: [cancel('refused')] })));
         await click('cond-cancel-order');
         expect(api.cancelIntentOrder).not.toHaveBeenCalled();
         await slide('cond-detail-slide');
         expect(api.cancelIntentOrder).toHaveBeenCalledWith('p1', 'p1#1#1');
+        expect(text(one('cond-action-note'))).toBe('刪單被拒絕，委託還在');
         api.status.mockResolvedValue(fail(unreachable));
         await flush(5_000);
         expect(text(one('cond-detail-unknown'))).toContain('目前狀態未知');

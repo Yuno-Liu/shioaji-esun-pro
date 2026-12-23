@@ -33,6 +33,11 @@ describe('伺服器回報的狀態', () => {
         expect(envLabel(snap())).toBe('模擬環境');
         expect(createProblem(snap())).toBeNull();
     });
+    it.each([{ ready: false }, { env: null }, { ready: false, pausedAll: { on: true, reason: 'userPaused', at: NOW } }, { ready: false, send: 'off' }] as const)('尚未就緒 %j：不可是綠色', over => {
+        const s = snap({ status: status(over as never) });
+        expect(engineHeadline(s)).toEqual({ text: '尚未就緒，沒有在監看', tone: 'warn' });
+        expect(keys(s)).toContain('notReady');
+    });
     it('測試中：明說只記錄、不會送單，仍可建立', () => {
         const s = snap({ status: status({ send: 'off' }) });
         expect(engineNotes(s, NOW)[0]).toMatchObject({ title: SHADOW_TITLE, body: expect.stringContaining('沒有停損保護') });
