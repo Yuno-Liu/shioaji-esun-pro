@@ -1,6 +1,6 @@
 // src/cond/core/history.ts — fork：journal 轉成給人看的歷程（純函式）。原因文字一律取自 REASONS。
 
-import type { DispatchOutcome, EngineState, HistoryItem, JournalRecord, ReasonCode } from './model';
+import type { CancelIntent, DispatchOutcome, EngineState, HistoryItem, JournalRecord, ReasonCode } from './model';
 import { DONE_RESULT_LABEL, PLAN_STATUS_LABEL, REASONS } from './model';
 import { planSentence } from './draft';
 import { own } from './reducer';
@@ -11,6 +11,16 @@ const OUTCOME: Readonly<Record<DispatchOutcome['status'], string>> = {
     notSent: '委託沒有送出',
     unknown: '委託結果不明，系統不會重送',
     shadow: '測試模式：已觸發但沒有送單',
+};
+
+const CANCEL: Readonly<Record<CancelIntent['status'], string>> = {
+    prepared: '準備刪單',
+    dispatchStarted: '送出刪單',
+    accepted: '券商已收到刪單，等待委託終結',
+    refused: '刪單被拒絕，委託仍可能有效',
+    notSent: '刪單沒有送出',
+    unknown: '刪單結果不明，請核對委託',
+    confirmed: '委託已終結',
 };
 
 export function historyOf(record: JournalRecord, engine: EngineState): HistoryItem | null {
@@ -41,7 +51,7 @@ export function historyOf(record: JournalRecord, engine: EngineState): HistoryIt
             return item(byIntent(b.intentKey), `委託更新：成交 ${filled} 張${cancelled > 0 ? `、刪單 ${cancelled} 張` : ''}${terminal ? '，委託已結束' : ''}`);
         }
         case 'resolved': return item(byIntent(b.intentKey), b.decision.result === 'found' ? '你已指定對應的委託' : '你已結案為沒有送出');
-        case 'cancel': return item(byIntent(b.cancel.intentKey), b.cancel.status === 'confirmed' ? '委託已終結' : '刪單處理中');
+        case 'cancel': return item(byIntent(b.cancel.intentKey), CANCEL[b.cancel.status]);
         case 'pauseAll': return item(null, b.on ? `全部暫停：${REASONS[b.reason].text}` : '已恢復全部', b.on ? b.reason : null);
         case 'entryStopped': return item(null, b.on ? REASONS.entryStopped.text : '已恢復進場', b.on ? b.reason : null);
         case 'note': return item(b.planId, REASONS[b.reason].text, b.reason);

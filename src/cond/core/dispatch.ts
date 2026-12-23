@@ -2,9 +2,9 @@
 
 import type { ContractFacts, CoreResult, DraftContext, Failure, PrepareFacts, StartResult } from './contract';
 import type { ConfirmOffer, Gates, IntentKey, Limits, Plan, ReasonCode, ResolvedOrder, SendIntent } from './model';
-import { CONFIRM_TTL_MS, FIRST_BATCH_SCOPE, INFO_FRESH_MS } from './model';
-import { browserConflicts, onGates, onSession, refreshWatch, riskLocked } from './engine';
-import { applyOrderList, applyPositions, markNotSent, pauseEverything } from './orders';
+import { CONFIRM_TTL_MS, FIRST_BATCH_SCOPE, INFO_FRESH_MS, REASONS } from './model';
+import { browserConflicts, entryBlocked, onGates, onSession, refreshWatch } from './engine';
+import { applyOrderList, applyPositions, markNotSent } from './orders';
 import { amountOf, guardRange, resolveOrder, withinGuard } from './pricing';
 import { emptyProgress } from './progress';
 import { closableOf, LOT_SHARES, reservationOf, rowIds, snapshotUnsure } from './quantity';
@@ -32,6 +32,7 @@ function sessionBlock(tx: Tx, now: number, facts: ContractFacts): ReasonCode | n
     if (minuteOfDay(now) >= STOCK_CLOSE) return 'closingTrade';
     const today = taipeiDate(now);
     if (!inStockSession(now) || facts.session.phase === 'closed' || facts.session.tradingDay !== today) return 'marketClosed';
+    if (facts.session.suspended) return 'suspended';
     if (!facts.session.tradedToday && tx.quote(facts.contract.code).trade?.day !== today) return 'noTradeToday';
     return null;
 }
@@ -61,10 +62,14 @@ function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
     }
     const position = planPosition(plan);
     const snap = own(tx.rt.positions, positionId(position));
-    if (!snap || !tx.rt.orders || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
-    const max = Math.floor((closableOf(tx.engine, tx.rt, position).available ?? 0) / LOT_SHARES);
+    if (!tx.rt.orders) return { kind: 'ask', reason: 'ordersUnreadable' };
+    if (!snap || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
+    if (snap.quantity <= 0 || (quantity !== 'allClosable' && quantity <= filled)) return { kind: 'none' };
+    const available = closableOf(tx.engine, tx.rt, position).available ?? 0;
+    const max = Math.floor(available / LOT_SHARES);
+    // 部位還在卻一張都不能賣（被其他賣單占用，或只剩零股）：不可當成沒有庫存而結束
+    if (max <= 0) return { kind: 'ask', reason: available < snap.quantity ? 'positionOccupied' : 'exitNotSent' };
     const want = quantity === 'allClosable' ? max : Math.min(max, quantity - filled);
-    if (want <= 0) return { kind: 'none' };
     return { kind: 'ok', lots: want, reduced: quantity !== 'allClosable' && want < quantity - filled };
 }
 
@@ -118,10 +123,6 @@ function prepareOne(tx: Tx, planId: string, facts: PrepareFacts, pending: Pendin
         return [];
     };
 
-    if (riskLocked(tx.engine, now)) {
-        pauseEverything(tx, 'riskLocked');
-        return [];
-    }
     if (tx.engine.pausedAll.on || gates.pausedAll) {
         if (!pending.confirmed) tx.move(planId, 'paused', 'pausedAll');
         return [];
@@ -130,13 +131,15 @@ function prepareOne(tx: Tx, planId: string, facts: PrepareFacts, pending: Pendin
     if (env === 'safeMode') return [];
     if (env) return hold(env);
     if (exit && browserConflicts(tx.engine, planPosition(plan))) return hold('browserConflict');
+    if (!exit && entryBlocked(tx.engine, now)) return hold('entryBlocked');
     if (contract.contract.code !== plan.contract.code) return ask('planChanged');
 
     const closed = sessionBlock(tx, now, contract);
     if (closed) return ask(closed);
     if (now >= (pending.confirmed ? plan.askUntil ?? plan.validity.endAt : plan.validity.endAt)) return ask('expired');
     if (!exit && tx.engine.entryStopped.on) return ask('entryStopped');
-    if (!exit && (!facts.orders || !facts.positions)) return ask('positionUnknown');
+    if (!exit && !facts.orders) return ask('ordersUnreadable');
+    if (!exit && !facts.positions) return ask('positionUnknown');
 
     const size = sizeOf(tx, plan, pending.freshAfter);
     if (size.kind === 'ask') return ask(size.reason);
@@ -206,7 +209,6 @@ function offerProblem(plan: Plan, offer: ConfirmOffer | null, g: Gates, now: num
 function startBlock(tx: Tx, intent: SendIntent, plan: Plan, f: Pick<PrepareFacts, 'gates' | 'contract' | 'limits'>): ReasonCode | null {
     const { gates: g, contract } = f;
     if (tx.engine.pausedAll.on || g.pausedAll) return 'pausedAll';
-    if (riskLocked(tx.engine, tx.now)) return 'riskLocked';
     const env = envBlock(plan, g, tx.now);
     if (env) return env;
     if (g.epoch !== intent.epoch) return 'safeMode';
@@ -214,6 +216,7 @@ function startBlock(tx: Tx, intent: SendIntent, plan: Plan, f: Pick<PrepareFacts
     if (g.send !== 'simulation') return 'sendOff';
     if (intent.intent === 'exit' && browserConflicts(tx.engine, intent.position)) return 'browserConflict';
     if (intent.intent === 'entry' && tx.engine.entryStopped.on) return 'entryStopped';
+    if (intent.intent === 'entry' && entryBlocked(tx.engine, tx.now)) return 'entryBlocked';
     const closed = sessionBlock(tx, tx.now, contract);
     if (closed) return closed;
     if (isAuction(tx.now, contract) && (intent.order.priceType === 'MKT' || intent.order.tif !== 'ROD')) return 'marketClosed';
@@ -278,12 +281,13 @@ export function buildOffer(state: State, planId: string, ctx: DraftContext): { o
     if (now >= (plan.askUntil ?? plan.validity.endAt)) return no('BAD_STATE');
     const exit = plan.action.intent === 'exit';
     if (!exit && tx.engine.entryStopped.on) return no('BAD_STATE', '已停止進場，請先恢復全部');
+    if (!exit && entryBlocked(tx.engine, now)) return no('BAD_STATE', REASONS.entryBlocked.text);
     if (exit && browserConflicts(tx.engine, planPosition(plan))) return no('BROWSER_CONFLICT');
     if (!facts) return no('FEED_UNAVAILABLE');
     if (sessionBlock(tx, now, facts)) return no('NOT_TRADABLE_NOW');
 
     const size = sizeOf(tx, plan, null);
-    if (size.kind !== 'ok') return no('INSUFFICIENT_POSITION');
+    if (size.kind !== 'ok') return no('INSUFFICIENT_POSITION', size.kind === 'ask' ? REASONS[size.reason].text : undefined);
     if (size.lots > ctx.limits.lotsPerOrder) return no('LIMIT_EXCEEDED');
     const pf = priceFacts(tx, facts, null, now);
     if (pf.last === null) return no('FEED_UNAVAILABLE');

@@ -80,13 +80,28 @@ describe('指令與觸發', () => {
         w.expectReplayEqual();
     });
 
+    it('prepare 沒有送成也用掉這次觸發：確認一次只能用一次，不會因為再呼叫 prepare 而送出', () => {
+        const w = new World();
+        const asked = w.arm([stop()], {}, { onFire: 'ask' });
+        w.trade(95);
+        const confirmed = w.offer(asked);
+        w.command({ op: 'confirm', planId: asked });
+        expect(w.prepare(asked, { confirmed, contract: w.facts({ session: { ...w.session, suspended: true } }) })).toEqual([]);
+        // 條件仍在需要確認、報價仍有效，但必須由使用者再確認
+        expect(w.plan(asked).status).toBe('needsConfirm');
+        const again = w.offer(asked);
+        expect(w.prepare(asked, { confirmed: again })).toEqual([]);
+        expect(w.intents(asked)).toEqual([]);
+        expect(w.confirm(asked)).toHaveLength(1);
+    });
+
     it.each(['pause', 'cancel', 'pauseAll', 'expire', 'lock'] as const)('條件成立後、prepare 之前 %s：不送出', how => {
         const w = new World();
         const id = w.arm([stop()]);
         w.trade(95);
         if (how === 'pauseAll') w.command({ op: 'pauseAll', reason: 'userPaused' });
         else if (how === 'expire') w.now = at('13:30');
-        else if (how === 'lock') w.command({ op: 'browser', digest: { clientId: 'c', label: '', locked: true, exits: null, receivedAt: w.now, leaseUntil: w.now + 90_000 } });
+        else if (how === 'lock') w.command({ op: 'browser', digest: { clientId: 'c', label: '', locked: true, entryBlocked: false, exits: null, receivedAt: w.now, leaseUntil: w.now + 90_000 } });
         else w.command({ op: how, planId: id });
         expect(w.prepare(id)).toEqual([]);
         expect(w.intents(id)).toEqual([]);

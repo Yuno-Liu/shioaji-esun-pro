@@ -59,7 +59,7 @@ export class World {
         this.gates = {
             epoch: 1, pausedAll: false, safeMode: false, send: 'simulation', env: 'simulation', instanceId: 'i1', infoCheckedAt: start, webReachable: true, clockSkewMs: 0,
         };
-        this.session = { tradingDay: taipeiDate(start), reference: 100, limitUp: 110, limitDown: 90, referenceCheck: 'ok', tradedToday: true, phase: 'continuous' };
+        this.session = { tradingDay: taipeiDate(start), reference: 100, limitUp: 110, limitDown: 90, referenceCheck: 'ok', tradedToday: true, phase: 'continuous', suspended: false };
         this.sendGates();
         this.sendSession();
         this.positions();

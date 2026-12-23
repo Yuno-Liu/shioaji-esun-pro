@@ -1,12 +1,12 @@
 // src/cond/core/orders.ts — fork：送出結果、回報、委託清單對帳與結案。規則見 docs/fork/conditional-orders.md §4.2、§7.3、§7.4。
 
 import type {
-    DispatchOutcome, OrderProgress, OrderRef, OrderReport, OrderRow, PositionSnapshot, ReasonCode, ReconcileResult, ResolveDecision, SendIntent,
+    CancelIntent, DispatchOutcome, OrderProgress, OrderRef, OrderReport, OrderRow, PositionSnapshot, ReasonCode, ReconcileResult, ResolveDecision, SendIntent,
 } from './model';
 import { fillKey } from './model';
 import { mergeProgress, sameJson } from './progress';
 import { canRelease, reservationOf, rowIds, sameRef, unitOf, ownRow } from './quantity';
-import { canDispatchMove, own } from './reducer';
+import { CANCEL_TRANSITIONS, canDispatchMove, own } from './reducer';
 import { intentsOf, positionId, type OtherFill, type Tx } from './runtime';
 import { instantOf, ORDERS_OVER, taipeiDate } from './time';
 import { samePrice } from './ticks';
@@ -27,6 +27,9 @@ function stopEntries(tx: Tx): void {
 }
 const countAccepted = (tx: Tx): void => tx.patch({ refusedRun: 0, unknownRun: 0 });
 
+const canCancelMove = (from: CancelIntent['status'], to: CancelIntent['status']): boolean => CANCEL_TRANSITIONS[from].includes(to);
+const moveCancel = (tx: Tx, c: CancelIntent, status: CancelIntent['status']): void => tx.emit({ t: 'cancel', cancel: { ...c, status, at: tx.now } });
+
 /** intent 改變後：更新保留帳、刪單狀態，全部終結時結案 */
 export function sync(tx: Tx, key: string, stoppedByUser = false): void {
     const intent = own(tx.engine.intents, key);
@@ -34,11 +37,12 @@ export function sync(tx: Tx, key: string, stoppedByUser = false): void {
     const prev = own(tx.engine.reservations, key);
     const next = reservationOf(intent, prev, tx.now);
     if (next && !sameJson(prev, next)) tx.emit({ t: 'reservation', entry: next });
-    if (intent.progress.terminal) {
+    // 收盤後推定的失效不能證明刪單成功
+    if (intent.progress.terminal && intent.progress.terminalKind !== 'expired') {
         for (const c of Object.values(tx.engine.cancels)) {
-            if (c.intentKey === key && ['dispatchStarted', 'accepted', 'unknown'].includes(c.status)) {
-                tx.emit({ t: 'cancel', cancel: { ...c, status: 'confirmed' } });
-            }
+            if (c.intentKey !== key) continue;
+            if (c.status === 'prepared') moveCancel(tx, c, 'notSent');
+            else if (canCancelMove(c.status, 'confirmed')) moveCancel(tx, c, 'confirmed');
         }
     }
     settle(tx, intent.planId, stoppedByUser);
@@ -331,6 +335,33 @@ export function expireOrders(tx: Tx): void {
         addProgress(tx, key, { terminal: true, terminalKind: 'expired' });
         sync(tx, key);
     }
+}
+
+// ───────────────────────── 刪單 ─────────────────────────
+
+/** 只能刪引擎送出、已對上、目前 instance 內有編號、還沒終結的委託 */
+function cancellable(tx: Tx, i: SendIntent | undefined): boolean {
+    const g = tx.rt.gates;
+    return !!i && i.dispatch === 'accepted' && !i.progress.terminal && !!i.ref?.tradeId
+        && !!g && !g.safeMode && g.env === i.position.env && g.instanceId !== null && i.ref.instanceId === g.instanceId;
+}
+
+export function requestCancel(tx: Tx, intentKey: string): void {
+    if (!cancellable(tx, own(tx.engine.intents, intentKey))) return;
+    const prior = Object.values(tx.engine.cancels).filter(c => c.intentKey === intentKey);
+    // 結果不明的可以由使用者再刪一次：重複刪單不會多成交
+    if (prior.some(c => ['prepared', 'dispatchStarted', 'accepted'].includes(c.status))) return;
+    const key = `${intentKey}#c${prior.length + 1}`;
+    tx.emit({ t: 'cancel', cancel: { key, intentKey, cause: 'user', status: 'prepared', at: tx.now } });
+    tx.effect({ type: 'cancelOrder', cancelKey: key });
+}
+
+export function applyCancelProgress(tx: Tx, cancelKey: string, status: 'dispatchStarted' | 'accepted' | 'refused' | 'notSent' | 'unknown'): void {
+    const c = own(tx.engine.cancels, cancelKey);
+    if (!c || !canCancelMove(c.status, status)) return;
+    if (status === 'dispatchStarted' && !cancellable(tx, own(tx.engine.intents, c.intentKey))) return moveCancel(tx, c, 'notSent');
+    moveCancel(tx, c, status);
+    if (status === 'accepted' || status === 'unknown') tx.effect({ type: 'reconcile', intentKeys: [c.intentKey] });
 }
 
 // ───────────────────────── 全部暫停 ─────────────────────────
