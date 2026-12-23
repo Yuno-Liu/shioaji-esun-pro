@@ -437,7 +437,7 @@ export function priceInput(over: { accountKey: string; code?: string; mode?: 'to
     const intent = over.intent ?? 'exit';
     return {
         accountKey: over.accountKey, contract,
-        rule: { all: [{ id: 'a', kind: 'price', contract, params: { mode: over.mode ?? 'touchLte', price: over.price ?? 900 }, latchSec: 0 }] },
+        rule: { all: [{ id: 'a', kind: 'price', contract, params: { mode: over.mode ?? 'touchLte', price: over.price ?? 950 }, latchSec: 0 }] },
         onFire: over.onFire ?? 'send',
         action: {
             side: intent === 'exit' ? 'Sell' : 'Buy', intent, lot: 'Common', quantity: over.quantity ?? 1, cond: 'Cash', daytradeShort: false,

@@ -152,7 +152,7 @@ describe('草稿與啟用', () => {
         const body = { requestId: 'same', plans: [input()], group: 'none' as const, replaces: null };
         const [a, b] = await Promise.all([ok('POST /cond/v1/drafts', '', body), ok('POST /cond/v1/drafts', '', body)]);
         expect(b).toEqual(a);
-        expect(code(await hit('POST /cond/v1/drafts', { body: { ...body, plans: [input({ price: 910 })] } }))).toEqual([400, 'INVALID_INPUT', 'requestId']);
+        expect(code(await hit('POST /cond/v1/drafts', { body: { ...body, plans: [input({ price: 960 })] } }))).toEqual([400, 'INVALID_INPUT', 'requestId']);
     });
 
     it('重複啟用只建立一次', async () => {
@@ -176,14 +176,14 @@ describe('草稿與啟用', () => {
 
     it('警告要逐項勾選；預覽後才出現的警告要重新確認', async () => {
         await start();
-        const now = await draft(input({ price: 1_100 }));
+        const now = await draft(input({ price: 1_050 }));
         expect(now.previews[0]!.warnings).toEqual(['alreadyTrue']);
         const send = (d: typeof now) => hit('POST /cond/v1/drafts/:id/arm', { id: d.draftId, body: { digest: d.digest, acknowledged: [] } });
         const missing = await send(now);
         expect(code(missing)).toEqual([400, 'INVALID_INPUT', 'acknowledged']);
         expect(missing.json.error).toMatchObject({ detail: { warning: 'alreadyTrue' } });
-        const later = await draft(input({ price: 900 }));
-        rig.sidecar.stocks.get('2330')!.last = 890;
+        const later = await draft(input({ price: 950 }));
+        rig.sidecar.stocks.get('2330')!.last = 940;
         await rig.clock.advance(3_000);
         expect(code(await send(later))).toEqual([409, 'DIGEST_MISMATCH']);
     });
@@ -274,7 +274,7 @@ describe('操作', () => {
     it('排隊中取消：攔下，不送出；已開始送出則回 ALREADY_DISPATCHED', async () => {
         await start({ sendDelayMs: 60_000 });
         const { plan } = await arm();
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         expect(rig.intents(plan.id)[0]!.dispatch).toBe('prepared');
         await ok('POST /cond/v1/plans/:id/cancel', plan.id, { rev: rev(plan.id) });
         await rig.clock.advance(61_000);
@@ -283,7 +283,7 @@ describe('操作', () => {
 
         const second = (await arm()).plan;
         const release = rig.sidecar.hold('/api/v1/order/place_order');
-        await rig.trade('2330', 880);
+        await rig.trade('2330', 930);
         expect(rig.intents(second.id)[0]!.dispatch).toBe('dispatchStarted');
         expect(code(await hit('POST /cond/v1/plans/:id/cancel', { id: second.id, body: { rev: rev(second.id) } }))).toEqual([409, 'ALREADY_DISPATCHED']);
         expect(await ok('POST /cond/v1/pause-all', '', { reason: 'userPaused' })).toMatchObject({ alreadyDispatched: [second.id] });
@@ -305,7 +305,7 @@ describe('操作', () => {
         await start();
         const { plan } = await arm(input({ onFire: 'ask' }));
         expect(code(await hit('POST /cond/v1/plans/:id/confirm-offer', { id: plan.id, body: { rev: rev(plan.id) } }))).toEqual([409, 'BAD_STATE']);
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         expect(rig.plan(plan.id).status).toBe('needsConfirm');
         const expired = await ok('POST /cond/v1/plans/:id/confirm-offer', plan.id, { rev: rev(plan.id) });
         await rig.clock.advance(30_001);
@@ -328,7 +328,7 @@ describe('操作', () => {
         rig.sidecar.place = 'closeButPlaced';
         // 標記遺失：無法自動接回
         rig.sidecar.onRequest = target => { if (target === '/api/v1/order/trades') for (const t of rig.sidecar.trades) Object.assign(t.order, { custom_field: '' }); };
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         await rig.clock.advance(20_000);
         const intentKey = rig.intents(plan.id)[0]!.key;
         expect(rig.intents(plan.id)[0]!.dispatch).toBe('unknown');
@@ -347,7 +347,7 @@ describe('操作', () => {
     it('刪單：只送一次；影子模式不送', async () => {
         await start();
         const { plan } = await arm();
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         await rig.clock.advance(1_000);
         const intentKey = rig.intents(plan.id)[0]!.key;
         await ok('POST /cond/v1/plans/:id/cancel-order', plan.id, { intentKey });

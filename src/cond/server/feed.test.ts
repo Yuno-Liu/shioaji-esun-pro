@@ -34,7 +34,7 @@ describe('訂閱核對', () => {
         expect([...rig.sidecar.subscriptions].sort()).toEqual([...both].sort());
         expect(gapOf()).toBeNull();
         expect(rig.logs.some(l => l.includes('gapOpened') && l.includes('subscription'))).toBe(true);
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         await rig.clock.advance(1_000);
         expect(rig.sidecar.placed).toHaveLength(1);
     });
@@ -81,7 +81,7 @@ describe('缺口', () => {
         rig.sidecar.recovering = true;
         await rig.clock.advance(5_000);
         expect(gapOf()).toMatchObject({ kind: 'maintenance' });
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         await rig.clock.advance(1_000);
         expect(rig.sidecar.placed).toHaveLength(0);
         rig.sidecar.recovering = false;
@@ -128,7 +128,7 @@ describe('缺口', () => {
         await rig.until(() => rig.sidecar.streamCount === 1);
         await rig.clock.advance(10_000);
         expect(gapOf()).toBeNull();
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         expect(rig.plan(planId)).toMatchObject({ status: 'needsConfirm', reason: 'crossedInGap' });
         expect(rig.sidecar.placed).toHaveLength(0);
     });
@@ -141,7 +141,7 @@ describe('缺口', () => {
         expect(rig.logs.some(l => l.includes('gapOpened') && l.includes('sleep'))).toBe(true);
         expect([...rig.sidecar.subscriptions].sort()).toEqual([...both].sort());
         expect(gapOf()).toBeNull();
-        await rig.trade('2330', 890);
+        await rig.trade('2330', 940);
         expect(rig.plan(planId).status).toBe('needsConfirm');
     });
 

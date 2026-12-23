@@ -125,7 +125,7 @@ export class FakeSidecar {
     /** 只有訂閱存在才會送出，和真的一樣 */
     tick(code: string, close: number, at: { date: string; time: string }, over: Json = {}): boolean {
         if (!this.subscriptions.has(`${code}|Tick`)) return false;
-        this.stocks.get(code)!.last = close;
+        Object.assign(this.stocks.get(code)!, { last: close, bid: [close - 1, 50], ask: [close + 1, 60] });
         this.push('tick_stk', {
             code, date: at.date, time: at.time, open: '1000', high: String(Math.max(1_000, close)), low: String(Math.min(1_000, close)), close: String(close),
             avg_price: '1000.5', volume: 3, total_volume: 1_234, tick_type: 1, simtrade: false, intraday_odd: false, ...over,

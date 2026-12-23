@@ -17,7 +17,7 @@ afterEach(async () => { await rig.close(); });
 const exit = (over: Partial<Parameters<typeof priceInput>[0]> = {}) => priceInput({ accountKey: ACCOUNT_KEY, ...over });
 const entry = (over: Partial<Parameters<typeof priceInput>[0]> = {}) => exit({ intent: 'entry', code: '2317', price: 190, ...over });
 /** 推一筆會讓條件成立的成交 */
-const fire = (code = '2330', price = 890) => rig.trade(code, price);
+const fire = (code = '2330', price = 940) => rig.trade(code, price);
 
 describe('送單', () => {
     it('條件成立送出一次，內容與標記正確，接受後等成交', async () => {
@@ -60,7 +60,7 @@ describe('送單', () => {
         rig.sidecar.place = mode;
         await fire();
         await rig.clock.advance(1_000);
-        await fire('2330', 880);
+        await fire('2330', 930);
         await rig.clock.advance(120_000);
         expect(rig.intents(plan.id).map(i => i.dispatch)).toEqual([dispatch]);
         expect(rig.plan(plan.id)).toMatchObject({ status: 'needsConfirm', reason });
@@ -366,7 +366,7 @@ describe('當機與重啟', () => {
         expect(rig.engine.host.writable).toBe(false);
         await rig.boot();
         await rig.clock.advance(20_000);
-        await rig.trade('2330', 880);
+        await rig.trade('2330', 930);
         await rig.clock.advance(20_000);
         expect(rig.sidecar.placed).toHaveLength(placed);
         expect(rig.intents(plan.id).map(i => i.dispatch)).toEqual(dispatch);
