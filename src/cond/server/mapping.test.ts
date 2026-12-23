@@ -97,7 +97,7 @@ describe('委託與庫存', () => {
 
     it('庫存清單裡沒有的監看部位補上 0 股', () => {
         const position = { env: 'simulation' as const, accountKey: key, code: '2317', cond: 'Cash' as const, exitSide: 'Sell' as const };
-        const rows = mapPositions([{ id: 1, code: '2330', direction: 'Buy', quantity: 1_500, price: 950, last_price: 1, pnl: 0, yd_quantity: 0, cond: 'Cash' }], key, 'simulation', [position], 1, 2);
+        const rows = mapPositions([{ id: 1, code: '2330', direction: 'Buy', quantity: 1_500, price: 950, last_price: 1, pnl: 0, yd_quantity: 0, cond: 'Cash' }], key, 'simulation', [position], 1, 2).snapshots;
         expect(rows.map(r => [r.position.code, r.position.exitSide, r.quantity])).toEqual([['2330', 'Sell', 1_500], ['2317', 'Sell', 0]]);
     });
 });

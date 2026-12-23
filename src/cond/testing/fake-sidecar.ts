@@ -18,9 +18,10 @@ export type PlaceMode =
     | 'failed200' | 'refused400' | 'unknown409' | 'notConnected503' | 'waitingRefresh500';
 
 export interface PlacedOrder { id: string; tag: string; code: string; quantity: number; price: number; body: Record<string, unknown> }
-interface StockInfo { reference: number; last: number; dayTrade: string; updateDate: string; bid: [number, number]; ask: [number, number]; suspended: boolean; unit: number; disposition: number | null }
+interface StockInfo { reference: number; last: number; dayTrade: string; updateDate: string; bid: [number, number]; ask: [number, number]; suspended: boolean; unit: number; disposition: number | null; volume: number; tradedAt: { date: string; time: string } }
 
-export interface FakeSidecarOptions { today: () => string; port?: number }
+/** time：台北牆鐘 */
+export interface FakeSidecarOptions { time: () => { date: string; time: string }; port?: number }
 
 type Json = Record<string, unknown>;
 
@@ -43,6 +44,9 @@ export class FakeSidecar {
     /** 訂閱請求回成功，但實際上沒有訂到 */
     subscribeIgnored = false;
     webUp = true;
+    /** 接受 SSE 連線但一直不回應標頭 */
+    streamHangs = false;
+    streamRequests = 0;
     place: PlaceMode = 'accept';
     cancel: 'accept' | 'noReplyButCancelled' | 'refused400' = 'accept';
     accounts: Account[] = [TEST_ACCOUNT];
@@ -87,9 +91,11 @@ export class FakeSidecar {
 
     // ───────── 情境 ─────────
 
+    /** 換價不推送：等於引擎沒有收到的一筆成交 */
     stock(code: string, last: number, over: Partial<StockInfo> = {}): void {
+        const tradedAt = this.options.time();
         this.stocks.set(code, {
-            reference: last, last, dayTrade: 'Yes', updateDate: this.options.today(), bid: [last - 1, 50], ask: [last + 1, 60], suspended: false, unit: 1_000, disposition: null, ...over,
+            reference: last, last, dayTrade: 'Yes', updateDate: tradedAt.date, volume: (this.stocks.get(code)?.volume ?? 1_000) + 1, tradedAt, bid: [last - 1, 50], ask: [last + 1, 60], suspended: false, unit: 1_000, disposition: null, ...over,
         });
     }
 
@@ -133,10 +139,11 @@ export class FakeSidecar {
     /** 只有訂閱存在才會送出，和真的一樣 */
     tick(code: string, close: number, at: { date: string; time: string }, over: Json = {}): boolean {
         if (!this.subscriptions.has(`${code}|Tick`)) return false;
-        Object.assign(this.stocks.get(code)!, { last: close, bid: [close - 1, 50], ask: [close + 1, 60] });
+        const s = this.stocks.get(code)!;
+        if (!over.simtrade) Object.assign(s, { last: close, bid: [close - 1, 50], ask: [close + 1, 60], volume: s.volume + 3, tradedAt: at });
         this.push('tick_stk', {
             code, date: at.date, time: at.time, open: '1000', high: String(Math.max(1_000, close)), low: String(Math.min(1_000, close)), close: String(close),
-            avg_price: '1000.5', volume: 3, total_volume: 1_234, tick_type: 1, simtrade: false, intraday_odd: false, ...over,
+            avg_price: '1000.5', volume: 3, total_volume: s.volume, tick_type: 1, simtrade: false, intraday_odd: false, ...over,
         });
         return true;
     }
@@ -232,8 +239,8 @@ export class FakeSidecar {
             case '/api/v1/data/snapshots': return json((body.contracts as Json[]).flatMap(c => {
                 const s = this.stocks.get(String(c.code));
                 return s ? [{
-                    code: c.code, exchange: 'TSE', datetime: `${this.options.today()}T10:00:00`, close: s.last, high: s.last, low: s.last, average_price: s.last,
-                    buy_price: s.bid[0], buy_volume: s.bid[1], sell_price: s.ask[0], sell_volume: s.ask[1], total_volume: 100,
+                    code: c.code, exchange: 'TSE', datetime: `${s.tradedAt.date}T${s.tradedAt.time}`, close: s.last, high: s.last, low: s.last, average_price: s.last,
+                    buy_price: s.bid[0], buy_volume: s.bid[1], sell_price: s.ask[0], sell_volume: s.ask[1], total_volume: s.volume,
                 }] : [];
             }));
             case '/api/v1/portfolio/position_unit': return json(this.positions);
@@ -245,6 +252,8 @@ export class FakeSidecar {
     }
 
     private stream(res: ServerResponse): void {
+        this.streamRequests += 1;
+        if (this.streamHangs) return;
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
         res.write(': connected\n\n');
         this.streams.add(res);
@@ -302,7 +311,11 @@ export class FakeSidecar {
             case 'noReplyButPlaced': this.trades.push(trade); return;
             case 'noReplyNotPlaced': return;
             case 'closeButPlaced': this.trades.push(trade); res.destroy(); return;
-            case 'failed200': return reply({ status: 'Failed', status_code: '88', msg: `帳號 ${TEST_ACCOUNT.account_id} 風控拒絕` });
+            case 'failed200':
+                // 被拒的委託仍會留在清單裡
+                Object.assign(trade.status, { status: 'Failed', status_code: '88', msg: `帳號 ${TEST_ACCOUNT.account_id} 風控拒絕` });
+                this.trades.push(trade);
+                return reply({});
             case 'refused400': return json({ message: 'EntryReject: 價格不合法', details: { error_code: 'EntryReject' } }, 400);
             case 'unknown409': this.trades.push(trade); return json({ message: 'OrderOutcomeUnknown', details: { error_code: 'OrderOutcomeUnknown' } }, 409);
             case 'notConnected503': return json({ message: 'NotConnected', details: { error_code: 'NotConnected' } }, 503);

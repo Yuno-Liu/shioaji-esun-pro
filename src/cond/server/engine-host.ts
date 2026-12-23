@@ -29,6 +29,8 @@ export class EngineHost {
     history: HistoryItem[] = [];
     /** 上次寫入的時間，作為重啟缺口的起點 */
     lastRecordAt: number | null = null;
+    /** 這次啟動前最後一筆紀錄的時間 */
+    previousRecordAt: number | null = null;
     onEffects: (effects: NonJournalEffect[]) => void = () => undefined;
     private rotatedOn: string | null = null;
 
@@ -61,6 +63,7 @@ export class EngineHost {
             this.safeReason = 'corrupt';
             return false;
         }
+        this.previousRecordAt = this.lastRecordAt;
         if (loaded.discardedTail) log.warn('journalTailDiscarded', { seq: journal.seq });
         if (!this.record([{ t: 'epoch', epoch: lock.epoch, bootId }])) return false;
         const now = clock.now();

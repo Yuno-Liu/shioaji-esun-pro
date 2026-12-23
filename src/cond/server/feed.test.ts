@@ -204,6 +204,7 @@ describe('缺口', () => {
         rig.sidecar.dropStreams();
         await rig.until(() => rig.sidecar.streamCount === 0 && gapOf()?.kind === 'stream');
         const release = rig.sidecar.hold('/api/v1/info');
+        rig.sidecar.stock('2330', 940);
         await rig.clock.advance(70_000);
         release();
         await rig.until(() => rig.sidecar.streamCount === 1);
@@ -217,6 +218,7 @@ describe('缺口', () => {
     it('電腦睡眠：醒來後先核對訂閱才判斷', async () => {
         await start();
         rig.sidecar.dropSubscriptions();
+        rig.sidecar.stock('2330', 940);
         await rig.clock.sleep(10 * 60_000);
         await rig.clock.advance(10_000);
         expect(rig.logs.some(l => l.includes('gapOpened') && l.includes('sleep'))).toBe(true);

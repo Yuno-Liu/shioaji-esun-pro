@@ -27,7 +27,8 @@ const EVENTS_PAGE = 200;
 const MAX_DRAFTS = 50;
 const MAX_BROWSERS = 50;
 const DAY_MS = 86_400_000;
-const CONFIRM_WAIT_MS = 3_000;
+/** 最慢的讀取約 5 秒；小於 client/api.ts 的寫入逾時 */
+const CONFIRM_WAIT_MS = 8_000;
 const IDS_PER_DRAFT = 40;
 
 /** 與 client/risk-lease.ts 產生的格式相同 */
@@ -113,7 +114,7 @@ export class Service {
         const amount = (i: SendIntent) => i.order.price * i.order.quantity * (i.order.lot === 'Common' ? 1_000 : 1);
         const stopped = !host.writable || !engine.webReachable || state.pausedAll.on;
         return {
-            rev: host.rev, version: config.version, schema: SCHEMA_VERSION, send: config.send,
+            rev: host.rev, now: this.now, ready: this.ready(), version: config.version, schema: SCHEMA_VERSION, send: config.send,
             env: engine.env, instanceId: engine.instanceId,
             exposure: { ...config.exposure, serverNames: config.serverNames.length > 0, writable: exposureWritable(config.exposure) },
             pausedAll: state.pausedAll, entryStopped: state.entryStopped,
@@ -134,7 +135,22 @@ export class Service {
         };
     }
 
+    /** 引擎正在判斷條件：對帳完成、環境已知、行情連線正常。全部暫停另外回報，不算在內 */
+    private ready(): boolean {
+        const { engine } = this;
+        return engine.host.writable && engine.ready && engine.env !== null && engine.feed.watching;
+    }
+
+    /** 真的正在保護部位的出場條件；瀏覽器會因此拒絕設定同一部位的停損，所以不確定的一律不列 */
+    private protecting(p: Plan): boolean {
+        if (p.action.intent !== 'exit') return false;
+        if (p.status === 'armed') return true;
+        return (p.status === 'firing' || p.status === 'needsConfirm') && this.intents(p.id).some(i =>
+            i.dispatch === 'prepared' || i.dispatch === 'dispatchStarted' || i.dispatch === 'unknown' || (i.dispatch === 'accepted' && !i.progress.terminal));
+    }
+
     private needsAttention(p: Plan): boolean {
+        if (p.alert) return true;
         if (p.status === 'cancelled' || p.status === 'expired') return false;
         if (this.intents(p.id).some(i => i.dispatch === 'unknown' || (i.progress.reserved && !i.progress.terminal))) return true;
         return p.status === 'needsConfirm' || (p.status !== 'done' && p.reason !== null && REASONS[p.reason].needsAction);
@@ -169,7 +185,7 @@ export class Service {
         const read = await engine.portfolioFor([position]);
         const quote = engine.core.closable(engine.host.state, position, this.now);
         // 沒有讀到時不可用舊的數字
-        return read.orders && read.positions ? quote : { ...quote, held: null, available: null };
+        return read.orders && read.positions?.some(p => p.position.code === code) ? quote : { ...quote, held: null, available: null };
     }
 
     // ───────── 建立 ─────────
@@ -364,7 +380,10 @@ export class Service {
     /** 已觸發但全部還在排隊：撤下來。任何一筆已開始送出就回 ALREADY_DISPATCHED，不可顯示成已取消 */
     private stopSending(plan: Plan): void {
         if (plan.status !== 'firing') return;
-        const intents = this.intents(plan.id);
+        // 先前幾次已有結果，只看最新這一次
+        const all = this.intents(plan.id);
+        const attempt = Math.max(...all.map(i => i.attempt));
+        const intents = all.filter(i => i.attempt === attempt);
         if (!intents.length || intents.some(i => i.dispatch !== 'prepared')) throw new ApiFailure('ALREADY_DISPATCHED');
         this.engine.dispatcher.withdraw(plan.id);
     }
@@ -447,8 +466,23 @@ export class Service {
         if (last !== null && (last < offer.priceRange.min || last > offer.priceRange.max)) {
             throw new ApiFailure('CONFIRM_EXPIRED', undefined, '最新價已超出確認時的範圍，請重新確認');
         }
+        const before = this.engine.host.rev;
         this.run(this.engine.confirm(offer));
-        await this.engine.prepared(id, CONFIRM_WAIT_MS);
+        const finished = await this.engine.prepared(id, CONFIRM_WAIT_MS);
+        this.writable();
+        const now = this.plan(id);
+        if (finished && now.status === 'needsConfirm') {
+            const reason = this.engine.host.history.filter(h => h.planId === id && h.seq > before && h.reason).at(-1)?.reason ?? now.reason ?? 'planChanged';
+            throw new ApiFailure('CONFIRM_BLOCKED', undefined, REASONS[reason].text, { reason });
+        }
+        return this.view(id);
+    }
+
+    /** 使用者看過結束後才發生的事 */
+    acknowledge(id: string, rev: number): PlanView {
+        this.writable();
+        this.planAt(id, rev);
+        this.run(this.engine.command({ op: 'acknowledge', planId: id }));
         return this.view(id);
     }
 
@@ -481,9 +515,15 @@ export class Service {
     // ───────── 瀏覽器 ─────────
 
     lease(req: ApiRequest<'POST /cond/v1/leases'>): ApiResponse<'POST /cond/v1/leases'> {
-        this.writable();
         if (!CLIENT_ID.test(req.clientId)) throw new ApiFailure('INVALID_INPUT', 'clientId');
         const { now } = this;
+        const leaseUntil = now + LEASE_TTL_MS;
+        const { core, host, config } = this.engine;
+        const reply = (engineExits: PositionKey[], conflicts: string[]) => ({
+            leaseUntil, watched: core.watched(host.state), engineExits, conflicts, pausedAll: this.state.pausedAll.on, safeMode: !host.writable,
+        });
+        // 安全模式不會送單，瀏覽器的停損停利不必讓路；也要讓它知道引擎目前沒有保護
+        if (!host.writable) return reply([], []);
         const known = Object.values(this.state.browsers);
         if (!Object.hasOwn(this.state.browsers, req.clientId) && known.length >= MAX_BROWSERS) {
             // 只清掉已過期、而且沒有停損停利與當日虧損上限的；有的話必須由使用者解除
@@ -491,15 +531,12 @@ export class Service {
             if (!old) throw new ApiFailure('LIMIT_EXCEEDED');
             this.run(this.engine.command({ op: 'dismissBrowser', clientId: old.clientId }));
         }
-        const leaseUntil = now + LEASE_TTL_MS;
-        this.run(this.engine.command({ op: 'browser', digest: { ...req, receivedAt: now, leaseUntil } }));
+        if (!this.engine.command({ op: 'browser', digest: { ...req, receivedAt: now, leaseUntil } })) return reply([], []);
         const live = Object.values(this.state.plans).filter(p => LIVE_PLAN.has(p.status));
-        return {
-            leaseUntil,
-            watched: this.engine.core.watched(this.engine.host.state),
-            engineExits: live.filter(p => p.action.intent === 'exit').map(positionOf),
-            conflicts: live.filter(p => p.reason === 'browserConflict').map(p => p.id),
-        };
+        // 沒列出的條件恢復監看前，核心會再檢查瀏覽器摘要，不會兩邊同時有效
+        const active = config.send === 'simulation' && !this.state.pausedAll.on && this.ready();
+        const exits = active ? live.filter(p => this.protecting(p)) : [];
+        return reply(exits.map(positionOf), live.filter(p => p.reason === 'browserConflict').map(p => p.id));
     }
 
     dismissBrowser(clientId: string): ApiResponse<'POST /cond/v1/browsers/:id/dismiss'> {

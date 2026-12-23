@@ -187,7 +187,11 @@ function command(s: Step, c: CoreCommand): void {
 function step(state: State, input: CoreInput): CoreResult<Runtime> {
     let runtime = state.runtime;
     const set = (change: Partial<Runtime>) => { runtime = { ...runtime, ...change }; };
-    if (input.type === 'gates') set({ gates: input.gates });
+    if (input.type === 'gates') {
+        const known = runtime.gates?.instanceId;
+        if (known && input.gates.instanceId && known !== input.gates.instanceId) return step({ ...state, runtime: { ...runtime, gates: input.gates } }, { type: 'command', now: input.now, command: { op: 'pauseAll', reason: 'instanceChanged' } });
+        set({ gates: input.gates });
+    }
     if (input.type === 'positions') set({ positions: input.snapshots });
     if (input.type === 'orderList') set({ orders: input.rows });
     if (input.type === 'market' && input.event.type !== 'book' && !('simulated' in input.event && input.event.simulated)) {
@@ -333,7 +337,8 @@ export function createFakeCore({ gateChecks = true }: FakeCoreOptions = {}): Cor
                 const plan: Plan = {
                     id, rev: 1, env: ctx.gates.env!, account, contract: p.contract, status: 'draft', reason: null, askUntil: null, result: null,
                     validity: { kind: p.validity.kind, endAt: ctx.now + 8 * 3600_000, session: 'day' }, rule: p.rule, onFire: p.onFire, action: p.action,
-                    protect: p.protect, group: null, replaces: input.replaces, note: p.note, digest: '', createdAt: ctx.now, updatedAt: ctx.now, lastClose: null,
+                    protect: p.protect, group: null, replaces: input.replaces, note: p.note, digest: '', createdAt: ctx.now, updatedAt: ctx.now,
+                    inputGuard: p.action.guard, alert: null, lastClose: null,
                 };
                 const warnings: WarningCode[] = [];
                 if (ctx.gates.send === 'off') warnings.push('shadowMode');
@@ -409,7 +414,7 @@ export function createFakeCore({ gateChecks = true }: FakeCoreOptions = {}): Cor
         })),
         view(state, planId, now): PlanView | null {
             const plan = state.engine.plans[planId];
-            return plan ? { plan, leaves: this.leaves(state, planId, now), intents: Object.values(state.engine.intents).filter(i => i.planId === planId) } : null;
+            return plan ? { plan, leaves: this.leaves(state, planId, now), intents: Object.values(state.engine.intents).filter(i => i.planId === planId), cancels: [] } : null;
         },
         closable(state, position) {
             const held = state.runtime.positions.find(p => samePosition(p.position, position))?.quantity ?? null;

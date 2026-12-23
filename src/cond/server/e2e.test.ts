@@ -135,9 +135,10 @@ describe('建立到結束', () => {
 });
 
 describe('重啟', () => {
-    const reboot = async () => {
+    const reboot = async (during: () => void = () => undefined) => {
         await rig.api!.close();
         rig.kill();
+        during();
         await rig.boot();
         await rig.serve();
     };
@@ -169,7 +170,7 @@ describe('重啟', () => {
     it('停機期間已穿價：先問，不自動送出', async () => {
         await start();
         const id = await create();
-        await reboot();
+        await reboot(() => rig.sidecar.stock('2330', 940));
         await fire();
         expect((await view(id)).plan).toMatchObject({ status: 'needsConfirm', reason: 'crossedInGap' });
         expect(rig.sidecar.placed).toHaveLength(0);
