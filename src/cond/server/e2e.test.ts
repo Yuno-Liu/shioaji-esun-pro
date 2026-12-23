@@ -1,7 +1,7 @@
 // @vitest-environment node
 // 真正的核心、真正的 HTTP，只有 sidecar 與時鐘是假的。
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ApiRequest, ApiResponse, ApiRoute, PlanInput, PlanView } from '../core/model';
+import type { ApiRequest, ApiResponse, ApiRoute, JournalBody, PlanInput, PlanView } from '../core/model';
 import { ACCOUNT_KEY, priceInput, Rig, type RigOptions } from '../testing/rig';
 
 let rig: Rig;
@@ -32,6 +32,18 @@ async function create(over: Partial<Parameters<typeof priceInput>[0]> = {}, chan
     return planIds[0]!;
 }
 const view = (id: string): Promise<PlanView> => call('GET /cond/v1/plans/:id', id);
+/** 在 journal 寫入符合的紀錄的前或後中止 */
+function crashOn(match: (body: JournalBody) => boolean, when: 'before' | 'after'): void {
+    const { journal } = (rig.engine.host as unknown as { deps: { journal: { append(epoch: number, at: number, bodies: JournalBody[]): unknown } } }).deps;
+    const original = journal.append.bind(journal);
+    const dead = rig.engine;
+    journal.append = (epoch, at, bodies) => {
+        if (!bodies.some(match)) return original(epoch, at, bodies);
+        if (when === 'after') original(epoch, at, bodies);
+        rig.kill(dead);
+        throw new Error('crash');
+    };
+}
 /** 觸發並等到送出後的核對完成 */
 const fire = async (code = '2330', price = 940) => { await rig.trade(code, price); await rig.clock.advance(1_000); };
 const heard = async () => { await new Promise(resolve => { setTimeout(resolve, 15); }); await rig.clock.advance(1_000); };
@@ -307,14 +319,140 @@ describe('刪單', () => {
     });
 });
 
-it('當日虧損達上限：只擋進場，出場照常', async () => {
+describe('刪單各時間點中斷', () => {
+    it.each<['prepared' | 'dispatchStarted' | 'accepted', 'before' | 'after', number, string[]]>([
+        ['prepared', 'before', 0, []],
+        ['prepared', 'after', 0, ['notSent']],
+        ['dispatchStarted', 'before', 0, ['notSent']],
+        ['dispatchStarted', 'after', 0, ['unknown']],
+        // 券商已收到：由委託清單證明
+        ['accepted', 'before', 1, ['confirmed']],
+        ['accepted', 'after', 1, ['confirmed']],
+    ])('%s 落盤（%s）時中止：重啟後最多送一次刪單，沒刪成的可以再刪', async (status, when, sent, expected) => {
+        await start();
+        const id = await create({ code: '2317', price: 190, quantity: 3 });
+        await fire('2317', 189);
+        const intentKey = rig.intents(id)[0]!.key;
+        crashOn(b => b.t === 'cancel' && b.cancel.status === status, when);
+        await rig.call('POST', `/cond/v1/plans/${id}/cancel-order`, { body: { intentKey } });
+        await rig.clock.advance(100);
+        expect(rig.engine.host.writable).toBe(false);
+        await rig.api!.close();
+        await rig.boot();
+        await rig.serve();
+        await rig.clock.advance(35_000);
+        const cancels = () => Object.values(rig.engine.host.engine.cancels).map(c => c.status);
+        expect(rig.sidecar.cancels).toHaveLength(sent);
+        expect(cancels()).toEqual(expected);
+        if (sent) { expect((await view(id)).plan.status).toBe('done'); return; }
+        expect((await view(id)).plan.status).toBe('firing');
+        await call('POST /cond/v1/plans/:id/cancel-order', id, { intentKey });
+        await rig.clock.advance(35_000);
+        expect(rig.sidecar.cancels).toHaveLength(1);
+        expect(cancels().at(-1)).toBe('confirmed');
+        expect((await view(id)).plan.status).toBe('done');
+    });
+
+    it('送出刪單時發生例外：仍回報結果不明，不會停在途中', async () => {
+        await start();
+        const id = await create();
+        await fire();
+        rig.engine.client.cancelOrder = () => { throw new Error('unexpected'); };
+        await call('POST /cond/v1/plans/:id/cancel-order', id, { intentKey: rig.intents(id)[0]!.key });
+        await rig.clock.advance(1_000);
+        expect(Object.values(rig.engine.host.engine.cancels).map(c => c.status)).toEqual(['unknown']);
+        expect(rig.engine.dispatcher.busy).toBe(false);
+    });
+
+    it('全部暫停時仍可刪單', async () => {
+        await start();
+        const id = await create();
+        await fire();
+        await call('POST /cond/v1/pause-all', '', { reason: 'userPaused' });
+        await call('POST /cond/v1/plans/:id/cancel-order', id, { intentKey: rig.intents(id)[0]!.key });
+        await rig.clock.advance(35_000);
+        expect(rig.sidecar.cancels).toHaveLength(1);
+        expect((await view(id)).plan.status).toBe('done');
+    });
+});
+
+describe('瀏覽器的風控', () => {
+    const lease = (change: { locked?: boolean; entryBlocked?: boolean }) => call('POST /cond/v1/leases', '', {
+        clientId: `desktop-${'0'.repeat(32)}`, label: '', locked: false, entryBlocked: false, exits: [], ...change,
+    });
+
+    it('當日虧損達上限：進場不送，出場照送', async () => {
+        await start();
+        const exit = await create();
+        const entry = await create({ code: '2317', intent: 'entry', price: 190 });
+        await lease({ entryBlocked: true });
+        await fire('2317', 189);
+        await fire();
+        expect(rig.sidecar.placed.map(p => p.code)).toEqual(['2330']);
+        expect((await view(entry)).plan).toMatchObject({ status: 'held', reason: 'entryBlocked' });
+        expect((await view(exit)).plan.status).toBe('firing');
+        expect((await call('GET /cond/v1/status', '')).pausedAll.on).toBe(false);
+    });
+
+    it('已在排隊的進場也擋下，同時排隊的出場照送；重啟後仍有效', async () => {
+        await start({ sendDelayMs: 10_000 });
+        const entry = await create({ code: '2317', intent: 'entry', price: 190 });
+        await create();
+        await rig.trade('2317', 189);
+        await rig.trade('2330', 940);
+        await lease({ entryBlocked: true });
+        await rig.clock.advance(15_000);
+        expect(rig.sidecar.placed.map(p => p.code)).toEqual(['2330']);
+        expect(rig.intents(entry)[0]).toMatchObject({ dispatch: 'notSent' });
+        rig.kill();
+        await rig.boot({ running: false });
+        expect(Object.values(rig.engine.host.engine.browsers)).toMatchObject([{ entryBlocked: true }]);
+    });
+
+    it('鎖單只在剛鎖上時暫停；恢復後的續租不再暫停，也不擋送單', async () => {
+        await start();
+        await create();
+        await lease({ locked: true });
+        const status = await call('GET /cond/v1/status', '');
+        expect(status.pausedAll).toMatchObject({ on: true, reason: 'riskLocked' });
+        await call('POST /cond/v1/resume-all', '', { rev: status.rev });
+        await lease({ locked: true });
+        expect((await call('GET /cond/v1/status', '')).pausedAll.on).toBe(false);
+        await rig.trade('2330', 1_000);
+        await fire();
+        expect(rig.sidecar.placed).toHaveLength(1);
+    });
+});
+
+it('換日清理後重啟：早已結束的不再出現，結果不明的留著', async () => {
     await start();
-    const exit = await create();
-    const entry = await create({ code: '2317', intent: 'entry', price: 190 });
-    await call('POST /cond/v1/leases', '', { clientId: `desktop-${'0'.repeat(32)}`, label: '', locked: false, entryBlocked: true, exits: [] });
-    await fire('2317', 189);
+    const done = await create();
     await fire();
-    expect(rig.sidecar.placed.map(p => p.code)).toEqual(['2330']);
-    expect((await view(entry)).plan).toMatchObject({ status: 'held', reason: 'entryBlocked' });
-    expect((await view(exit)).plan.status).toBe('firing');
+    rig.sidecar.fill(rig.sidecar.trades[0]!);
+    await rig.clock.advance(35_000);
+    const unknown = await create({ code: '2317', price: 190 });
+    rig.sidecar.place = 'noReplyNotPlaced';
+    rig.unanswered = 1;
+    await rig.trade('2317', 189);
+    await rig.clock.advance(9_900);
+    rig.unanswered = 0;
+    await rig.clock.advance(1_000);
+    expect(rig.intents(unknown)[0]!.dispatch).toBe('unknown');
+    rig.sidecar.trades.length = 0;
+    // 33 天後的星期一 10:00
+    await rig.clock.sleep(33 * 86_400_000);
+    await rig.clock.advance(5_000);
+    const ids = () => Object.keys(rig.engine.host.engine.plans);
+    expect(ids()).toEqual([unknown]);
+    expect(rig.intents(done)).toEqual([]);
+    const before = structuredClone(rig.engine.host.engine);
+    rig.kill();
+    await rig.boot();
+    expect(ids()).toEqual([unknown]);
+    expect(rig.engine.host.engine).toMatchObject({ plans: before.plans, intents: before.intents, reservations: before.reservations });
+    rig.engine.host.maybeRotate();
+    rig.kill();
+    await rig.boot();
+    expect(ids()).toEqual([unknown]);
+    expect(rig.sidecar.placed).toHaveLength(2);
 });

@@ -196,7 +196,7 @@ export class Dispatcher {
         this.sent.add(intentKey);
         this.sentAt.push(clock.now());
         log.info('orderSent', { intent: intentKey });
-        this.track(client.placeOrder(placeBody(intent, account)), reply => {
+        this.track(() => client.placeOrder(placeBody(intent, account)), reply => {
             this.settle(intentKey, placeOutcome(reply, intent.instanceId, clock.now()));
         }, sent => {
             this.settle(intentKey, sent
@@ -205,9 +205,13 @@ export class Dispatcher {
         });
     }
 
-    private track<T>(request: Promise<T>, onReply: (reply: T) => void, onError: (sent: boolean) => void): void {
+    /** 同步送出，之後一定會回報結果：送出或處理回應時的任何例外都當成結果不明 */
+    private track<T>(send: () => Promise<T>, onReply: (reply: T) => void, onError: (sent: boolean) => void): void {
         this.inFlight += 1;
-        request.then(onReply, (error: unknown) => onError(!(error instanceof RequestError) || error.sent))
+        let request: Promise<T>;
+        try { request = send(); } catch (error) { request = Promise.reject(error instanceof Error ? error : new Error('send')); }
+        request.then(onReply)
+            .catch((error: unknown) => onError(!(error instanceof RequestError) || error.sent))
             .catch(() => this.deps.log.warn('dispatchHandlerFailed'))
             .finally(() => { this.inFlight -= 1; });
     }
@@ -237,7 +241,7 @@ export class Dispatcher {
             report(status);
             this.deps.onCancelSettled();
         };
-        this.track(client.cancelOrder(ref!.tradeId!), reply => {
+        this.track(() => client.cancelOrder(ref!.tradeId!), reply => {
             done(reply.status >= 200 && reply.status <= 299 ? 'accepted' : httpFailure(reply).status);
         }, sent => done(sent ? 'unknown' : 'notSent'));
     }
