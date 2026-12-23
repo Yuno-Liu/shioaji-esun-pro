@@ -1,6 +1,6 @@
 // src/mobile/components/watch-logo.tsx — 自選列的公司標誌圖（延遲載入；設計規格 §7.2）
 //
-// - 只由 components/quote-row.tsx 在「設定開啟、列可見、商品是股票」時掛載；上游 lib/symbol-logos 與 company-data 讀取器都在這個
+// - 只由 components/quote-row.tsx 在「設定開啟、列可見、商品有標誌索引（個股、指數、期權）」時掛載；上游 lib/symbol-logos 與 company-data 讀取器都在這個
 //   chunk 的相依裡，不進首屏。設定關閉時不掛載，也就不讀索引、不抓圖。
 // - 圖疊在列上的第一個字之上（styles.logo 固定尺寸，img 絕對定位），載入完成才顯示，所以沒有版面位移；沒有標誌或圖載不到時就是那個字。
 // - 圖片來自外部公開網站：referrerPolicy no-referrer，不帶本站網址。

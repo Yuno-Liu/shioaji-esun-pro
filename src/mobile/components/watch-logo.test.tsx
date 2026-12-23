@@ -69,18 +69,30 @@ it('圖載入失敗、沒有標誌：只剩第一個字，外框與列版面不�
     expect(all('watch-logo').every(n => n.props.className === styles.logo)).toBe(true);
 });
 
-it('不可見的列、指數、期貨與沒給 logo 時不讀索引', async () => {
+it('指數與期權：各讀自己的索引，指數不和同代碼的股票混用', async () => {
+    getDataset.mockImplementation(async (kind: string) => ({
+        data: kind === 'indexes/logos' ? [{ region: 'TW', exchange: 'TSE', code: '001', png: TW }] : kind === 'derivatives/logos' ? [{ root: 'TXF', kind: 'futures', png: US }] : [],
+        meta: { sha256: kind, stale: false },
+    }) as never);
+    await render(
+        props(stock('001', '加權指數', { security_type: 'IND', exchange: 'TSE' })),
+        props(stock('TXFR1', '臺股期貨近月', { security_type: 'FUT', exchange: 'TAIFEX' })),
+    );
+    expect(getDataset.mock.calls.map(c => c[0]).sort()).toEqual(['derivatives/logos', 'indexes/logos']);
+    expect(all('watch-logo-image').map(i => String(i.props.src).includes(TW) ? 'TW' : 'US')).toEqual(['TW', 'US']);
+});
+
+it('不可見的列、權證與沒給 logo 時不讀索引', async () => {
     await render(
         props(stock('2330', '台積電'), { index: 999 }),
-        props(stock('2330', '指數', { security_type: 'IND' })),
-        props(stock('TXFR1', '臺股期貨近月', { security_type: 'FUT' })),
+        props(stock('030001', '權證', { security_type: 'WRT' })),
         props(undefined),
     );
     expect(getDataset).not.toHaveBeenCalled();
-    expect(all('watch-logo').map(charOf)).toEqual(['台', '指', '臺']);
+    expect(all('watch-logo').map(charOf)).toEqual(['台', '權']);
     const buttons = all('watch-row-button');
     expect(buttons[0]!.props.className).toContain(styles.rowHasLogo);
-    expect(buttons[3]!.props.className).not.toContain(styles.rowHasLogo);
+    expect(buttons[2]!.props.className).not.toContain(styles.rowHasLogo);
 });
 
 it('索引讀不到：不顯示錯誤，仍是第一個字', async () => {

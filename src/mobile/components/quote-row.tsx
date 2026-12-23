@@ -18,7 +18,7 @@
 // - 漲跌停整列填滿（limitRow，自選；帳戶頁可關閉）：判斷同上，整列改實心 up／down 底、文字一律白色（styles/watchlist.css limitRow）；
 //   關閉或未給時只有成交價是實心底。
 // - 公司標誌（logo，自選；帳戶頁可關閉）：名稱左側固定尺寸的圓，先顯示名稱第一個字；圖與索引讀取器延遲載入
-//   （components/watch-logo.tsx），只有可見的股票列掛載，疊在字上，沒有圖、載入失敗時就是那個字，不影響版面。
+//   （components/watch-logo.tsx），只有可見的個股、指數、期權列掛載，疊在字上，沒有圖、載入失敗時就是那個字，不影響版面。
 
 import { ArrowLeftRight } from 'lucide-react';
 import { Suspense, useCallback, useEffect, useRef, useState, type ComponentType, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
@@ -357,7 +357,10 @@ function VisibleSpark({ contract, reference, tick, testId }: { contract: Contrac
 
 const WatchLogoImage = retryableLazy(() => loadWatchLogo().then(m => m.WatchLogoImage), 'WatchLogoImage');
 
-export type LogoContract = Pick<ContractInfo, 'code' | 'name' | 'region' | 'security_type'>;
+export type LogoContract = Pick<ContractInfo, 'code' | 'name' | 'region' | 'security_type'> & Partial<Pick<ContractInfo, 'exchange' | 'root'>>;
+
+/** 有標誌索引的商品：個股、指數、期貨、選擇權（權證的代碼不是公司） */
+const hasLogoIndex = (c: LogoContract) => ['STK', 'IND', 'FUT', 'OPT'].includes(c.security_type ?? '');
 
 /** 可見列的標誌圖：列每次變為可見都重新掛載，上次載入失敗時重新 import（同 VisibleSpark） */
 function VisibleLogo({ contract }: { contract: LogoContract }) {
@@ -552,7 +555,7 @@ export function QuoteRow({
                 {logo && (
                     <span className={styles.logo} aria-hidden='true' data-testid={t('logo')}>
                         {(logo.region === 'US' ? logo.code : logo.name || logo.code).slice(0, 1)}
-                        {visible && logo.security_type === 'STK' && <VisibleLogo contract={logo} />}
+                        {visible && hasLogoIndex(logo) && <VisibleLogo contract={logo} />}
                     </span>
                 )}
                 <span className={styles.rowName}>

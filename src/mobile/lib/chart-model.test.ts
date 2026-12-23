@@ -8,6 +8,8 @@ import type { AccountedPosition } from '../../lib/types/portfolio';
 import {
     chartPriceLines,
     contractForWindow,
+    linesForWindow,
+    type PriceLineSpec,
     dayHighLow,
     depthMarkText,
     depthOrderMarks,
@@ -326,15 +328,43 @@ describe('contractForWindow（上游 #659）', () => {
     const wall = (hour: number) => Date.UTC(2026, 11, 23, hour) / 1000;
 
     it('選擇權：日盤的圖用日盤的值，夜盤的圖沒有', () => {
-        expect(contractForWindow(opt, wall(8.75))).toMatchObject({ limit_up: 2480, limit_down: 1, reference: 200 });
-        expect(contractForWindow(opt, wall(15))).toMatchObject({ limit_up: 0, limit_down: 0, reference: 0 });
+        expect(contractForWindow(opt, { start: wall(8.75) })).toMatchObject({ limit_up: 2480, limit_down: 1, reference: 200 });
+        expect(contractForWindow(opt, { start: wall(15) })).toMatchObject({ limit_up: 0, limit_down: 0, reference: 0 });
     });
 
-    it('其他商品原樣回傳', () => {
+    it('其他商品：K 線、美股與同一天的走勢原樣回傳', () => {
         for (const security_type of ['STK', 'FUT', 'IND'] as const) {
             const c = { ...opt, security_type } as ContractInfo;
-            expect(contractForWindow(c, wall(15))).toBe(c);
             expect(contractForWindow(c, null)).toBe(c);
+            expect(contractForWindow(c, day(23), {}, at(23, 10))).toBe(c);
+            expect(contractForWindow({ ...c, region: 'US' } as ContractInfo, day(22)).reference).toBe(200);
         }
+    });
+
+    const stk = { code: '2330', security_type: 'STK', exchange: 'TSE', limit_up: 110, limit_down: 90, reference: 100, update_date: '2026/12/24' } as unknown as ContractInfo;
+    const day = (d: number) => ({ start: Date.UTC(2026, 11, d, 9) / 1000, end: Date.UTC(2026, 11, d, 13, 30) / 1000 });
+    const at = (d: number, hour: number) => Date.UTC(2026, 11, d, hour - 8);
+
+    it('早上合約已換成今天的值、圖還是前一天：不拿今天的參考價與漲跌停', () => {
+        expect(contractForWindow(stk, day(23), {}, at(24, 8.5))).toMatchObject({ reference: 0, limit_up: 0, limit_down: 0 });
+        // 那一天的快照推得出參考價；漲跌停仍不知道
+        const snapshot = { close: 100, change_price: 5, datetime: '2026-12-23T13:30:00' };
+        expect(contractForWindow(stk, day(23), { snapshot }, at(24, 8.5))).toMatchObject({ reference: 95, limit_up: 0, limit_down: 0 });
+        expect(contractForWindow(stk, day(24), { snapshot }, at(24, 9.5))).toBe(stk);
+    });
+
+    it('指數用自己報價的參考價', () => {
+        const ind = { ...stk, security_type: 'IND', limit_up: 0, limit_down: 0, reference: 0 } as ContractInfo;
+        expect(contractForWindow(ind, day(24), { index: { date: '2026/12/24', time: '10:00:00', reference: '23000.5' } }, at(24, 10)).reference).toBe(23000.5);
+    });
+
+    it('水平線換成圖上時段的值，不知道的不畫，其他線照舊', () => {
+        const line = (kind: string, price: number) => ({ key: kind, kind, price, label: kind }) as PriceLineSpec;
+        const lines = [line('reference', 100), line('limit-up', 110), line('limit-down', 90), line('cost', 98)];
+        expect(linesForWindow(lines, { reference: 95, limit_up: 0, limit_down: 0 }).map(l => [l.kind, l.price])).toEqual([['reference', 95], ['cost', 98]]);
+        expect(linesForWindow(lines, stk)).toEqual(lines);
+        // 指數：合約沒有參考價，報價才有
+        expect(linesForWindow([line('cost', 98)], { reference: 23000.5, limit_up: 0, limit_down: 0 }).map(l => [l.kind, l.price])).toEqual([['reference', 23000.5], ['cost', 98]]);
+        expect(linesForWindow([line('cost', 98)], { reference: 0, limit_up: 0, limit_down: 0 })).toHaveLength(1);
     });
 });

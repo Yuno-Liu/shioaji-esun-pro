@@ -102,6 +102,7 @@ beforeEach(() => {
     resetTradeChipsForTest();
     m.apiPost.mockReset();
     m.apiGet.mockReset();
+    m.apiGet.mockResolvedValue({ bytes: 1, limit_bytes: 100, remaining_bytes: 99, connections: 1 });
     m.openTicket.mockReset();
     m.openOrderAction.mockReset();
     Object.values(m.send).forEach(f => f.mockReset());
@@ -136,6 +137,24 @@ describe('請求紀律（每檔每個交易日各最多 1 次）', () => {
         expect(calls(CREDIT_PATH)).toBe(1);
         expect(calls(SHORT_SOURCES_PATH)).toBe(1);
         expect(text(one('trade-chips-margin-ratio'))).toBe('60%');
+    });
+
+    it('流量用完：說明原因與恢復時間，可手動重查', async () => {
+        // 流量結果會快取 60 秒：用另一天，不影響其他測試
+        vi.setSystemTime(new Date('2026-11-05T10:00:00+08:00'));
+        m.apiPost.mockResolvedValue([]);
+        m.apiGet.mockResolvedValue({ bytes: 100, limit_bytes: 100, remaining_bytes: 0, connections: 1 });
+        await render(stock);
+        expect(text(one('trade-chips-quota'))).toMatch(/今日 API 查詢流量已用完.*08:00 恢復/);
+        expect(all('trade-chips-retry')).toHaveLength(1);
+        expect(m.apiGet).toHaveBeenCalledTimes(1);
+        // 恢復後重查：不能拿到用完時留在當日快取的空結果
+        okResponses();
+        await act(async () => { one('trade-chips-retry').props.onClick(); });
+        await settle();
+        expect(all('trade-chips-quota')).toHaveLength(0);
+        expect(text(one('trade-chips-margin'))).not.toContain('無資料');
+        expect(calls(CREDIT_PATH)).toBe(2);
     });
 
     it('失敗：顯示查詢失敗，關閉再開、重新掛載都不重試', async () => {
@@ -239,10 +258,10 @@ describe('內容', () => {
     it('停資、停券：顯示原因（成數或單位為 0）', async () => {
         okResponses({ margin_loan_ratio: 0, short_unit: 0 });
         await render(stock);
-        expect(text(one('trade-chips-margin'))).toBe('停資（融資成數為 0）');
-        expect(text(one('trade-chips-short'))).toBe('停券（融券單位為 0）');
+        expect(text(one('trade-chips-margin'))).toBe('可能停資（融資成數為 0，或沒有查到）');
+        expect(text(one('trade-chips-short'))).toBe('可能停券（融券單位為 0，或沒有查到）');
         expect(creditAbilityText(undefined, 'MarginTrading').text).toBe('無法確認（由券商端判斷）');
-        expect(creditAbilityText(creditRow('2330', { margin_loan_ratio: 0, margin_unit: 0 }), 'MarginTrading').text).toBe('停資（融資成數為 0、融資單位為 0）');
+        expect(creditAbilityText(creditRow('2330', { margin_loan_ratio: 0, margin_unit: 0 }), 'MarginTrading').text).toBe('可能停資（融資成數為 0、融資單位為 0，或沒有查到）');
     });
 
     it('回覆沒有這一檔：顯示無資料，不拿別檔的值', async () => {

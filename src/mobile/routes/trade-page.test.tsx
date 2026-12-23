@@ -1502,7 +1502,7 @@ describe('TradePage 自選 ☆', () => {
         const wl = makeWl({
             addSymbol: vi.fn(() => new Promise(r => { calls.push('hook add'); releaseActive = () => r(stock); })),
         });
-        m.addWl.mockImplementation(async (id: string) => { calls.push(`lib add ${id}`); return {}; });
+        m.addWl.mockImplementation(async (id: string) => { calls.push(`lib add ${id}`); return { id, contracts: [{ code: '2330', security_type: 'STK' }] }; });
         m.removeWl.mockImplementation(async (id: string) => { calls.push(`lib remove ${id}`); return {}; });
         m.emit.mockImplementation(() => { calls.push('emit'); });
         m.wl = wl;

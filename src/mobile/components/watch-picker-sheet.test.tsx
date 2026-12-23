@@ -175,6 +175,15 @@ describe('applyWatchPicks（真的 useWatchlist）', () => {
         expect(delta(before)).toEqual({ removeWatchlistContracts: 1, fetchWatchlists: 1 });
     });
 
+    it('伺服器回應裡沒有這檔：不算加入，寫成結果未確認', async () => {
+        await mount();
+        api.addWatchlistContracts.mockImplementationOnce(async (id: string) => server.find(l => l.id === id));
+        const result = await run(applyWatchPicks(state, contract('C'), [{ list: { id: 'watch', name: '觀察' }, add: true }]));
+        await flush();
+        expect(result).toMatchObject({ added: 0, failed: [{ name: '觀察', unsure: true }] });
+        expect(pickSummary('測試', result).body).toContain('加入結果未確認');
+    });
+
     it('其他清單失敗：記錄失敗、照做其餘，仍重新讀取一次', async () => {
         await mount();
         api.addWatchlistContracts.mockImplementationOnce(async (id: string) => {

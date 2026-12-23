@@ -116,16 +116,35 @@ export function limitLines(contract: LimitContract): PriceLineSpec[] {
     return out;
 }
 
+/** 走勢圖畫的時段（台北牆鐘秒數） */
+export type ChartWindow = { start: number; end?: number; night?: boolean };
+
 /**
- * 圖上那個時段的合約：選擇權的漲跌停與參考價只屬於日盤（上游 #659），看日盤的圖照用、看夜盤的圖沒有（0）。
- * start 是走勢時段的開始（台北牆鐘秒數）；null（K 線、時段還沒定）時看現在。其他商品原樣回傳。
+ * 圖上那個時段的合約：漲跌停與參考價跟著圖上的時段，不是現在幾點（上游 #659、#707）。
+ * 早上合約換成今天的值之後，前一天的走勢不能拿今天的參考價當平盤；先用那個時段的報價（quote），再用日期相符的
+ * 合約；都沒有時是 0（不知道，不畫平盤線、不算漲跌）。
+ * win 為 null（K 線、時段還沒定）時看現在：只有選擇權夜盤沒有值，其他商品原樣回傳。美股另有規則，原樣回傳。
  */
-export function contractForWindow(contract: ContractInfo, start: number | null): ContractInfo {
-    if (contract.security_type !== 'OPT') return contract;
-    const v = start === null
-        ? { ...sessionLimits(contract), reference: sessionReference(contract) }
-        : windowValues(contract, { start });
-    return { ...contract, limit_up: v.up, limit_down: v.down, reference: v.reference ?? 0 };
+export function contractForWindow(contract: ContractInfo, win: ChartWindow | null, quote: Parameters<typeof windowValues>[2] = {}, now = Date.now()): ContractInfo {
+    if (contract.region === 'US' || (win === null && contract.security_type !== 'OPT')) return contract;
+    const v = win === null
+        ? { ...sessionLimits(contract, now), reference: sessionReference(contract, now) }
+        : windowValues(contract, win, quote, now);
+    const reference = v.reference ?? 0;
+    // 沒有漲跌停的商品（指數、興櫃、權證）原本的欄位可能缺席：都沒有就算相同
+    if ((Number(contract.limit_up) || 0) === v.up && (Number(contract.limit_down) || 0) === v.down && (Number(contract.reference) || 0) === reference) return contract;
+    return { ...contract, limit_up: v.up, limit_down: v.down, reference };
+}
+
+/** 水平線換成圖上那個時段的參考價與漲跌停；不知道的那條不畫。合約沒有參考價、報價才有（指數）時補上參考線 */
+export function linesForWindow(lines: readonly PriceLineSpec[], contract: Pick<ContractInfo, 'reference' | 'limit_up' | 'limit_down'>): PriceLineSpec[] {
+    const own: Partial<Record<PriceLineKind, number>> = { reference: contract.reference, 'limit-up': contract.limit_up, 'limit-down': contract.limit_down };
+    const mapped = lines.flatMap(l => {
+        const price = own[l.kind];
+        if (price === undefined || price === l.price) return [l];
+        return price > 0 ? [{ ...l, price }] : [];
+    });
+    return mapped.some(l => l.kind === 'reference') ? mapped : [...referenceLines(contract), ...mapped];
 }
 
 /** 參考價（平盤）線 */
