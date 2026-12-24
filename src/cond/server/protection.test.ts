@@ -256,6 +256,45 @@ describe('2 庫存讀取很慢', () => {
         expect(placed()).toEqual([]);
     });
 
+    it('較早開始的券商對帳晚回來：不會蓋掉剛掛出的賣單', async () => {
+        await start();
+        await rig.arm(input({ quantity: 5 }));
+        await rig.trade('2330', 1_000);
+        await run(5_000);
+        rig.sidecar.listAtStart = true;
+        rig.sidecar.delay = (_, body) => (body.refresh === true ? new Promise(r => { rig.clock.after(3_400, r); }) : undefined);
+        void rig.engine['readOrders'](true);
+        await rig.clock.advance(500);
+        rig.sidecar.hold(POSITIONS);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(1_000);
+        const mine = manualSell(5);
+        rig.sidecar.trades.push(mine);
+        rig.sidecar.orderEvent(mine);
+        await new Promise(r => { setTimeout(r, 10); });
+        await rig.clock.advance(8_000);
+        expect(placed()).toEqual([]);
+    });
+
+    it('回報後的清單剛讀失敗：送出前照樣重讀', async () => {
+        await start();
+        await rig.arm(input({ quantity: 5 }));
+        await rig.trade('2330', 1_000);
+        await run(5_000);
+        rig.sidecar.delay = path => (path === POSITIONS ? new Promise(r => { rig.clock.after(2_500, r); }) : undefined);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(1_000);
+        const release = rig.sidecar.hold('/api/v1/order/trades');
+        const mine = manualSell(5);
+        rig.sidecar.trades.push(mine);
+        rig.sidecar.orderEvent(mine);
+        await new Promise(r => { setTimeout(r, 10); });
+        await rig.clock.advance(1_400);
+        release();
+        await rig.clock.advance(8_000);
+        expect(placed()).toEqual([]);
+    });
+
     it('一次卡住的讀取不擋住下一次', async () => {
         await start();
         await rig.arm(input());

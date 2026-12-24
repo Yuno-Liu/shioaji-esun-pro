@@ -152,10 +152,8 @@ export class Engine {
     /** 上一份庫存的原始內容，間隔太短的查詢直接沿用 */
     /** slow：讀了很久，途中有成交時不採用 */
     private lastPositions: { env: Env; startedAt: number; rows: Map<string, StockPosition[]>; slow: boolean } | null = null;
-    /** 已併入狀態的最新委託清單 */
-    private lastOrders: { instanceId: string; rows: OrderRow[] } | null = null;
-    /** 上一次讀完委託清單的時間，不論成敗 */
-    private ordersSettledAt = -Infinity;
+    /** 已併入狀態的委託清單中，最晚開始讀的那份 */
+    private lastOrders: { instanceId: string; startedAt: number; rows: OrderRow[] } | null = null;
     private positionsAt = -Infinity;
     private positionsLater: Promise<void> | null = null;
     private readonly held = new Map<string, number>();
@@ -444,13 +442,10 @@ export class Engine {
         ];
     }
 
-    private readOrders(refresh: boolean): Promise<OrderRow[]> {
-        return this.fetchOrders(refresh).finally(() => { this.ordersSettledAt = this.clock.now(); });
-    }
-
-    private async fetchOrders(refresh: boolean): Promise<OrderRow[]> {
+    private async readOrders(refresh: boolean): Promise<OrderRow[]> {
         const instanceId = this.instanceId;
         if (!instanceId) throw new Error('instance');
+        const startedAt = this.clock.now();
         const keys = this.relevantAccounts();
         const lists = await Promise.all(keys.map(key => this.client.trades(this.accounts.get(key)!, refresh)));
         // trade_id 只在同一個 instance 內有效
@@ -464,9 +459,13 @@ export class Engine {
                 this.host.step({ type: 'orderReport', now, report });
             }
         }
-        this.lastOrders = { instanceId, rows };
+        const last = this.lastOrders;
+        const newer = last?.instanceId === instanceId && last.startedAt > startedAt ? last : null;
+        if (!newer) this.lastOrders = { instanceId, startedAt, rows };
         if (keys.length) this.host.step({ type: 'orderList', now, instanceId, refreshed: refresh, rows });
-        return rows;
+        // 向券商更新的那次可能很久才回：對帳仍要用它，但目前的委託以較晚開始的那份為準
+        if (newer) this.host.step({ type: 'orderList', now, instanceId, refreshed: false, rows: newer.rows });
+        return newer?.rows ?? rows;
     }
 
     private async readPositions(): Promise<PositionSnapshot[]> {
@@ -563,7 +562,8 @@ export class Engine {
      * 讀這些部位的庫存與委託；讀不到為 null。exact：一定在呼叫之後才開始讀（出場送單前）。
      * holdings 為 false（只有進場）：用不到庫存，不讀也不等
      */
-    async portfolioFor(positions: PositionKey[], { exact = false, holdings = true } = {}): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
+    async portfolioFor(positions: PositionKey[], { exact = false, holdings = true } = {}): Promise<{ orders: OrderRow[] | null; ordersFailedAt: number; positions: PositionSnapshot[] | null }> {
+        let ordersFailedAt = -Infinity;
         const added = positions.map(p => { const id = randomUUID(); this.requested.set(id, p); return id; });
         try {
             const read = async () => {
@@ -573,9 +573,10 @@ export class Engine {
                 return this.positionReads.request();
             };
             const wait = exact ? EXIT_POSITIONS_WAIT_MS : QUERY_POSITIONS_WAIT_MS;
-            const [orders, held] = await Promise.allSettled([this.orderReads.request(), holdings ? this.within(wait, read()) : []]);
+            const [orders, held] = await Promise.allSettled([this.orderReads.request().catch((error: unknown) => { ordersFailedAt = this.clock.now(); throw error; }), holdings ? this.within(wait, read()) : []]);
             return {
                 orders: orders.status === 'fulfilled' ? orders.value : null,
+                ordersFailedAt,
                 positions: held.status === 'fulfilled' ? held.value : null,
             };
         } finally {
@@ -663,10 +664,12 @@ export class Engine {
             ]);
             // 其他讀取可能比 /info 久得多：核心已不接受時才等重讀，其餘不耽擱停損
             const infoAge = () => this.clock.now() - (this.info?.startedAt ?? -Infinity);
+            // 剛剛才讀失敗就不再等一次，用手上最近的清單
+            const listedAt = Math.max(portfolio.ordersFailedAt, this.lastOrders?.instanceId === this.instanceId ? this.lastOrders.startedAt : -Infinity);
             await Promise.all([
                 !this.stopped && infoAge() > INFO_FRESH_MS ? this.refreshInfo() : undefined,
                 // 等庫存的期間可能有新的賣單
-                !this.stopped && exit && this.clock.now() - this.ordersSettledAt > REPORT_SETTLE_MS ? this.orderReads.request().catch(() => undefined) : undefined,
+                !this.stopped && exit && this.clock.now() - listedAt > REPORT_SETTLE_MS ? this.orderReads.request().catch(() => undefined) : undefined,
             ]);
             if (!this.stopped && infoAge() > INFO_FRESH_MS) await sleep(this.clock, PREPARE_RETRY_MS);
             if (this.stopped || !this.host.writable) return;
