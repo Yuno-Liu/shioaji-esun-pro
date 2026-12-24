@@ -6,6 +6,11 @@ import type { ContractInfo } from '../../../lib/types/contract';
 
 const h = vi.hoisted(() => ({ quote: undefined as unknown }));
 vi.mock('../../../hooks/use-stream', () => ({ useQuote: () => h.quote }));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 
 import { TicketQuoteRow, ticketChangeText } from './ticket-quote-row';
 

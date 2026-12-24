@@ -34,6 +34,7 @@ const h = vi.hoisted(() => {
         },
         limitsAccount: undefined as unknown,
         ladder: null as Record<string, unknown> | null,
+        quoteOptions: [] as ({ oddLot?: boolean; same?: unknown } | undefined)[],
     };
 });
 const m = vi.hoisted(() => ({
@@ -50,10 +51,15 @@ vi.mock('../../lib/contracts-cache', () => ({
     getCachedContract: (code: string) => ((h.contract as { code: string } | null)?.code === code ? h.contract : undefined),
 }));
 vi.mock('../../hooks/use-stream', () => ({
-    useQuote: (code: string | null, opts?: { oddLot?: boolean }) => (code ? (opts?.oddLot ? h.oddQuote : h.quote) : undefined),
+    useQuote: (code: string | null, opts?: { oddLot?: boolean; same?: unknown }) => (h.quoteOptions.push(opts), code ? (opts?.oddLot ? h.oddQuote : h.quote) : undefined),
     useTradingLive: () => h.live,
     useStreamStatus: () => 'live',
 }));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 // 市場快照（沒有真實成交時的價格來源）：測試直接決定快照內容，不讀取任何 API
 vi.mock('../../hooks/use-display-book', () => ({
     useSnapshotBaseline: (_code: string, _supplied: unknown, contract: unknown) => ({ snapshot: h.snapshot, contract }),
@@ -89,9 +95,18 @@ vi.mock('./route-badge', () => ({
 }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 // 持倉與委託（信用提醒、五檔的「我的委託」標示）：測試直接決定內容
-vi.mock('../../lib/trading-state', () => ({
-    useTradingState: () => ({ trades: h.trades, positions: h.positions, queries: { positions: { updatedAt: h.positionsLoaded ? 1 : null }, orders: { updatedAt: 1, needsReconcile: false } } }),
-}));
+vi.mock('../../lib/trading-state', () => {
+    // 內容沒變時沿用同一份（同 lib）
+    let state: Record<string, unknown> | undefined;
+    const get = () => {
+        const updatedAt = h.positionsLoaded ? 1 : null;
+        if (state?.trades !== h.trades || state.positions !== h.positions || (state.queries as { positions: { updatedAt: unknown } }).positions.updatedAt !== updatedAt) {
+            state = { trades: h.trades, positions: h.positions, queries: { positions: { updatedAt }, orders: { updatedAt: 1, needsReconcile: false } } };
+        }
+        return state;
+    };
+    return { useTradingState: get, getTradingState: get, subscribeTradingState: () => () => undefined };
+});
 // 交易額度：只替換讀取的 hook，availableLimitFor／limitsLookEmpty 用真的
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: vi.fn() }));
 vi.mock('../hooks/use-trading-limits', async (importOriginal) => ({
@@ -112,6 +127,7 @@ vi.mock('./depth-ladder', () => ({
 import { OrderConfirmCancelled } from '../../lib/trade';
 import { ODD_LOT_WAITING } from '../../lib/odd-lot';
 import { NOT_SENT_TITLE, OUTCOME_UNKNOWN_TITLE, TICKET_TEXT } from '../hooks/use-mobile-ticket';
+import { sameBest } from '../hooks/use-paced-quote';
 import { notStarted } from '../lib/errors';
 import { closeTicket, getMobileUi, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { resetBrokerCostSettings, setBrokerFeeSettings } from '../lib/broker-cost-settings';
@@ -1114,6 +1130,14 @@ describe('OrderTicketSheet — 帶入價格的過期基準是 openTicket 當下�
 });
 
 describe('OrderTicketSheet — 內嵌五檔與信用提醒', () => {
+    it('表單只跟著成交價與買賣一重繪（整股與零股行情都用 sameBest）', async () => {
+        h.quoteOptions.length = 0;
+        await open({ code: '2330', action: 'Buy' });
+        const same = h.quoteOptions.filter(o => o?.same !== undefined);
+        expect(same.length).toBeGreaterThan(0);
+        expect(same.every(o => o!.same === sameBest)).toBe(true);
+    });
+
     it('五檔點價位：帶入價格並改成限價、視為已確認（不決定買賣）', async () => {
         await open({ code: '2330', action: 'Buy' });
         expect(h.ladder).toMatchObject({ variant: 'ticket', oddLot: false, code: '2330' });

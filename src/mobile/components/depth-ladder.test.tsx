@@ -9,10 +9,16 @@ import type { AccountedTrade } from '../../lib/types/order';
 
 const quoteMock = vi.hoisted(() => ({ useQuote: vi.fn(), useStreamStatus: vi.fn(() => 'live') }));
 vi.mock('../../hooks/use-stream', () => quoteMock);
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 
 const storeMock = vi.hoisted(() => ({ openTicket: vi.fn() }));
 vi.mock('../lib/mobile-store', () => storeMock);
 
+import { BOOK_WAIT_MS } from '../hooks/use-paced-quote';
 import * as tradeStyles from '../styles/trade.css';
 import { DepthLadder, depthBook, depthMaxVolume, depthOddCapable, DepthOddToggle, type DepthLadderProps } from './depth-ladder';
 
@@ -314,7 +320,17 @@ describe('DepthLadder（page）', () => {
 
     it('沒有五檔：顯示提示，不顯示總量列與比例條', async () => {
         quoteMock.useQuote.mockImplementation(() => undefined);
-        await render();
+        vi.useFakeTimers();
+        try {
+            await render();
+            // 剛進頁：第一份五檔還沒到，先畫 5 列空格並說明載入中，不說沒有報價
+            expect(allById('depth-row-5')).toHaveLength(1);
+            expect(text(byId('depth-total'))).toBe('五檔載入中…');
+            expect(text(byId('depth-ladder'))).not.toContain('尚無五檔報價');
+            await act(async () => { await vi.advanceTimersByTimeAsync(BOOK_WAIT_MS); });
+        } finally {
+            vi.useRealTimers();
+        }
         expect(text(byId('depth-ladder'))).toContain('尚無五檔報價');
         expect(allById('depth-total')).toHaveLength(0);
         expect(allById('depth-ratio')).toHaveLength(0);

@@ -52,6 +52,11 @@ const m = vi.hoisted(() => ({
     },
 }));
 vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => 'live', useQuote: m.useQuote }));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 vi.mock('../../lib/contracts-cache', () => ({ useContract: m.useContract, ensureContract: m.ensureContract }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState }));
 vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: m.usePrivacyMoney, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
@@ -674,7 +679,7 @@ describe('TradePage 五檔整股／盤中零股切換', () => {
     const buttons = () => view!.root.findAll(n => n.type === 'button');
     const btn = (label: string) => buttons().find(b => text(b) === label)!;
     const all = (id: string) => view!.root.findAllByProps({ 'data-testid': id });
-    /** 五檔訂閱（Header 的 useQuote 帶 narrow，五檔帶 oddLot） */
+    /** 五檔訂閱（Header 帶 same: sameTrade，五檔帶 oddLot） */
     const depthQuoteCalls = () => m.useQuote.mock.calls.filter(c => c[1] && 'oddLot' in (c[1] as object)).map(c => (c[1] as { oddLot: boolean }).oddLot);
 
     beforeEach(() => {
@@ -1101,7 +1106,7 @@ describe('交易狀態只重繪需要它的葉節點（稽核 P2）', () => {
             publish: (next: typeof state) => act(async () => { state = next; listeners.forEach(l => l()); }),
         };
     }
-    const headerRenders = () => m.useQuote.mock.calls.filter(c => (c[1] as { narrow?: boolean } | undefined)?.narrow === true).length;
+    const headerRenders = () => m.useQuote.mock.calls.filter(c => (c[1] as { same?: unknown } | undefined)?.same !== undefined).length;
     const depthRenders = () => m.useQuote.mock.calls.filter(c => c[1] !== undefined && 'oddLot' in (c[1] as object)).length;
     const chartRenders = () => m.chartProps.length;
 

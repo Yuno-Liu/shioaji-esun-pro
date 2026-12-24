@@ -4,7 +4,7 @@
 //   這裡以 useMobileWatchlist() 取用；切換分頁再回來不會重新讀取清單（lib/watchlist-context.tsx）。
 //   清單切換 serverLists／setActiveList。
 // - 行情：**只有可見列**訂閱（IntersectionObserver）。不可見的列不掛載 WatchQuoteProbe，
-//   也就不呼叫 useQuote；離開畫面時 probe 卸載，由 src/lib/quote-ownership 在 RELEASE_GRACE_MS（1.5 秒）
+//   也就不訂閱；可見列只訂成交、不訂五檔（hooks/use-paced-quote.ts useTickQuote）。離開畫面時 probe 卸載，由 src/lib/quote-ownership 在 RELEASE_GRACE_MS（1.5 秒）
 //   後才真正退訂，快速捲動來回不會反覆訂閱／退訂。永豐行情訂閱 50 次／5 秒（§9.1）。
 // - 重繪：行情 store 已以 50 ms 合併通知；每列再以 WATCH_REPAINT_MS（100 ms）節流重繪（§9.4）。
 // - 列（components/quote-row.tsx，與排行共用）：兩行列、迷你走勢、處置徽章、快速下單鍵、指數／組合商品佔位。
@@ -86,7 +86,7 @@
 
 import { ChevronsUpDown, Pencil, Plus, Search, Star } from 'lucide-react';
 import { memo, Suspense, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react';
-import { useQuote, type PriceQuoteState } from '../../hooks/use-stream';
+import type { PriceQuoteState } from '../../hooks/use-stream';
 import { useUsMarketClock } from '../../hooks/use-us-market-clock';
 import type { WatchItem } from '../../hooks/use-watchlist';
 import { neighborCode } from '../../lib/list-move';
@@ -107,6 +107,7 @@ import {
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { usWatchRowView } from '../components/us-row-meta';
 import { WatchIndexStrip } from '../components/watch-index-strip';
+import { useTickQuote } from '../hooks/use-paced-quote';
 import { loadFuturesList, loadHoldingsList, loadRankingList, loadSearchSheet, loadWatchEditControls, loadWatchListSheet, loadWatchSort } from '../lib/deferred-modules';
 import type { FuturesListId } from '../lib/futures-lists';
 import { navigate } from '../lib/hash-router';
@@ -156,11 +157,11 @@ export function revealDelta(container: { left: number; right: number }, item: { 
 }
 
 /**
- * 只在列可見時掛載：呼叫 useQuote(code, { narrow: true })，把行情交給列（列自行節流重繪）。
+ * 只在列可見時掛載：只訂成交（列用不到五檔），把行情交給列（列自行節流重繪）。
  * 本身不渲染任何東西，行情每次更新只喚醒這個空元件。
  */
 export function WatchQuoteProbe({ code, onQuote }: { code: string; onQuote: (q: PriceQuoteState | undefined) => void }) {
-    const quote = useQuote(code, { narrow: true });
+    const quote = useTickQuote(code);
     useEffect(() => { onQuote(quote); }, [quote, onQuote]);
     return null;
 }

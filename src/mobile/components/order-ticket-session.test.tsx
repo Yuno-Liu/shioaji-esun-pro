@@ -21,6 +21,11 @@ vi.mock('../../hooks/use-stream', () => ({
     useTradingLive: () => true,
     useStreamStatus: () => 'live',
 }));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 // 與 lib 相同：since 之前的快照只在 latest
 vi.mock('../../hooks/use-display-book', () => ({
     useSnapshotBaseline: (_c: string, _s: unknown, contract: unknown, since: number) => ({
@@ -46,7 +51,10 @@ vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchT
 vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: h.submit }));
 vi.mock('./route-badge', () => ({ useOrderRoute: () => ({ esun: false, broker: '永豐', simulation: true }), RouteBadge: () => null }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'A' }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: [], positions: [], queries: { positions: { updatedAt: 1 }, orders: { updatedAt: 1 } } }) }));
+vi.mock('../../lib/trading-state', () => {
+    const state = { trades: [], positions: [], queries: { positions: { updatedAt: 1 }, orders: { updatedAt: 1 } } };
+    return { getTradingState: () => state, subscribeTradingState: () => () => undefined };
+});
 vi.mock('./ticket/ticket-info', () => ({ TicketInfo: () => null }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 

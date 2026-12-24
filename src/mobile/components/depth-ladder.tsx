@@ -7,7 +7,8 @@
 //    316  │   五檔總量    │  173     ← 買量總和／賣量總和
 //  買 65% ████████░░░░ 35% 賣        ← RatioBar（scaleX）
 //
-// - 資料：useQuote(code) 的 BidAsk；盤中零股時改用 useQuote(code, { oddLot: true })（量以股計）。
+// - 資料：usePacedQuote(code) 的 BidAsk（每秒最多重繪約 10 次）；盤中零股時帶 oddLot: true（量以股計）。
+//   第一份五檔還沒到時先畫 5 列空格與「五檔載入中…」（高度不變），等 BOOK_WAIT_MS 還沒有才顯示「尚無五檔報價」。
 //   整股／盤中零股一律由 oddLot prop 決定（受控）：variant 'page' 由交易頁持有狀態並把 DepthOddToggle 放在「五檔｜明細」同列
 //   （設計規格 §7.3）；variant 'ticket'（下單面板內嵌）由面板的單位決定。非股票一律整股。
 // - 買價、賣價各是獨立的點擊目標：onPick(price, side)，缺省＝openTicket({ code, price, source: 'depth' })
@@ -18,7 +19,6 @@
 
 import { useMemo, useRef } from 'react';
 import { useBookLock } from '../../hooks/use-book-lock';
-import { useQuote } from '../../hooks/use-stream';
 import { hasMarketLevel } from '../../lib/contract-market';
 import { displayBook } from '../../lib/display-book';
 import { sessionReference } from '../../lib/limit-state';
@@ -26,6 +26,7 @@ import { LOCK_LABEL, TRIAL_WORD } from '../../lib/market-order-text';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { SseTick } from '../../lib/types/market';
 import type { AccountedTrade } from '../../lib/types/order';
+import { useBookWait, usePacedQuote } from '../hooks/use-paced-quote';
 import { fmtCompactInt, formatToTick } from '../lib/num-format';
 import { depthMarkText, depthOrderMarks, priceKey } from '../lib/chart-model';
 import { openTicket } from '../lib/mobile-store';
@@ -182,7 +183,9 @@ function HeadLabel({ full, short }: { full: string; short: string }) {
 export function DepthLadder({ code, contract, trades, onPick, variant = 'page', oddLot: oddLotProp }: DepthLadderProps) {
     const ticket = variant === 'ticket';
     const oddLot = depthOddCapable(contract) && oddLotProp === true;
-    const quote = useQuote(code, { oddLot });
+    const quote = usePacedQuote(code, { oddLot });
+    // 指數沒有五檔，不必等
+    const loading = useBookWait(`${code}:${oddLot}`) && !quote?.bidask && contract?.security_type !== 'IND';
     const book = useMemo(() => depthBook(quote?.bidask), [quote?.bidask]);
     const orderable = contract ? contract.target_code || contract.code : code;
     const marks = useMemo(() => depthOrderMarks(orderable, trades, oddLot), [orderable, trades, oddLot]);
@@ -272,7 +275,7 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
                 <span className={styles.depthHeadPrice}>賣價</span>
                 <span className={styles.depthHeadVolRight}><HeadLabel full='委賣量' short='賣量' /></span>
             </div>
-            {book.empty
+            {book.empty && !loading
                 ? <p className={styles.emptyText}>尚無五檔報價</p>
                 : (
                     <>
@@ -282,10 +285,10 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
                                 {cell('ask', r.level, r.ask)}
                             </div>
                         ))}
-                        <div className={styles.depthTotal} data-testid='depth-total' role='group' aria-label={`五檔總量：委買 ${fmtCompactInt(book.bidTotal)}，委賣 ${fmtCompactInt(book.askTotal)}${unit ? ` ${unit}` : ''}`}>
-                            <span className={styles.depthTotalVol} data-testid='depth-total-bid'>{fmtCompactInt(book.bidTotal)}</span>
-                            <span className={styles.depthTotalLabel}>五檔總量{unit && `（${unit}）`}</span>
-                            <span className={styles.depthTotalVolRight} data-testid='depth-total-ask'>{fmtCompactInt(book.askTotal)}</span>
+                        <div className={styles.depthTotal} data-testid='depth-total' role='group' aria-label={loading ? '五檔載入中' : `五檔總量：委買 ${fmtCompactInt(book.bidTotal)}，委賣 ${fmtCompactInt(book.askTotal)}${unit ? ` ${unit}` : ''}`}>
+                            <span className={styles.depthTotalVol} data-testid='depth-total-bid'>{loading ? '' : fmtCompactInt(book.bidTotal)}</span>
+                            <span className={styles.depthTotalLabel}>{loading ? '五檔載入中…' : <>五檔總量{unit && `（${unit}）`}</>}</span>
+                            <span className={styles.depthTotalVolRight} data-testid='depth-total-ask'>{loading ? '' : fmtCompactInt(book.askTotal)}</span>
                         </div>
                         {/* 放在五檔下方：標示出現或消失時，上面五列的點價位置不動 */}
                         {(lock || stream?.bidMarket || stream?.askMarket) && (

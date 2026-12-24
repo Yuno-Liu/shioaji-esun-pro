@@ -12,10 +12,10 @@
 // - 數字格式走手機快取版 lib/num-format（與 src/lib 版本逐字相同，見 num-format.test.ts）。
 
 import { useRef } from 'react';
-import { useQuote } from '../../../hooks/use-stream';
 import { sessionReference } from '../../../lib/limit-state';
 import type { ContractInfo } from '../../../lib/types/contract';
 import type { Snapshot } from '../../../lib/types/market';
+import { usePacedQuote } from '../../hooks/use-paced-quote';
 import { changeAbsText } from '../../lib/chart-readout';
 import { formatNumber, formatToTick } from '../../lib/num-format';
 import { headerQuote, type HeaderTick } from '../../lib/quote-display';
@@ -39,7 +39,7 @@ export function TicketQuoteRow({ contract, snapshot, opened, pending = false }: 
     /** 只有上一時段的價、還在等本時段的行情：先不顯示舊價 */
     pending?: boolean;
 }) {
-    const quote = useQuote(contract.code);
+    const quote = usePacedQuote(contract.code);
     const tick = quote?.tick as (HeaderTick & { volume?: number }) | undefined;
     const lastReal = useRef<(HeaderTick & { volume?: number }) | undefined>(undefined);
     if (tick && tick.simtrade !== true && Number(tick.close) > 0) lastReal.current = tick;
