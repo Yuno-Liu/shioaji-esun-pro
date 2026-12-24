@@ -18,6 +18,7 @@ const m = vi.hoisted(() => {
         trading: {} as Record<string, unknown>,
         route: { simulation: false } as { simulation: boolean | undefined },
         fetchSettlements: vi.fn(),
+        refreshTradingState: vi.fn(async () => undefined),
         fetchHealth: vi.fn(),
         shareHealth: vi.fn(<T,>(p: T) => p),
         fetchInfo: vi.fn(),
@@ -77,7 +78,7 @@ vi.mock('../../lib/privacy', () => ({
     setPrivacyMode: vi.fn(),
 }));
 vi.mock('../../lib/account-store', () => ({ useAccounts: () => m.accounts }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading, getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading, getTradingState: () => m.trading, subscribeTradingState: () => () => undefined, refreshTradingState: m.refreshTradingState }));
 vi.mock('../../lib/flash-account', () => ({
     accountMatches: (a?: { account_type: string; broker_id: string; account_id: string } | null, b?: { account_type: string; broker_id: string; account_id: string } | null) =>
         !!a && !!b && a.account_type === b.account_type && a.broker_id === b.broker_id && a.account_id === b.account_id,
@@ -232,6 +233,7 @@ beforeEach(() => {
             },
         ],
     };
+    m.refreshTradingState.mockClear();
     m.fetchSettlements.mockReset().mockResolvedValue([
         { date: twDate(1), amount: -50000, T: 1 },
         { date: twDate(0), amount: 0, T: 0 },
@@ -416,6 +418,106 @@ describe('AccountPage funds and settlements', () => {
         expect(allByTestId('settle-stale')).toHaveLength(1);
         expect(textOf(byTestId('funds-total-assets'))).toBe('待確認');
         expect(m.fetchSettlements).toHaveBeenCalledTimes(1); // 不自動重查
+    });
+
+    describe('交割款不足提醒', () => {
+        const slots = (t0: number, t1: number, t2: number) => [
+            { date: twDate(0), amount: t0, T: 0 },
+            { date: twDate(1), amount: t1, T: 1 },
+            { date: twDate(2), amount: t2, T: 2 },
+        ];
+        const use = (cash: number, rows: unknown[], extra: Record<string, unknown> = {}) => {
+            m.fetchSettlements.mockResolvedValue(rows);
+            m.trading = {
+                positions: [], trades: [], queries: { orders: { updatedAt: Date.now() } },
+                funds: [{ account: stock, balance: { acc_balance: cash, date: twDate(0), errmsg: '' }, updatedAt: Date.now() }],
+                ...extra,
+            };
+        };
+
+        it('T+1 不夠付：合計為正也要提醒，並附餘額與兩個資料時間', async () => {
+            use(200_000, slots(0, -250_000, 300_000));
+            await render();
+            expect(textOf(byTestId('settle-short'))).toContain(`${twDate(1)} 起不夠付，最多差約 $50,000`);
+            expect(textOf(byTestId('settle-check-basis'))).toMatch(/\$200,000（\d\d:\d\d:\d\d）、交割款（\d\d:\d\d:\d\d）/);
+        });
+
+        it('足夠時說明到哪一天；沒有應付款時不顯示', async () => {
+            use(200_000, slots(0, -50_000, -100_000));
+            await render();
+            expect(byTestId('settle-check').props['data-status']).toBe('ok');
+            expect(textOf(byTestId('settle-check'))).toContain(twDate(2));
+            await act(async () => view!.unmount());
+            resetAccountPageCacheForTest();
+            use(200_000, slots(0, 0, 5_000));
+            await render();
+            expect(allByTestId('settle-check')).toHaveLength(0);
+        });
+
+        it.each([
+            ['餘額查詢失敗', { funds: [{ account: stock, balance: { acc_balance: 1, date: '', errmsg: '' }, error: '餘額查詢失敗', updatedAt: Date.now() }] }, '交割戶餘額尚未取得'],
+            ['餘額是前一天的', { funds: [{ account: stock, balance: { acc_balance: 1, date: '', errmsg: '' }, updatedAt: Date.now() - 86_400_000 }] }, '交割戶餘額不是今天的資料'],
+            ['委託還沒讀到', { queries: { orders: { updatedAt: null } } }, '成交後交割款尚未更新'],
+        ])('%s：不說足夠、也不說不足', async (_name, extra, reason) => {
+            use(200_000, slots(0, -250_000, 0), extra);
+            await render();
+            expect(byTestId('settle-check').props['data-status']).toBe('unknown');
+            expect(textOf(byTestId('settle-check'))).toContain(reason);
+            expect(allByTestId('settle-short')).toHaveLength(0);
+        });
+
+        it('持倉沒變但又有成交（同量當沖）：不再說足夠', async () => {
+            use(200_000, slots(0, -50_000, 0));
+            await render();
+            expect(byTestId('settle-check').props['data-status']).toBe('ok');
+            m.trading = {
+                ...m.trading,
+                trades: [{ account: stock, contract: { code: '2330' }, order: { id: 'O1' }, status: { status: 'Filled', deal_quantity: 1, deals: [] } }],
+            };
+            await rerender();
+            expect(byTestId('settle-check').props['data-status']).toBe('unknown');
+        });
+
+        it('玉山的餘額用券商給的更新時間；昨天的餘額不下結論', async () => {
+            m.accounts = { ...m.accounts, selectedStock: esunStock };
+            use(10, slots(0, -50_000, 0), {
+                funds: [{ account: esunStock, balance: { acc_balance: 10, date: new Date(Date.now() - 86_400_000).toISOString(), errmsg: '' }, updatedAt: Date.now() }],
+            });
+            await render();
+            expect(byTestId('settle-check').props['data-status']).toBe('unknown');
+            expect(textOf(byTestId('settle-check-basis'))).toContain(twDate(-1));
+        });
+
+        it('模擬環境不提醒', async () => {
+            m.route = { simulation: true };
+            use(0, slots(0, -250_000, 0));
+            await render();
+            expect(allByTestId('settle-check')).toHaveLength(0);
+        });
+
+        it('遮蔽金額時看不到餘額與差額', async () => {
+            m.privMoney = true;
+            use(200_000, slots(0, -250_000, 0));
+            await render();
+            expect(textOf(byTestId('settle-check'))).not.toMatch(/\$\d/);
+            expect(textOf(byTestId('settle-short'))).toContain('•••••');
+        });
+
+        it('更新鍵一併重讀餘額；只在按下時讀', async () => {
+            vi.useFakeTimers();
+            try {
+                use(200_000, slots(0, -250_000, 0));
+                await render();
+                expect(m.refreshTradingState).not.toHaveBeenCalled();
+                await act(async () => { await vi.advanceTimersByTimeAsync(SETTLEMENT_REUSE_MS + 5_000); });
+                expect(m.refreshTradingState).not.toHaveBeenCalled();
+                await click('funds-settle-refresh');
+                expect(m.refreshTradingState).toHaveBeenCalledTimes(1);
+                expect(m.refreshTradingState).toHaveBeenCalledWith('account');
+            } finally {
+                vi.useRealTimers();
+            }
+        });
     });
 
     it('masks money when privacy money is on', async () => {
