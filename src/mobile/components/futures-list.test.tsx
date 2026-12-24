@@ -293,7 +293,7 @@ describe('FuturesList：排序', () => {
         await act(async () => { all('watch-sort')[0]!.props.onClick(); });
         expect(sheet('watch-sort-sheet').props.open).toBe(true);
         const options = sheet('watch-sort-sheet').findAll(n => typeof n.type === 'string' && String(n.props['data-testid'] ?? '').startsWith('watch-sort-option-'));
-        expect(options.map(o => o.props['data-testid'])).toEqual(['watch-sort-option-code', 'watch-sort-option-price', 'watch-sort-option-pct', 'watch-sort-option-chg']);
+        expect(options.map(o => o.props['data-testid'])).toEqual(['watch-sort-option-code', 'watch-sort-option-price', 'watch-sort-option-pct', 'watch-sort-option-chg', 'watch-sort-option-volume', 'watch-sort-option-amount', 'watch-sort-option-amp']);
         await act(async () => { all('watch-sort-option-pct')[0]!.findByType('button').props.onClick(); });
         expect(m.shioaji.fetchSnapshots).toHaveBeenCalledTimes(1);
         expect(rowCodes()).toEqual(['DHFK6', 'CDFK6', 'QFFK6']);

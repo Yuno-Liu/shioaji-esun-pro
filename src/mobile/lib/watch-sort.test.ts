@@ -53,8 +53,8 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('選項與方向', () => {
     it('自己的清單有自訂順序（預設）；固定清單沒有、預設股票代號由小到大', () => {
-        expect(sortKeys(false)).toEqual(['manual', 'code', 'price', 'pct', 'chg']);
-        expect(sortKeys(true)).toEqual(['code', 'price', 'pct', 'chg']);
+        expect(sortKeys(false)).toEqual(['manual', 'code', 'price', 'pct', 'chg', 'volume', 'amount', 'amp']);
+        expect(sortKeys(true)).toEqual(['code', 'price', 'pct', 'chg', 'volume', 'amount', 'amp']);
         expect(defaultSortPref(false)).toEqual({ key: 'manual', dir: 'asc' });
         expect(defaultSortPref(true)).toEqual({ key: 'code', dir: 'asc' });
     });
@@ -109,6 +109,50 @@ describe('sortCodes', () => {
         const fixed = [item('QFFK6', '2330', 100), item('DHFK6', '2317', 2000), item('CDFK6', '2330', 2000), item('DE1K6', '2303', 2000)];
         expect(sortCodes(fixed, { key: 'code', dir: 'asc' })).toEqual(['DE1K6', 'DHFK6', 'CDFK6', 'QFFK6']);
         expect(sortCodes(fixed, { key: 'code', dir: 'desc' })).toEqual(['CDFK6', 'QFFK6', 'DHFK6', 'DE1K6']);
+    });
+
+    describe('成交量、成交值、振幅', () => {
+        const typed = (code: string, security_type: string, over: Partial<ContractBase> & { multiplier?: number } = {}): SortItem =>
+            ({ contract: { ...c(code), security_type, ...over } as ContractBase });
+        const full = (close: number, change_price: number, high: number, low: number, total_volume: number, total_amount: number) =>
+            ({ close, change_price, change_rate: 0, high, low, total_volume, total_amount }) as Snapshot;
+        const mixed = [
+            typed('AAPL', 'STK', { region: 'US' }), typed('IX0001', 'IND'), typed('TXFR1', 'FUT', { multiplier: 200 }), typed('2330', 'STK'),
+            typed('QFFR1', 'FUT', { multiplier: 100 }), typed('9999', 'STK'), typed('2317', 'STK'),
+        ];
+        const data = new Map<string, Snapshot>([
+            ['2330', full(1000, 0, 1010, 990, 30_000, 3e10)],
+            ['2317', full(200, 0, 220, 200, 90_000, 1.8e10)],
+            ['TXFR1', full(23000, 0, 23230, 22770, 100, 100 * 23000)],
+            ['QFFR1', full(1000, 0, 1005, 995, 3_000, 3_000 * 1000)],
+            ['IX0001', full(23000, 0, 23115, 22885, 7_000_000, 4e11)],
+            ['US:AAPL', full(200, 0, 206, 200, 50_000_000, 0)],
+        ]);
+
+        it('成交量：股票、期權、美股、指數各自排，方向只作用在組內；沒有資料的最後', () => {
+            expect(sortCodes(mixed, { key: 'volume', dir: 'desc' }, data)).toEqual(['2317', '2330', 'QFFR1', 'TXFR1', 'US:AAPL', 'IX0001', '9999']);
+            expect(sortCodes(mixed, { key: 'volume', dir: 'asc' }, data)).toEqual(['2330', '2317', 'TXFR1', 'QFFR1', 'US:AAPL', 'IX0001', '9999']);
+        });
+
+        it('成交值：期權乘上契約乘數再比；美股沒有成交值，算沒有資料', () => {
+            // 台指 2,300,000 × 200 = 4.6 億；股期 3,000,000 × 100 = 3 億：沒乘的話順序相反
+            expect(sortCodes(mixed, { key: 'amount', dir: 'desc' }, data)).toEqual(['2330', '2317', 'TXFR1', 'QFFR1', 'IX0001', 'US:AAPL', '9999']);
+            expect(sortValuesOf(data.get('TXFR1'), 200).amount).toBe(4.6e8);
+            // 平均每口超出當日高低：總額已經是金額，不重複乘
+            expect(sortValuesOf(full(23000, 0, 23230, 22770, 100, 4.6e8), 200).amount).toBe(4.6e8);
+        });
+
+        it('成交值：不知道乘數的期權當沒有資料', () => {
+            const rows = [typed('TXO1', 'OPT'), typed('TXFR1', 'FUT', { multiplier: 200 })];
+            const snaps2 = new Map([['TXO1', full(100, 0, 110, 90, 1e6, 1e8)], ['TXFR1', data.get('TXFR1')!]]);
+            expect(sortCodes(rows, { key: 'amount', dir: 'desc' }, snaps2)).toEqual(['TXFR1', 'TXO1']);
+        });
+
+        it('振幅＝（最高 − 最低）÷ 參考價（現價 − 漲跌），是比率所以不分組；算不出的最後', () => {
+            expect(sortValuesOf(full(110, 10, 112, 104, 1, 1)).amp).toBeCloseTo(8);
+            expect(sortValuesOf(full(110, 10, 0, 0, 0, 0)).amp).toBeUndefined();
+            expect(sortCodes(mixed, { key: 'amp', dir: 'desc' }, data)).toEqual(['2317', 'US:AAPL', 'TXFR1', '2330', 'IX0001', 'QFFR1', '9999']);
+        });
     });
 
     it('sortValuesOf：收盤價 ≤ 0 或非數字視為沒有資料', () => {
@@ -200,7 +244,7 @@ describe('美股成員（連動鍵 US:CODE）', () => {
         expect(rows).toHaveLength(53);
         const idx = snapshotIndex([c('2330'), usc('U0')], rows);
         expect([...idx.keys()]).toEqual(['2330', 'US:U0']);
-        expect(sortValuesOf(idx.get('US:U0'))).toEqual({ price: 10, pct: 10, chg: 1 });
+        expect(sortValuesOf(idx.get('US:U0'))).toMatchObject({ price: 10, pct: 10, chg: 1 });
     });
 
     it('美股快照失敗：台股照排、美股排最後（兩個方向都是）；回傳連動鍵', async () => {
