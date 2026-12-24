@@ -111,7 +111,9 @@ PowerShell 用 `Copy-Item` 取代 `cp`。編輯 `[Api] Key`／`Secret`、`[User]
 | `WEB_BIND`、`WEB_PORT` | `127.0.0.1`、`8080` | web 在主機上綁定的位址與埠號 |
 | `WEB_SERVER_NAMES` | 空 | 額外允許的 Host（空白分隔），同時成為 nginx `server_name` 與橋接的 `ESUN_ALLOWED_HOSTS`；手機與區網存取必填 |
 | `WEB_BASIC_AUTH` | `off` | nginx Basic Auth 的 realm 名稱；`off` 為停用 |
+| `WEB_ALLOWED_TAILSCALE_LOGIN` | 空 | 選用：只允許這個 Tailscale 帳號，空白為不檢查；啟用前先照 [mobile.md](docs/fork/mobile.md#選用只允許一個-tailscale-帳號) 測試 |
 | `ESUN_CONFIG_HOST_DIR` | `.` | 玉山設定檔所在的主機目錄（唯讀掛載進橋接） |
+| `ESUN_CERTS_HOST_DIR` | `./certs` | 玉山憑證所在的主機目錄（唯讀掛載進橋接）；和上一項一起[搬到獨立目錄](docs/fork/esun.md#玉山設定檔放在獨立目錄)後，橋接就讀不到永豐的密碼 |
 | `ESUN_BRIDGE_UPSTREAM`、`SHIOAJI_API_UPSTREAM` | `http://esun-bridge:8090`、`http://127.0.0.1:21322` | nginx 的上游位址，一般不需修改 |
 | `PORT` | `8080` | nginx 容器內部監聽埠，一般不需修改 |
 

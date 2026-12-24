@@ -368,6 +368,15 @@ function Start-HostBridgeProcess {
     if (-not $bridgeEnv["ESUN_CONFIG_DIR"] -and $configDir) {
         $bridgeEnv["ESUN_CONFIG_DIR"] = (Resolve-Path -LiteralPath $configDir).Path
     }
+    # 宿主機橋接只找設定檔目錄底下的憑證。設定指到別處時先停止，不可默默用到專案 certs 裡的舊憑證
+    $certsDir = Get-EffectiveSetting "ESUN_CERTS_HOST_DIR" ""
+    if ($certsDir) {
+        $base = if ($bridgeEnv["ESUN_CONFIG_DIR"]) { $bridgeEnv["ESUN_CONFIG_DIR"] } else { "." }
+        $expected = Join-Path (Resolve-Path -LiteralPath $base).Path "certs"
+        if ((Resolve-Path -LiteralPath $certsDir).Path.TrimEnd('\', '/') -ne $expected) {
+            throw "-HostBridge 只會使用 $expected 裡的憑證，但 ESUN_CERTS_HOST_DIR 是 ${certsDir}。請把玉山憑證放到前者，並把 ESUN_CERTS_HOST_DIR 改成同一個目錄"
+        }
+    }
     $bindHost = Get-EffectiveSetting "ESUN_HOST_BRIDGE_BIND" "127.0.0.1"
     $bridgeEnv["ESUN_SERVER_HOST"] = $bindHost
     $bridgeEnv["ESUN_SERVER_PORT"] = "$BridgePort"
@@ -441,16 +450,26 @@ function Write-CondSettings {
     }
 }
 
+# 在容器內讀條件單引擎的狀態，不經過 nginx：開了 WEB_BASIC_AUTH 時從外面讀會是 401，看不到安全模式。
+# Ok＝引擎與同一個網路裡的 web 都有回應。Windows PowerShell 5.1 在 Stop 下會把原生指令的 stderr 當成例外，所以暫時改為 Continue
+function Get-CondHealth {
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $body = (docker compose exec -T cond-engine node -e "(async()=>{const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(4000)});if(!r.ok)throw r.status;return r.text()};console.log(await get('http://127.0.0.1:8091/cond/healthz'));await get('http://127.0.0.1:'+process.env.PORT+'/healthz')})().catch(()=>{process.exitCode=1})" 2>$null) -join ''
+        $ok = $LASTEXITCODE -eq 0
+    } finally {
+        $ErrorActionPreference = $previous
+        $global:LASTEXITCODE = 0
+    }
+    return @{ Ok = $ok; SafeMode = $body -match '"safeMode"\s*:\s*true' }
+}
+
 # 條件單引擎剛啟動時還沒開始聽；等到有回應，最後的檢查才看得到安全模式
 function Wait-CondEngine {
-    $webPort = if ($script:PortBound) { "$Port" } else { Get-EffectiveSetting "WEB_PORT" "8080" }
     foreach ($try in 1..20) {
-        try {
-            Invoke-RestMethod -Uri "http://127.0.0.1:$webPort/cond/healthz" -TimeoutSec 2 -ErrorAction Stop | Out-Null
-            return
-        } catch {
-            Start-Sleep -Seconds 1
-        }
+        if ((Get-CondHealth).Ok) { return }
+        Start-Sleep -Seconds 1
     }
 }
 
@@ -465,7 +484,8 @@ function Action-Up {
 
     $composeArgs = @("compose", "up", "-d")
     if (-not $NoBuild) {
-        $composeArgs += "--build"
+        # -Pull 會先單獨建置，之後直接啟動剛建好的映像：再建置一次時沒有 --pull，可能用回本機的舊基礎映像
+        $composeArgs += if ($Pull) { "--no-build" } else { "--build" }
         Set-GitRevision
     }
     # 兩種模式都指定服務並加 --no-deps：不連帶啟動或重建 esun-bridge
@@ -558,14 +578,13 @@ function Action-Status {
         }
     }
 
-    $condSafeMode = $false
-    try {
-        $condSafeMode = [bool](Invoke-RestMethod -Uri "$webUrl/cond/healthz" -TimeoutSec 5 -ErrorAction Stop).safeMode
-        if (-not $condSafeMode) {
-            Write-Success "條件單引擎 (/cond/healthz): 連線正常 [HTTP 200]"
+    $condHealth = Get-CondHealth
+    if (-not $condHealth.SafeMode) {
+        if ($condHealth.Ok) {
+            Write-Success "條件單引擎 (/cond/healthz): 連線正常"
+        } else {
+            Write-Warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒，條件單可能沒有在監看 -> docker compose logs --tail 200 cond-engine"
         }
-    } catch {
-        Write-Warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> $webUrl/cond/healthz ($($_.Exception.Message))"
     }
 
     Write-Host "────────────────────────────────────────────────────────────────────────" -ForegroundColor Cyan
@@ -575,7 +594,7 @@ function Action-Status {
     Write-Host "   - 停止所有服務:       pnpm docker:down  或  .\scripts\deploy-docker.ps1 -Action down`n" -ForegroundColor Gray
 
     # 放在最後並回報失敗，才不會被其他訊息蓋過
-    if ($condSafeMode) {
+    if ($condHealth.SafeMode) {
         throw "條件單引擎在安全模式：已停止監看與送單，條件單目前沒有保護作用。恢復方法見 docs/fork/conditional-orders.md 的「安全模式怎麼恢復」"
     }
 }

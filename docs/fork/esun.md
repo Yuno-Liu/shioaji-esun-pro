@@ -129,8 +129,9 @@ docker compose up -d --build --no-deps esun-bridge
 ```
 
 最後的檢查發現條件單引擎在[安全模式](conditional-orders.md#84-持久化與單一實例)時，腳本會以失敗結束並顯示原因；容器仍在執行，其他功能可以使用。
+這項檢查在容器內讀取引擎狀態，開了 `WEB_BASIC_AUTH` 也有效。
 
-基礎映像（nginx、Node、Python）有安全更新時，加上 `--pull`（PowerShell 是 `-Pull`）先取得最新版本再建置；下載或建置失敗時，執行中的容器完全不動。
+基礎映像（nginx、Node、Python）有安全更新時，加上 `--pull`（PowerShell 是 `-Pull`）先取得最新版本再建置，並直接啟動剛建好的映像；下載或建置失敗時，執行中的容器完全不動。
 預設不取得，因為需要連到 Docker Hub，也可能帶進還沒測過的小版本。執行前先替目前的映像加上[回滾](#回滾)用的 tag。bridge 不在範圍內。
 
 ```bash
@@ -274,7 +275,8 @@ Linux 主機請確認設定檔與 `certs/esun_cert.p12` 對其他使用者可讀
 
 **還原**：把 `.env` 的這兩行刪掉（原檔已刪除時先複製回專案目錄與 `certs/`），再執行步驟 3 的指令，並確認 `/esun/health`。
 
-部署腳本與 `-HostBridge` 都依這兩個設定找檔案；目錄不存在時會停止並提示，不會讓 Docker 建出空目錄。
+部署腳本依這兩個設定找檔案；目錄不存在時會停止並提示，不會讓 Docker 建出空目錄。
+`-HostBridge` 只用設定檔目錄底下的 `certs`（如上面的範例）；`ESUN_CERTS_HOST_DIR` 指到其他位置時會停止並提示，不會默默用到專案 `certs/` 裡的舊憑證。
 
 ## 玉山 API 官方限制與橋接防護
 

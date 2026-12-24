@@ -216,12 +216,17 @@ report_cond_settings() {
     fi
 }
 
+# 在容器內讀條件單引擎的狀態，不經過 nginx：開了 WEB_BASIC_AUTH 時從外面讀會是 401，看不到安全模式。
+# 讀得到就印出內容；引擎或同一個網路裡的 web 沒有回應時回報失敗
+cond_health() {
+    docker compose exec -T cond-engine node -e "(async()=>{const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(4000)});if(!r.ok)throw r.status;return r.text()};console.log(await get('http://127.0.0.1:8091/cond/healthz'));await get('http://127.0.0.1:'+process.env.PORT+'/healthz')})().catch(()=>{process.exitCode=1})" < /dev/null 2> /dev/null
+}
+
 # 條件單引擎剛啟動時還沒開始聽；等到有回應，最後的檢查才看得到安全模式
 wait_cond_engine() {
-    local url tries
-    url="http://127.0.0.1:$(effective_setting WEB_PORT 8080)/cond/healthz"
+    local tries
     for tries in $(seq 1 20); do
-        if curl -s -f -m 2 "$url" > /dev/null 2>&1; then return 0; fi
+        if cond_health > /dev/null; then return 0; fi
         sleep 1
     done
 }
@@ -235,6 +240,7 @@ action_up() {
 
     report_cond_settings
 
+    local build="--build"
     if [ "${1:-}" = "--pull" ]; then
         info "取得最新的基礎映像並建置..."
         # 先單獨建置：下載或建置失敗時，執行中的容器完全不動
@@ -242,11 +248,13 @@ action_up() {
             error "取得基礎映像或建置失敗，執行中的容器沒有變動。"
             exit 1
         fi
+        # 直接啟動剛建好的映像：再建置一次時沒有 --pull，可能用回本機的舊基礎映像
+        build="--no-build"
     fi
 
     info "以全容器化模式更新 web、永豐 sidecar 與條件單引擎..."
     # 指定服務並加 --no-deps：不連帶重建 esun-bridge
-    if ! docker compose up -d --build --no-deps shioaji-pro-web shioaji-server cond-engine; then
+    if ! docker compose up -d "$build" --no-deps shioaji-pro-web shioaji-server cond-engine; then
         error "docker compose up 失敗，請檢查上方建置訊息（舊容器狀態不代表新版已部署）。"
         exit 1
     fi
@@ -294,15 +302,14 @@ action_status() {
         warn "玉山 Sidecar (/esun/health): 無法連線或尚未就緒 -> ${HEALTH_URL}"
     fi
 
-    local cond_res safe_mode=""
-    if cond_res="$(curl -s -f -m 5 "${WEB_URL}/cond/healthz" 2>/dev/null)"; then
-        if printf '%s' "$cond_res" | grep -Eq '"safeMode"[[:space:]]*:[[:space:]]*true'; then
-            safe_mode=1
-        else
-            success "條件單引擎 (/cond/healthz): 連線正常"
-        fi
+    local cond_res cond_ok=1 safe_mode=""
+    cond_res="$(cond_health)" || cond_ok=""
+    if printf '%s' "$cond_res" | grep -Eq '"safeMode"[[:space:]]*:[[:space:]]*true'; then
+        safe_mode=1
+    elif [ -n "$cond_ok" ]; then
+        success "條件單引擎 (/cond/healthz): 連線正常"
     else
-        warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> ${WEB_URL}/cond/healthz"
+        warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒，條件單可能沒有在監看 -> docker compose logs --tail 200 cond-engine"
     fi
 
     echo -e "${CYAN}────────────────────────────────────────────────────────────────────────${NC}"

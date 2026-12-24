@@ -223,6 +223,9 @@ class PowerShellCondTokenTest(PowerShellDeployScriptTest):
 
 # up 只處理這三個服務；--no-deps 讓 compose 不會連帶重建 esun-bridge
 SERVICES_UP = "--no-deps shioaji-pro-web shioaji-server cond-engine"
+PULL_BUILD = "compose build --pull shioaji-pro-web shioaji-server cond-engine"
+# 建好後直接啟動，不可再建置一次（第二次沒有 --pull，可能用回本機的舊基礎映像）
+PULLED_UP = f"compose up -d --no-build {SERVICES_UP}"
 BRIDGE_UP = "--no-deps --no-recreate esun-bridge"
 
 
@@ -281,12 +284,13 @@ docker() {
             printf '%s' "${MOCK_BRIDGE_STATUS:-}" ;;
         "compose up"*) [ -z "${MOCK_UP_FAILS:-}" ] || return 1 ;;
         "compose build"*) [ -z "${MOCK_BUILD_FAILS:-}" ] || return 1 ;;
+        "compose exec -T cond-engine node -e "*)
+            printf '%s' "${MOCK_COND_HEALTH:-}"
+            [ -n "${MOCK_COND_HEALTH:-}" ] && [ -z "${MOCK_WEB_UNREACHABLE:-}" ] ;;
     esac
 }
-curl() {
-    case "$*" in *"/cond/healthz"*) [ -n "${MOCK_COND_HEALTH:-}" ] && printf '%s' "$MOCK_COND_HEALTH" && return 0 ;; esac
-    return 1
-}
+# 從主機連不到任何網址（等同 nginx 開了 Basic Auth，全部回 401）
+curl() { return 22; }
 sleep() { :; }
 main $DEPLOY_ACTION
 """
@@ -346,14 +350,17 @@ class BashDeployFlowTest(_ConfigDirCases, unittest.TestCase):
             self.assertNotIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
             self.run_main(action, MOCK_COND_HEALTH=COND_OK)
             self.assertIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+            # 引擎留在 web 舊的網路時 nginx 連不到它：不可顯示正常；安全模式仍要報
+            self.run_main(action, MOCK_COND_HEALTH=COND_OK, MOCK_WEB_UNREACHABLE="1")
+            self.assertIn("條件單引擎 (/cond/healthz): 無法連線", self.output)
+            self.run_main(action, expect=1, MOCK_COND_HEALTH=COND_SAFE_MODE, MOCK_WEB_UNREACHABLE="1")
 
     def test_pull_is_opt_in_and_builds_before_touching_containers(self) -> None:
         self.assertFalse([c for c in self.run_main() if "--pull" in c])
-        pull = "compose build --pull shioaji-pro-web shioaji-server cond-engine"
         calls = self.run_main("up --pull", MOCK_BRIDGE_STATUS="Up")
-        self.assertEqual([c for c in calls if c.startswith(("compose up", "compose build"))], [pull, f"compose up -d --build {SERVICES_UP}"])
+        self.assertEqual([c for c in calls if c.startswith(("compose up", "compose build"))], [PULL_BUILD, PULLED_UP])
         calls = self.run_main("up --pull", expect=1, MOCK_BUILD_FAILS="1")
-        self.assertEqual(calls[-1], pull)
+        self.assertEqual(calls[-1], PULL_BUILD)
 
     def test_unknown_options_do_nothing(self) -> None:
         for action in ("restart --pull", "up --pul", "down --pull"):
@@ -416,6 +423,10 @@ function global:docker {
         if ($env:MOCK_PS_FAILS) { $global:LASTEXITCODE = 1; return }
         if ($env:MOCK_BRIDGE_STATUS) { $env:MOCK_BRIDGE_STATUS }
     }
+    if ((@($args) -join ' ') -like 'compose exec -T cond-engine node -e *') {
+        if ($env:MOCK_COND_HEALTH) { $env:MOCK_COND_HEALTH }
+        if (-not $env:MOCK_COND_HEALTH -or $env:MOCK_WEB_UNREACHABLE) { $global:LASTEXITCODE = 1 }
+    }
 }
 function global:python {
     Add-MockRecord 'python' $args
@@ -433,11 +444,9 @@ function global:Start-Process { Add-MockRecord 'start-process' $args; return [ps
 function global:Get-NetTCPConnection { return $null }
 function global:Get-CimInstance { return $null }
 function global:Start-Sleep { }
+# 從主機連不到任何網址（等同 nginx 開了 Basic Auth，全部回 401）
 function global:Invoke-WebRequest { throw 'mock offline' }
-function global:Invoke-RestMethod([string]$Uri) {
-    if ($Uri -like '*/cond/healthz' -and $env:MOCK_COND_HEALTH) { return ($env:MOCK_COND_HEALTH | ConvertFrom-Json) }
-    throw 'mock offline'
-}
+function global:Invoke-RestMethod { throw 'mock offline' }
 
 $results = New-Object System.Collections.ArrayList
 foreach ($step in (Get-Content -Raw -Encoding utf8 $env:DEPLOY_STEPS | ConvertFrom-Json)) {
@@ -523,6 +532,12 @@ class PowerShellDeployFlowTest(_ConfigDirCases, unittest.TestCase):
         self.assertIn("條件單引擎在安全模式", self.output)
         self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_OK})], [0, 0])
         self.assertIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+        # 引擎留在 web 舊的網路時 nginx 連不到它：不可顯示正常；安全模式仍要報
+        lost = {"MOCK_WEB_UNREACHABLE": "1"}
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_OK, **lost})], [0, 0])
+        self.assertIn("條件單引擎 (/cond/healthz): 無法連線", self.output)
+        self.assertNotIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_SAFE_MODE, **lost})], [1, 1])
 
     def test_pull_is_opt_in_and_builds_before_touching_containers(self) -> None:
         def docker(params: dict, expect: int = 0, **mock: str) -> list[str]:
@@ -530,10 +545,9 @@ class PowerShellDeployFlowTest(_ConfigDirCases, unittest.TestCase):
             self.assertEqual(result["exit"], expect, self.output)
             return [r["args"] for r in self.records(result, "docker") if r["args"].startswith(("compose up", "compose build"))]
 
-        pull, up = "compose build --pull shioaji-pro-web shioaji-server cond-engine", f"compose up -d --build {SERVICES_UP}"
-        self.assertEqual(docker({"Action": "up"}), [up])
-        self.assertEqual(docker({"Action": "up", "Pull": True}), [pull, up])
-        self.assertEqual(docker({"Action": "up", "Pull": True}, expect=1, MOCK_BUILD_FAILS="1"), [pull])
+        self.assertEqual(docker({"Action": "up"}), [f"compose up -d --build {SERVICES_UP}"])
+        self.assertEqual(docker({"Action": "up", "Pull": True}), [PULL_BUILD, PULLED_UP])
+        self.assertEqual(docker({"Action": "up", "Pull": True}, expect=1, MOCK_BUILD_FAILS="1"), [PULL_BUILD])
         self.assertEqual(docker({"Action": "up", "Pull": True, "NoBuild": True}, expect=1), [])
         self.assertEqual(docker({"Action": "restart", "Pull": True}, expect=1), [])
 
@@ -546,6 +560,26 @@ class PowerShellDeployFlowTest(_ConfigDirCases, unittest.TestCase):
         self.assertIsNone(self.start_process(plain)["env"]["ESUN_CONFIG_DIR"])
         self.assertTrue(os.path.samefile(self.start_process(dedicated)["env"]["ESUN_CONFIG_DIR"], self.path("private")))
         self.assert_env_restored(dedicated)
+
+    def test_host_bridge_refuses_certs_it_would_not_use(self) -> None:
+        # 宿主機橋接只找設定檔目錄底下的 certs；設在別處時會默默用到專案 certs 裡的舊憑證
+        for parts in (("certs",), ("private", "certs"), ("keys",)):
+            os.makedirs(self.path(*parts))
+        params = {"Action": "up", "HostBridge": True}
+        same, default, elsewhere, project = self.run_steps([
+            {"params": params, "envFile": "ESUN_CONFIG_HOST_DIR=./private\nESUN_CERTS_HOST_DIR=./private/certs/\n"},
+            {"params": params, "envFile": "ESUN_CERTS_HOST_DIR=./certs\n"},
+            {"params": params, "envFile": "ESUN_CONFIG_HOST_DIR=./private\nESUN_CERTS_HOST_DIR=./keys\n"},
+            {"params": params, "envFile": "ESUN_CERTS_HOST_DIR=./keys\n"},
+        ])
+        for result in (same, default):
+            self.assertEqual(result["exit"], 0, self.output)
+            self.start_process(result)
+        for result in (elsewhere, project):
+            self.assertEqual(result["exit"], 1, self.output)
+            self.assertEqual(self.records(result, "start-process"), [])
+            self.assertFalse([r for r in self.records(result, "docker") if r["args"].startswith("compose up")])
+        self.assertIn("ESUN_CERTS_HOST_DIR 是 ./keys", self.output)
 
     def test_full_container_up_leaves_existing_bridge_alone(self) -> None:
         for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
@@ -782,6 +816,37 @@ class ComposeAndDocsTest(unittest.TestCase):
         text = _read(os.path.join(REPO_ROOT, "docs", "fork", "esun.md"))
         self.assertIn("docker compose up -d --no-deps --force-recreate shioaji-server cond-engine", text)
         self.assertIn("docker compose stop cond-engine", text)
+
+    def test_safe_mode_recovery_starts_with_orders_already_sent(self) -> None:
+        # 沒寫完的紀錄可能是送單結果，委託已經在券商；說它沒有生效會讓使用者重複賣出
+        text = _read(os.path.join(REPO_ROOT, "docs", "fork", "conditional-orders.md"))
+        section = text.split("**安全模式怎麼恢復**", 1)[1].split("### ", 1)[0]
+        self.assertNotIn("一定還沒有生效", section)
+        self.assertRegex(section, r"\n1\. \*\*先到券商查今天的委託與成交\*\*")
+
+    def test_optional_security_settings_are_listed(self) -> None:
+        for parts in (("README.md",), ("docs", "fork", "esun.md")):
+            text = _read(os.path.join(REPO_ROOT, *parts))
+            for name in ("WEB_ALLOWED_TAILSCALE_LOGIN", "ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR"):
+                self.assertIn(f"| `{name}` |", text, parts)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 node")
+    def test_cond_health_probe_reports_engine_and_web(self) -> None:
+        # 兩支腳本用同一段程式：印出引擎狀態；web 連不到時仍印出，但回報失敗
+        found = [re.search(r'cond-engine node -e "([^"]+)"', _read(p)) for p in (SH_SCRIPT, PS_SCRIPT)]
+        assert found[0] and found[1]
+        probe = found[0].group(1)
+        self.assertEqual(probe, found[1].group(1))
+        stub = (
+            "globalThis.fetch=async u=>{const s=JSON.parse(process.env.STUB)[u]??0;"
+            "if(!s)throw Error('offline');return {ok:s===200,status:s,text:async()=>'BODY'}};"
+        )
+        engine, web = "http://127.0.0.1:8091/cond/healthz", "http://127.0.0.1:8080/healthz"
+        for replies, code, out in (({engine: 200, web: 200}, 0, "BODY"), ({engine: 200}, 1, "BODY"),
+                                   ({web: 200}, 1, ""), ({engine: 421, web: 200}, 1, "")):
+            res = subprocess.run(["node", "-e", stub + probe], capture_output=True, text=True,
+                                 env=dict(os.environ, PORT="8080", STUB=json.dumps(replies)))
+            self.assertEqual((res.returncode, res.stdout.strip()), (code, out), replies)
 
     def test_sidecar_never_mounts_esun_directories(self) -> None:
         self.assertIn("\n      - ./certs:/app/certs:ro\n", self.service_block("shioaji-server"))
