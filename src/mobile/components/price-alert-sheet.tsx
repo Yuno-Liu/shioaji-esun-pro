@@ -17,9 +17,8 @@ import { ROW_PRICE_MS } from '../hooks/use-live-prices';
 import { pacedFeed, usePacedQuote, type PacedQuote, type SameQuote } from '../hooks/use-paced-quote';
 import { taipeiDate } from '../lib/ca-expiry-check';
 import { unlockFillAudio } from '../lib/fill-audio';
-import { navigate } from '../lib/hash-router';
 import { formatQuotePrice } from '../lib/num-format';
-import type { AlertSheetView } from '../lib/price-alert-link';
+import { openAlertTrade, type AlertSheetView } from '../lib/price-alert-link';
 import { alertName, conditionText, firedText, NEED_PRICE_TEXT, pctText, planAlert, snapshotPrices, tickPrices, todayPrices, trialSnapshot, type AlertMode, type AlertPrices } from '../lib/price-alert-rules';
 import { getAlertWatchStates, subscribeAlertWatchStates, type AlertWatchState } from '../lib/price-alert-watch';
 import { createAlert, CREATE_PROBLEM_TEXT, MAX_ALERTS, removeAlert, useAlerts, type PriceAlert } from '../lib/price-alerts';
@@ -216,7 +215,7 @@ export function PriceAlertSheet({ view, onClose }: { view: AlertSheetView | null
     };
     const openTrade = (target: string) => {
         onClose();
-        navigate({ name: 'trade', code: target });
+        openAlertTrade(target);
     };
     const sorted = [...alerts].sort(order);
     return (

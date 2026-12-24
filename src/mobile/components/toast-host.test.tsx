@@ -19,13 +19,14 @@ vi.mock('../../lib/trade', () => ({
         return () => { h.notice = null; };
     },
 }));
-vi.mock('../lib/hash-router', () => ({ navigate: h.navigate }));
+vi.mock('../lib/hash-router', async importOriginal => ({ ...(await importOriginal<typeof import('../lib/hash-router')>()), navigate: h.navigate }));
 vi.mock('../../lib/stream', () => ({ onOrderEvent: () => () => undefined }));
 vi.mock('../../lib/order-report', () => ({ describeOrderReport: () => ({ kind: 'info', title: '', lines: [] }) }));
 vi.mock('../lib/reveal-compat', () => ({ useRevealTextCompat: () => (s: string) => h.reveal(s) }));
 
 import { closeAwayView, getAwayView } from '../lib/away-notice';
 import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
+import { rememberSymbolList, symbolListFor } from '../lib/symbol-list';
 import { registerSheet, resetSheetStackForTest } from '../lib/sheet-stack';
 import { setMotionClockForTest } from '../motion/spring';
 import * as styles from '../styles/toast.css';
@@ -507,6 +508,19 @@ describe('到價提醒', () => {
         await act(async () => { toasts()[0]!.props.onClick({ stopPropagation() {}, preventDefault() {} }); });
         expect(h.navigate).toHaveBeenLastCalledWith({ name: 'trade', code: '2317' });
         expect(getAlertSheetView()).toBeNull();
+    });
+    it('不沿用之前剛好停在這一檔的來源清單；已經在它的交易頁時清單照舊', async () => {
+        await mount();
+        const tap = async (hash: string) => {
+            vi.stubGlobal('location', { hash });
+            rememberSymbolList('盤中異動', [{ key: '2330' }, { key: '2603' }], '2330');
+            await send('2330');
+            await act(async () => { button()[0]!.props.onClick({ stopPropagation() {} }); });
+            return symbolListFor('2330')?.title ?? null;
+        };
+        expect(await tap('#/watchlist')).toBeNull();
+        expect(await tap('#/trade/2317')).toBeNull();
+        expect(await tap('#/trade/2330')).toBe('盤中異動');
     });
     it('好幾檔：打開提醒清單', async () => {
         await mount();

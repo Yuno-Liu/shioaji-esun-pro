@@ -27,7 +27,7 @@ vi.mock('../hooks/use-paced-quote', () => ({ usePacedQuote: () => m.quote, paced
 vi.mock('../hooks/use-live-prices', () => ({ ROW_PRICE_MS: 500 }));
 vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: m.snapshot, loading: false }) }));
 vi.mock('../lib/fill-audio', () => ({ unlockFillAudio: m.unlock }));
-vi.mock('../lib/hash-router', () => ({ navigate: m.navigate }));
+vi.mock('../lib/hash-router', async importOriginal => ({ ...(await importOriginal<typeof import('../lib/hash-router')>()), navigate: m.navigate }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../lib/price-alert-watch', () => ({
@@ -42,6 +42,7 @@ const WATCHING = new Map([['2330', 'watching' as const]]);
 
 import { closePriceAlerts, openPriceAlerts } from '../lib/price-alert-link';
 import { claimFired, createAlert, getAlerts } from '../lib/price-alerts';
+import { rememberSymbolList, symbolListFor } from '../lib/symbol-list';
 import { PriceAlertHost } from './price-alert-host';
 
 const NOW = Date.parse('2026-12-24T10:00:00+08:00');
@@ -204,6 +205,20 @@ describe('清單', () => {
         await click('alert-delete');
         expect(getAlerts()).toEqual([]);
         expect(all('alert-empty')).toHaveLength(1);
+    });
+});
+
+describe('點名稱開交易頁', () => {
+    it.each([
+        ['在別的頁面', '#/watchlist', null], ['在別檔的交易頁', '#/trade/2317', null], ['已經在這一檔的交易頁', '#/trade/2330', '持倉'],
+    ])('%s：來源清單', async (_name, hash, title) => {
+        await createAlert({ code: '2330', name: '台積電', type: 'STK', kind: 'above', level: 600, seen: null });
+        vi.stubGlobal('location', { hash });
+        rememberSymbolList('持倉', [{ key: '2330' }, { key: '2603' }], '2330');
+        await mount(null);
+        await click('alert-open');
+        expect(m.navigate).toHaveBeenLastCalledWith({ name: 'trade', code: '2330' });
+        expect(symbolListFor('2330')?.title ?? null).toBe(title);
     });
 });
 

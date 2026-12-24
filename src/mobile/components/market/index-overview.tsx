@@ -10,7 +10,7 @@
 //   而且只訂目前顯示的指數；切換、離開、退到背景就退訂。第一次與換交易日時的整份查詢由 lib 管理（docs/adr/0001），本檔不輪詢。
 // 收盤後 lib 不會再查（只有換交易日的即時資料才會觸發），所以盤中留下的成分股、前一天的成分股要說明原因與怎麼重新讀取。
 // 失敗：整份查詢失敗後 60 秒內重新進入不自動再查（sector-retry.ts），畫面有［重試］；查詢額度用完時不重試，說明是什麼時候用完的；額度已經恢復也不會自動再查，同樣說明怎麼重新讀取。
-// 點股票只開交易頁，沒有下單入口。
+// 點股票只開交易頁（把那一段畫面上的順序交給上一檔／下一檔），沒有下單入口。
 
 import { Landmark } from 'lucide-react';
 import { useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -26,6 +26,7 @@ import { pacedFeed, sameTrade } from '../../hooks/use-paced-quote';
 import { instrumentText, useVisibleRowName } from '../../lib/contract-names';
 import { navigate } from '../../lib/hash-router';
 import { fmtInt } from '../../lib/num-format';
+import { rememberSymbolList } from '../../lib/symbol-list';
 import * as s from '../../styles/index-overview.css';
 import * as ms from '../../styles/market-signals.css';
 import { RatioBar } from '../../ui/bars';
@@ -166,7 +167,7 @@ function Breadth({ breadth, day }: { breadth: BreadthView | null; day: string })
     );
 }
 
-function StockRow({ entry, index, exchange, tracker }: { entry: IcRankingEntry; index: number; exchange: 'TSE' | 'OTC'; tracker: VisibilityTracker | null }) {
+function StockRow({ entry, index, exchange, tracker, onOpen }: { entry: IcRankingEntry; index: number; exchange: 'TSE' | 'OTC'; tracker: VisibilityTracker | null; onOpen: (code: string) => void }) {
     const { code } = entry;
     const ref = useRef<HTMLButtonElement | null>(null);
     const name = useVisibleRowName(ref, tracker, index < FALLBACK_VISIBLE_ROWS, code, signalName(code, exchange), 'STK');
@@ -178,7 +179,7 @@ function StockRow({ entry, index, exchange, tracker }: { entry: IcRankingEntry; 
             type='button'
             className={ms.row}
             aria-label={`${instrumentText(code, name)}，影響指數 ${points}，漲跌幅 ${change}，開啟交易頁`}
-            onClick={() => navigate({ name: 'trade', code })}
+            onClick={() => onOpen(code)}
             data-testid='overview-stock'
             data-code={code}
         >
@@ -282,6 +283,12 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
         { id: 'lift', title: `拉抬${label}最多`, none: `目前沒有拉抬${label}的股票。`, view: lift },
         { id: 'drag', title: `壓低${label}最多`, none: `目前沒有壓低${label}的股票。`, view: drag },
     ];
+    const exchange = contract.exchange === 'OTC' ? 'OTC' : 'TSE';
+    /** 開交易頁：這一段目前的順序交給上一檔／下一檔 */
+    const open = (title: string, rows: ContributionView['rows'], target: string) => {
+        rememberSymbolList(title, rows.map(r => ({ key: r.code, name: signalName(r.code, exchange) ?? undefined })), target);
+        navigate({ name: 'trade', code: target });
+    };
     const noRows = !lift?.rows.length && !drag?.rows.length;
     return (
         <div className={s.stack} data-testid='index-overview' data-index={code}>
@@ -327,7 +334,7 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
                 >
                     {view?.rows.length
                         ? view.rows.map((entry, i) => (
-                            <StockRow key={entry.code} entry={entry} index={i} exchange={contract.exchange === 'OTC' ? 'OTC' : 'TSE'} tracker={tracker} />
+                            <StockRow key={entry.code} entry={entry} index={i} exchange={exchange} tracker={tracker} onOpen={target => open(title, view.rows, target)} />
                         ))
                         : <p className={s.empty} role='status'>{view ? none : missing('這部分資料')}</p>}
                 </GroupedSection>

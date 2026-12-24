@@ -153,6 +153,20 @@ describe('盤中', () => {
         expect(m.openTicket).not.toHaveBeenCalled();
     });
 
+    it('點股票：把那一段畫面上的順序交給上一檔／下一檔', async () => {
+        await mount('trade', 'IX0043');
+        const { symbolListFor } = await import('../../lib/symbol-list');
+        const tap = (code: string) => act(async () => all('overview-stock').find(n => n.props['data-code'] === code)!.props.onClick());
+        await tap('2330');
+        expect(symbolListFor('2330')).toEqual({
+            title: '拉抬櫃買最多', current: '2330',
+            entries: [{ key: '2330', name: '台積電' }, ...['3001', '3002', '3003', '3004', '3005', '3006', '3007'].map(key => ({ key }))],
+        });
+        await tap('4002');
+        expect(symbolListFor('4002')).toMatchObject({ title: '壓低櫃買最多', entries: ['4000', '4001', '4002', '4003', '4004', '4005', '4006', '4007'].map(key => ({ key })) });
+        expect(m.navigate.mock.calls.map(c => c[0].code)).toEqual(['2330', '4002']);
+    });
+
     it('只訂目前顯示的指數；切換、退到背景、卸載就退訂；整份查詢每個指數只有一次', async () => {
         await mount();
         expect(subs()).toEqual(['IX0001:positive_desc:25', 'IX0001:negative_asc:25']);

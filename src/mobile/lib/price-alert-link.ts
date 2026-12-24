@@ -6,7 +6,8 @@
 
 import { useSyncExternalStore } from 'react';
 import type { AppNotice } from '../../lib/trade';
-import { navigate } from './hash-router';
+import { formatRoute, navigate } from './hash-router';
+import { dropSourceSymbolList } from './symbol-list';
 
 /** 只存在這台裝置；格式見 price-alerts.ts */
 export const PRICE_ALERTS_KEY = 'sj-mobile-price-alerts-v1';
@@ -73,9 +74,16 @@ export function alertItemsOf(notice: AppNotice): AlertNoticeItem[] | null {
     return Array.isArray(alerts) && alerts.length > 0 ? alerts : null;
 }
 
+/** 從提醒開交易頁：不是從清單點進來，不沿用之前剛好停在這一檔的來源清單（上一檔／下一檔）。已經在這一檔的交易頁時清單照舊 */
+export function openAlertTrade(code: string): void {
+    const route = { name: 'trade', code } as const;
+    if (typeof location === 'undefined' || location.hash !== formatRoute(route)) dropSourceSymbolList(code);
+    navigate(route);
+}
+
 /** 點通知：只有一檔就開它的交易頁，好幾檔就開提醒清單。永遠不開下單面板 */
 export function openAlertItems(items: readonly AlertNoticeItem[]): void {
     const codes = new Set(items.map(i => i.code));
-    if (codes.size === 1) navigate({ name: 'trade', code: items[0]!.code });
+    if (codes.size === 1) openAlertTrade(items[0]!.code);
     else openPriceAlerts(null);
 }
