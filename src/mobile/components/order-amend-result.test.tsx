@@ -17,7 +17,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => ({ trades: m.trades }),
-    getTradingState: () => ({ trades: m.trades }),
+    getTradingState: () => ({ trades: m.trades, loading: false, queries: { orders: { updatedAt: 1 } } }),
     reconcileOrdersOnce: m.reconcile,
     subscribeTradingState: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; },
 }));
@@ -37,6 +37,7 @@ vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'acct' }));
 import type { AppNotice } from '../../lib/trade';
 import { closeOrderAction, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { AMEND_RESULT_MAX_MS, ORDER_ACTION_TEXT, OrderActionSheet } from './order-action-sheet';
 import { SlideToConfirm } from './slide-to-confirm';
 import { noticeToastKind } from './toast-host';
@@ -87,6 +88,8 @@ afterEach(async () => {
     await tick(AMEND_RESULT_MAX_MS); // 結束還在等的確認，不留到下一個測試
     await act(async () => view?.unmount());
     view = undefined;
+    resetUnsettledForTest();
+    m.listeners.clear();
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -175,6 +178,7 @@ it('送出失敗（結果未知）：沿用原本的通知，不啟動結果確�
     await send('price');
     await tick(30_000);
     expect(titles()).toEqual(['改價失敗或結果未知']);
+    expect(anyUnsettled()).toBe(true); // 讀到較晚的委託之前不提示更新版本
     expect(m.reconcile).not.toHaveBeenCalled();
 });
 

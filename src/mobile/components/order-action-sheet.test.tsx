@@ -19,7 +19,7 @@ const m = vi.hoisted(() => ({
     updateQty: vi.fn(),
 }));
 
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }), getTradingState: () => ({ trades: h.trades }) }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }), getTradingState: () => ({ trades: h.trades, loading: false, queries: { orders: { updatedAt: 1 } } }), subscribeTradingState: () => () => undefined }));
 // 送出後的結果確認見 order-amend-result.test.tsx；這裡一律不再發通知
 vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve('refused') }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: m.assertLive }));
@@ -67,6 +67,7 @@ import {
     priceProblem,
     qtyReduction,
 } from './order-action-sheet';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { SlideToConfirm } from './slide-to-confirm';
 
 const sinopac = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
@@ -128,6 +129,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => view?.unmount());
     view = undefined;
+    resetUnsettledForTest();
     vi.unstubAllGlobals();
 });
 
@@ -349,6 +351,7 @@ describe('OrderActionSheet — 處理超過 20 秒（lib 改價／減量沒有�
             // 關閉面板（暗化幕／下拉／X 都是 onClose）
             await act(async () => { sheet().props.onClose(); });
             expect(getMobileUi().orderAction).toBeNull();
+            expect(anyUnsettled()).toBe(true); // 請求還在進行：不提示更新版本
             expect(byTestId('order-action-body')).toHaveLength(0);
             // 重新開啟同一筆：改價、減量停用並說明，刪單可用；面板本身可關閉
             await open('o1', 'menu');

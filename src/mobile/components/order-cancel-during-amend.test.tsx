@@ -52,7 +52,8 @@ vi.mock('../../lib/account-store', () => ({
     accountFor: () => m.accounts[0],
 }));
 vi.mock('../../lib/trading-state', () => ({
-    getTradingState: () => ({ trades: m.trades }),
+    getTradingState: () => ({ trades: m.trades, loading: false, queries: { orders: { updatedAt: 1 } } }),
+    subscribeTradingState: () => () => undefined,
     useTradingState: () => ({ trades: m.trades }),
     hasOrdersBaseline: () => true,
     cancelCacheTrusted: () => true,

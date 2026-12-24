@@ -19,6 +19,7 @@ const m = vi.hoisted(() => {
 
 vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../../lib/order-outcome', () => ({ reconcileAfterUnknownOutcome: m.reconcile }));
+vi.mock('../../lib/trading-state', () => ({ getTradingState: () => ({ loading: false, queries: { orders: { updatedAt: 1 } } }), subscribeTradingState: () => () => undefined }));
 vi.mock('../hooks/use-mobile-ticket', () => ({
     OUTCOME_UNKNOWN_TITLE: '結果未知：請到委託頁按『更新』核對，勿重送',
     classifyTicketOutcome: (err: unknown) =>
@@ -26,6 +27,7 @@ vi.mock('../hooks/use-mobile-ticket', () => ({
 }));
 
 import { abortBatchExit, BATCH_STOPPED, batchExitAbortReason, decideBatchConfirm, isBatchExitActive, setBatchExit } from './batch-exit-auth';
+import { anyUnsettled, resetUnsettledForTest } from './unsettled';
 import { BATCH_GAP_MS, BATCH_TEXT, expectedConfirmOf, runBatchExit, type BatchExitItem, type BatchItemState, type BatchRunDeps } from './batch-exit';
 
 const acc = (over: Partial<Account> = {}): Account => ({ account_type: 'S', broker_id: '9A95', account_id: '1234567', person_id: 'A', signed: true, username: '', ...over }) as Account;
@@ -142,7 +144,7 @@ beforeEach(() => {
     beforeSend.mockReset();
     execute.mockClear();
 });
-afterEach(() => { setBatchExit(false); });
+afterEach(() => { setBatchExit(false); resetUnsettledForTest(); });
 
 describe('expectedConfirmOf：與 lib 的確認欄位相同', () => {
     it('股票＝股數、股、信用名稱（融資賣出、融券買進）；期貨＝口數、口、無信用', () => {
@@ -239,6 +241,7 @@ describe('runBatchExit', () => {
         expect(result[2]!.reason).toBe(BATCH_TEXT.afterUnknown);
         expect(execute).toHaveBeenCalledTimes(2);
         expect(m.reconcile).toHaveBeenCalledTimes(1);
+        expect(anyUnsettled()).toBe(true);
         expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', title: '結果未知：請到委託頁按『更新』核對，勿重送' });
         expect(m.notify.mock.calls[1]![0]).toMatchObject({ kind: 'err', title: BATCH_TEXT.summaryTitle, body: '已送出 1 筆・未送出 2 筆・結果未知 1 筆' });
     });

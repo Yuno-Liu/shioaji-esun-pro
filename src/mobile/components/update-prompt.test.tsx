@@ -3,15 +3,17 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ confirm: null as object | null, reasons: [] as string[], mutation: null as ((e: object) => void) | null }));
+const m = vi.hoisted(() => ({ confirm: null as object | null, reasons: [] as string[], mutation: null as ((e: object) => void) | null, trading: new Set<() => void>(), loading: false, updatedAt: 1 }));
 vi.mock('../../lib/order-confirm', () => ({ getPendingOrderConfirm: () => m.confirm, subscribeOrderConfirm: () => () => undefined, accountConfirmLabel: () => '' }));
-vi.mock('../../lib/trading-state', () => ({ getTradingState: () => ({ queries: { orders: { reasons: m.reasons } } }), subscribeTradingState: () => () => undefined }));
+vi.mock('../../lib/trading-state', () => ({ getTradingState: () => ({ loading: m.loading, queries: { orders: { reasons: m.reasons, updatedAt: m.updatedAt } } }), subscribeTradingState: (l: () => void) => { m.trading.add(l); return () => { m.trading.delete(l); }; } }));
 vi.mock('../../lib/trade-mutations', () => ({ onTradeMutation: (l: (e: object) => void) => { m.mutation = l; } }));
 
 import { CHECK_INTERVAL_MS, entryScriptOf, RESUME_GAP_MS, resetAppUpdateForTest } from '../lib/app-update';
 import { closeOrderAction, closeTicket, openOrderAction, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { registerSheet, resetSheetStackForTest } from '../lib/sheet-stack';
 import { beginOrderDispatch, resetTradingActivityForTest } from '../lib/trading-activity';
+import { MUTATION_STALE_MS } from '../lib/trade-mutation-tracker';
+import { holdUntilOrdersRead, resetUnsettledForTest, trackUnsettled } from '../lib/unsettled';
 import { closeCondWizard, openCondWizard, resetCondLinkForTest } from './cond/cond-link';
 import { UPDATE_TEXT, UpdatePrompt } from './update-prompt';
 
@@ -25,6 +27,12 @@ let view: ReactTestRenderer | undefined;
 const prompt = () => view!.root.findAll(n => n.props['data-testid'] === 'update-prompt' && typeof n.type === 'string');
 const flush = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const show = async (state: string) => { await act(async () => { doc.visibilityState = state; doc.dispatchEvent(new Event('visibilitychange')); }); await flush(); };
+const readOrders = () => act(async () => {
+    m.loading = true;
+    [...m.trading].forEach(l => l());
+    Object.assign(m, { loading: false, updatedAt: m.updatedAt + 1 });
+    [...m.trading].forEach(l => l());
+});
 const serve = (entry: string) => fetchMock.mockImplementation(async () => new Response(page(entry)));
 
 beforeEach(async () => {
@@ -49,6 +57,7 @@ afterEach(async () => {
     resetMobileUiForTest();
     resetSheetStackForTest();
     resetTradingActivityForTest();
+    resetUnsettledForTest();
     resetCondLinkForTest();
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -128,6 +137,8 @@ describe('提示', () => {
         ['條件單建立面板', () => { openCondWizard(); return closeCondWizard; }],
         ['任何面板（確認、批次出清…）', () => { const s = registerSheet(sheet); return () => s.unregister(); }],
         ['新單送出中', () => beginOrderDispatch()],
+        ['改價在送出前的查詢卡住（lib 還沒開始送）', () => trackUnsettled('amend', 'o1')],
+        ['條件單寫入送出中（例如全部暫停）', () => trackUnsettled('cond', '')],
         ['刪改單送出中', () => { m.mutation!({ phase: 'begin', token: 'a' }); return () => m.mutation!({ phase: 'settled', token: 'a' }); }],
     ])('%s：不顯示；按下的瞬間才開始也不重新整理；結束後再出現', async (_, begin) => {
         const press = prompt()[0]!.props.onClick as () => void;
@@ -137,6 +148,25 @@ describe('提示', () => {
         press();
         expect(reload).not.toHaveBeenCalled();
         await act(async () => { end(); });
+        expect(prompt()).toHaveLength(1);
+    });
+
+    it('委託結果未知：不顯示，直到之後的委託讀取成功', async () => {
+        const press = prompt()[0]!.props.onClick as () => void;
+        await act(async () => { holdUntilOrdersRead(); });
+        expect(prompt()).toHaveLength(0);
+        press();
+        expect(reload).not.toHaveBeenCalled();
+        await readOrders();
+        expect(prompt()).toHaveLength(1);
+    });
+
+    it('改價超過 lib 追蹤的時間仍沒有結果：還是不顯示', async () => {
+        let end!: () => void;
+        await act(async () => { m.mutation!({ phase: 'begin', token: 'b' }); end = trackUnsettled('amend', 'o1'); });
+        await flush(MUTATION_STALE_MS + 1);
+        expect(prompt()).toHaveLength(0);
+        await act(async () => { m.mutation!({ phase: 'settled', token: 'b' }); end(); });
         expect(prompt()).toHaveLength(1);
     });
 

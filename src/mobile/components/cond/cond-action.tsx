@@ -3,12 +3,14 @@
 // - 進行中再按不會送第二次（busyRef 同步擋下）。
 // - rejected／unreachable：確定沒有執行，顯示原因，可以再試。
 // - unknownOutcome：可能已執行，**不重送**；先重新讀取目前狀態（refreshCond），讀到之前 unsure 為 true，畫面停用送出。
+// - 送出中與 unsure 期間登記在 lib/unsettled.ts（不提示更新版本）；離開畫面後說明已經看不到，不再為 unsure 保留。
 
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { condFailureText, type CondFailure, type CondResult } from '../../../cond/client/api';
 import { applyPlanView, refreshCond, type CondSnapshot } from '../../../cond/client/store';
 import type { ApiErrorCode, PlanView } from '../../../cond/core/model';
 import { formatRoute } from '../../lib/hash-router';
+import { trackUnsettled } from '../../lib/unsettled';
 import { InlineNote } from '../../ui/inline-note';
 import * as s from './cond.css';
 
@@ -46,6 +48,7 @@ export function useCondAction(): CondAction {
     const [note, setNote] = useState<ActionNote | null>(null);
     const [resetKey, setResetKey] = useState(0);
     const lock = useRef(false);
+    useEffect(() => (unsure ? trackUnsettled('cond', '') : undefined), [unsure]);
 
     const recheck = useCallback(async () => {
         const current = isCurrent(await refreshCond());
@@ -57,6 +60,7 @@ export function useCondAction(): CondAction {
     const run = useCallback<CondAction['run']>(async (call, onOk, onFail) => {
         if (lock.current) return false;
         lock.current = true;
+        const settled = trackUnsettled('cond', '');
         setBusy(true);
         setNote(null);
         try {
@@ -79,6 +83,7 @@ export function useCondAction(): CondAction {
             setResetKey(k => k + 1);
             return false;
         } finally {
+            settled();
             lock.current = false;
             setBusy(false);
         }

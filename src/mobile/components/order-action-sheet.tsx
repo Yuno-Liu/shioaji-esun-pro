@@ -64,6 +64,7 @@ import { closeOrderAction, getMobileUi, useMobileUi, type OrderActionKind } from
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { assertNoEnvSwitch } from '../lib/trading-activity';
+import { holdUntilOrdersRead, isUnsettled, subscribeUnsettled, trackUnsettled, type UnsettledKind } from '../lib/unsettled';
 import * as a from '../styles/order-action.css';
 import * as styles from '../styles/orders.css';
 import { focusRing, pressable } from '../styles/primitives.css';
@@ -103,40 +104,12 @@ export const ORDER_ACTION_SLOW_MS = 20_000;
 
 /** 改價與減量同一類；刪單另計（改單還沒結果時仍可刪單，刪單還沒結果時什麼都不能送） */
 type MutationKind = 'amend' | 'cancel';
-/** qtyConfirm：減量 HTTP 已成功、結果還沒確認（只擋下一次減量，不影響改單與刪單的判斷） */
-type UnsettledKind = MutationKind | 'qtyConfirm';
 
 /** 等待改價／減量結果的上限：更新委託的查詢可能卡住沒有逾時，超過就當結果未知。結果未知時，減量也停用到這個時間為止 */
 export const AMEND_RESULT_MAX_MS = 60_000;
 
-// 已送出但尚未結束的操作（依類別＋委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，避免重送。
-// promise 結束（成功、失敗或結果未知）時在 finally 歸零；重新整理頁面會清空
-const unsettled = new Map<string, number>();
-const unsettledListeners = new Set<() => void>();
-const unsettledChanged = () => unsettledListeners.forEach(l => l());
-const unsettledKey = (kind: UnsettledKind, rowId: string) => `${kind}:${rowId}`;
-const isUnsettled = (kind: UnsettledKind, rowId: string) => unsettled.has(unsettledKey(kind, rowId));
-
-function trackUnsettled(kind: UnsettledKind, rowId: string): () => void {
-    const key = unsettledKey(kind, rowId);
-    unsettled.set(key, (unsettled.get(key) ?? 0) + 1);
-    unsettledChanged();
-    let done = false;
-    return () => {
-        if (done) return;
-        done = true;
-        const n = (unsettled.get(key) ?? 1) - 1;
-        if (n > 0) unsettled.set(key, n);
-        else unsettled.delete(key);
-        unsettledChanged();
-    };
-}
-
-function subscribeUnsettled(listener: () => void): () => void {
-    unsettledListeners.add(listener);
-    return () => { unsettledListeners.delete(listener); };
-}
-
+// 已送出但尚未結束的操作（lib/unsettled.ts，依類別＋委託列識別）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，
+// 避免重送。promise 結束（成功、失敗或結果未知）時在 finally 解除；重新整理頁面會清空，所以這段期間也不提示更新版本
 function useUnsettled(kind: UnsettledKind, rowId: string): boolean {
     const read = () => isUnsettled(kind, rowId);
     return useSyncExternalStore(subscribeUnsettled, read, read);
@@ -496,7 +469,7 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
         const closeThis = () => {
             if (seq !== undefined && getMobileUi().orderAction?.seq === seq && !(mounted.current && keepOpen?.())) closeOrderAction();
         };
-        const settled = trackUnsettled(kind, rowId);
+        const settled = trackUnsettled(kind, rowId, ORDER_ACTION_SLOW_MS);
         const slowTimer = setTimeout(() => { if (mounted.current) setSlow(true); }, ORDER_ACTION_SLOW_MS);
         try {
             const value = await call();
@@ -506,7 +479,10 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
             notify({ kind: 'err', ...mutationErrorNotice(err, verb) });
             // 確定未送出：面板保留可修改後重試；結果未知：關閉面板，不自動重送、不提供重送鍵
             if (isNotStarted(err)) notSent(err);
-            else closeThis();
+            else {
+                holdUntilOrdersRead();
+                closeThis();
+            }
         } finally {
             clearTimeout(slowTimer);
             settled();
@@ -887,6 +863,7 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                             return updateOrderQty(tradeId, qtyReduction(now, n));
                         }, () => {
                             // 同步接手：runner 的 amend 鎖在這之後才解除，中間沒有空窗
+                            // qtyConfirm 只擋下一次減量，不影響改單與刪單的判斷
                             const confirmed = trackUnsettled('qtyConfirm', rowId);
                             const deadline = Date.now() + AMEND_RESULT_MAX_MS;
                             void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what)

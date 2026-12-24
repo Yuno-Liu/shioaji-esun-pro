@@ -14,6 +14,7 @@ vi.mock('../../../cond/client/api', async original => ({ ...await original<typeo
 import { resetCondStoreForTest } from '../../../cond/client/store';
 import type { EngineStatus, PlanView } from '../../../cond/core/model';
 import { noteEngineContact, resetEngineLinkForTest } from '../../../cond/client/engine-link';
+import { anyUnsettled, resetUnsettledForTest } from '../../lib/unsettled';
 import { CondPage } from './cond-page';
 import { getCondWizardRequest, resetCondLinkForTest } from './cond-link';
 import { cancel, fail, intent, notDeployed, NOW, offer, ok, order, plan, rejected, row, status, unknownOutcome, unreachable, view } from './cond-test-data';
@@ -56,6 +57,7 @@ afterEach(async () => {
     tree = undefined;
     resetCondStoreForTest();
     resetCondLinkForTest();
+    resetUnsettledForTest();
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -158,6 +160,32 @@ it('監看中的數量不含暫停與已觸發的', async () => {
 });
 
 describe('全部暫停與恢復', () => {
+    it('結果不明而且讀不到：保持未定，重新讀取成功或離開畫面後解除；離開時還在送出則等結果', async () => {
+        const pauseUnknown = async () => {
+            api.pauseAll.mockResolvedValueOnce(fail(unknownOutcome));
+            api.status.mockResolvedValue(fail(unreachable));
+            await click('cond-pause-all');
+            expect(text(one('cond-action-note'))).toContain('可能已經執行');
+            expect(anyUnsettled()).toBe(true);
+            api.status.mockImplementation(async () => ok(engine.status));
+        };
+        await render();
+        await pauseUnknown();
+        await click('cond-recheck');
+        expect(anyUnsettled()).toBe(false);
+        await pauseUnknown();
+        await act(async () => tree!.unmount());
+        expect(anyUnsettled()).toBe(false);
+
+        let done!: (v: unknown) => void;
+        api.pauseAll.mockReturnValueOnce(new Promise(r => { done = r; }));
+        await render();
+        await click('cond-pause-all');
+        await act(async () => tree!.unmount());
+        expect(anyUnsettled()).toBe(true);
+        await act(async () => { done(ok({ rev: 8, paused: 0, alreadyDispatched: [] })); });
+        expect(anyUnsettled()).toBe(false);
+    });
     it('本機鎖單中：明確警告，仍要滑動；恢復後說明還有幾個沒有在監看', async () => {
         risk.locked = true;
         engine.status = status({ pausedAll: { on: true, reason: 'riskLocked', at: NOW } });
@@ -195,8 +223,10 @@ describe('全部暫停與恢復', () => {
         await act(async () => { press(); });
         expect(api.pauseAll).toHaveBeenCalledTimes(1);
         expect(api.pauseAll).toHaveBeenCalledWith('userPaused');
+        expect(anyUnsettled()).toBe(true);
         await act(async () => { done(ok({ rev: 8, paused: 2, alreadyDispatched: ['x'] })); });
         await flush();
+        expect(anyUnsettled()).toBe(false);
         expect(text(one('cond-action-note'))).toContain('已全部暫停（2 筆）');
         expect(text(one('cond-action-note'))).toContain('1 筆已經送出，不受暫停影響');
         expect(all('cond-orders-link')).toHaveLength(1);

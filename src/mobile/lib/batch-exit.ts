@@ -22,6 +22,7 @@ import { accountKeyOf } from '../components/position-metrics';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
 import type { ClosePlan } from '../routes/positions-page';
 import { armBatchExit, BATCH_STOPPED, batchExitAbortReason, setBatchExit, type ExpectedConfirm } from './batch-exit-auth';
+import { holdUntilOrdersRead } from './unsettled';
 
 /** 筆與筆之間的最短間隔 */
 export const BATCH_GAP_MS = 300;
@@ -167,6 +168,7 @@ export async function runBatchExit(items: readonly BatchExitItem[], deps: BatchR
                 // 結果未知：不重送（S8）、觸發對帳、停止
                 set(i, { status: 'unknown', reason: errorText(err) });
                 notify({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: `${plan.contract.code} 市價出清：${errorText(err)}` });
+                holdUntilOrdersRead();
                 reconcileAfterUnknownOutcome();
                 stopFrom(i + 1, BATCH_TEXT.afterUnknown);
                 break;

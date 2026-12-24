@@ -90,6 +90,8 @@ vi.mock('./route-badge', () => ({
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 // 持倉與委託（信用提醒、五檔的「我的委託」標示）：測試直接決定內容
 vi.mock('../../lib/trading-state', () => ({
+    getTradingState: () => ({ loading: false, queries: { orders: { updatedAt: 1 } } }),
+    subscribeTradingState: () => () => undefined,
     useTradingState: () => ({ trades: h.trades, positions: h.positions, queries: { positions: { updatedAt: h.positionsLoaded ? 1 : null }, orders: { updatedAt: 1, needsReconcile: false } } }),
 }));
 // 交易額度：只替換讀取的 hook，availableLimitFor／limitsLookEmpty 用真的
@@ -116,6 +118,7 @@ import { notStarted } from '../lib/errors';
 import { closeTicket, getMobileUi, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { resetBrokerCostSettings, setBrokerFeeSettings } from '../lib/broker-cost-settings';
 import { getResumeGate, setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import {
     ACCOUNT_LOCK_NOTE,
     blurFocusedField,
@@ -219,6 +222,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => view?.unmount());
     view = undefined;
+    resetUnsettledForTest();
     vi.unstubAllGlobals();
 });
 
@@ -650,6 +654,7 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         expect(text(one('ticket-feedback'))).toBe('未送出：風控鎖單中');
         expect(getMobileUi().ticket).not.toBeNull();
         expect(m.reconcile).not.toHaveBeenCalled();
+        expect(anyUnsettled()).toBe(false);
     });
 
     it('unknown outcome: amber guidance, closes the ticket, no resend button', async () => {
@@ -659,6 +664,8 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         expect(m.notify).toHaveBeenCalledWith({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: 'timeout' });
         expect(OUTCOME_UNKNOWN_TITLE).toContain('勿重送');
         expect(m.reconcile).toHaveBeenCalledTimes(1);
+        // 讀到較晚的委託之前不提示更新版本
+        expect(anyUnsettled()).toBe(true);
         expect(getMobileUi().ticket).toBeNull();
         expect(byTestId('order-ticket-sheet')).toHaveLength(0);
         expect(buttons().some(b => /重送|再送/.test(text(b)))).toBe(false);

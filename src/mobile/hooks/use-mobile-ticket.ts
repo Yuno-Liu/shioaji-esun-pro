@@ -56,6 +56,7 @@ import { closeTicket, getMobileUi, type TicketCond, type TicketLot, type TicketR
 import { sessionMarket } from '../lib/session-market';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { useTradingActivity } from '../lib/trading-activity';
+import { holdUntilOrdersRead } from '../lib/unsettled';
 import { SheetPresenceContext } from '../ui/sheet-context';
 import { useResumeGate } from './use-resume-gate';
 
@@ -788,6 +789,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
             } else {
                 // 結果未知：禁止重送，關閉面板並提示到委託頁核對（R6、§7.2）
                 notify({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: errorText(err) });
+                holdUntilOrdersRead();
                 reconcileAfterUnknownOutcome();
                 closeThisTicket();
             }
