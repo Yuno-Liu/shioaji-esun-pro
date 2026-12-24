@@ -32,7 +32,7 @@ import { useContract } from '../../lib/contracts-cache';
 import { confirmEmpty, quotaMessage, useReloadAfterQuotaReset } from '../../lib/quote-quota';
 import { fetchScanner } from '../../lib/shioaji';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { ScannerItem, ScannerType } from '../../lib/types/market';
+import type { ScannerItem, ScannerType, Snapshot } from '../../lib/types/market';
 import { fmtPrice } from '../../lib/utils/format';
 import { fmtCompactInt } from '../lib/num-format';
 import type { LimitState } from '../lib/limit-hit';
@@ -591,7 +591,8 @@ const RankingRow = memo(function RankingRow({ rank, kind, item, index, tracker, 
     const needContract = spark && visible && !cached;
     useEffect(() => (needContract ? requestSparkContract(code) : undefined), [needContract, code]);
     const extra = rankingExtraText(kind, item);
-    const reference = view.close !== undefined && view.chg !== undefined ? view.close - view.chg : undefined;
+    // 只給走勢推昨收用（列的行情是 staticView）：排行資料只有日期，時間填收盤
+    const snapshot = useMemo(() => ({ close: Number(item.close), change_price: Number(item.change_price), datetime: `${item.date}T13:30:00` } as Snapshot), [item]);
     const ariaSuffix = kind === 'amount'
         ? `，成交${extra}`
         : kind === 'range'
@@ -609,7 +610,7 @@ const RankingRow = memo(function RankingRow({ rank, kind, item, index, tracker, 
             metric='pct'
             spark={spark}
             sparkContract={contract}
-            sparkReference={contract?.reference || (reference !== undefined && reference > 0 ? reference : undefined)}
+            snapshot={snapshot}
             punished={punished}
             staticView={view}
             lead={<span className={styles.rankNo} aria-hidden='true' data-testid='ranking-rank'>{rank}</span>}

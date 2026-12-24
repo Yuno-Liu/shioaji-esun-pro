@@ -1,6 +1,7 @@
 // src/mobile/components/watch-sparkline.tsx — 自選列的迷你走勢（canvas；參考桌面 src/components/sparkline.tsx，不 import 它）
 //
-// - 當日 1 分 K 收盤價折線＋淡色面積；昨收（參考價）畫虛線基準並決定顏色：最後一點高於參考價 up 色、低於 down 色、
+// - 當日 1 分 K 收盤價折線＋淡色面積；昨收（所畫那一段的參考價，lib windowReference；報價已經是下一段的就不用它的，
+//   不知道時不畫虛線）畫虛線基準並決定顏色：最後一點高於參考價 up 色、低於 down 色、
 //   相等（平盤）mutedForeground（vars.color.up／down，跟著台灣／國際配色）；沒有參考價時以第一點比較。
 // - 即時價只更新尾端點（points＋last）；重繪以 rAF 合併，依 devicePixelRatio 設定畫布像素；主題變更時重畫。
 //   即時成交造成的重畫每檔約每秒一次（lib/watch-sparkline-data.ts 的 SPARK_REDRAW_MS）。
@@ -19,9 +20,9 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { themeKey, useThemeSettings } from '../../lib/theme-store';
-import type { ContractBase } from '../../lib/types/contract';
+import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import { vars } from '../../theme.css';
-import { useSparkline, useSparkTick } from '../lib/watch-sparkline-data';
+import { useSparkline, useSparkTick, windowReference } from '../lib/watch-sparkline-data';
 import * as styles from '../styles/watchlist.css';
 
 /** vanilla-extract 的 var(--x) 解析成實際顏色 */
@@ -172,8 +173,10 @@ export function WatchSparkline({ points, last, reference, className, xs }: { poi
 }
 
 export interface WatchSparkCellProps {
-    contract: ContractBase;
-    /** 昨收（參考價）；0 或缺少時用資料帶的前收（只有美股），再沒有就不畫基準線 */
+    contract: ContractBase & Partial<ContractInfo>;
+    /** 列上的報價（快照、真實成交、指數）：台股的昨收由時間落在所畫時段的那一筆推得 */
+    quote?: Parameters<typeof windowReference>[2];
+    /** 只有美股用：列上報價的參考價；0 或缺少時用資料帶的前收，再沒有就不畫基準線 */
     reference?: number;
     /** 列已節流的即時成交（以分鐘為桶寫入尾段；試撮不算） */
     tick: Parameters<typeof useSparkTick>[1];
@@ -185,8 +188,9 @@ export interface WatchSparkCellProps {
  * 自選列走勢欄（延遲載入的入口）：只在列可見時掛載，掛載期間 retain（請求上限見 lib/watch-sparkline-data.ts），
  * 卸載即釋放（尚未開始的請求移出佇列）。
  */
-export function WatchSparkCell({ contract, reference, tick, className }: WatchSparkCellProps) {
+export function WatchSparkCell({ contract, quote, reference, tick, className }: WatchSparkCellProps) {
     const series = useSparkline(contract, true);
     useSparkTick(contract, tick);
-    return <WatchSparkline points={series?.points ?? null} xs={series?.xs ?? null} reference={reference || series?.reference} className={className} />;
+    const base = contract.region === 'US' ? reference || series?.reference : series ? windowReference(contract, series.win, quote ?? {}) : undefined;
+    return <WatchSparkline points={series?.points ?? null} xs={series?.xs ?? null} reference={base} className={className} />;
 }

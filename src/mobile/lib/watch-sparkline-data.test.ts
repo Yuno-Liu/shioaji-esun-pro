@@ -8,6 +8,7 @@ vi.mock('../../lib/shioaji', () => ({ fetchKbars: m.fetchKbars }));
 // 每日查詢流量還有：空的結果就是沒有資料（流量用完見 watch-sparkline-us.test.ts）
 vi.mock('../../lib/api', () => ({ apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }), apiPost: async () => { throw new Error('不該呼叫'); } }));
 
+import type { ContractInfo } from '../../lib/types/contract';
 import { wallClockToUtc } from '../../lib/utils/kbars';
 import {
     currentSparkKey,
@@ -27,6 +28,7 @@ import {
     sparkSessionClosed,
     sparkTarget,
     subscribeSparklines,
+    windowReference,
 } from './watch-sparkline-data';
 
 /** 台北時間設為系統時間（只假 Date，計時器另外指定） */
@@ -44,6 +46,8 @@ function minutes(from: string, n: number, base = 100): [string, number][] {
 }
 const stk = (code: string) => ({ code, security_type: 'STK' as const, exchange: 'TSE' as const, target_code: null });
 const fut = (code = 'TXFR1') => ({ code, security_type: 'FUT' as const, exchange: 'TAIFEX' as const, target_code: null });
+/** 標的是股票的期貨（root 決定有沒有夜盤） */
+const stockFut = (root: string) => ({ ...fut(`${root}K6`), root, underlying_kind: 'S', underlying_code: '2330' });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
 const range = (call: number) => (m.fetchKbars.mock.calls[call] as unknown[]).slice(1, 3);
 
@@ -74,6 +78,37 @@ describe('sparkTarget（交易時段，不用日曆日）', () => {
         expect(sparkTarget('FUT', w('2026-11-07T10:00')).win.start).toBe(friNight);
         expect(sparkTarget('FUT', w('2026-11-08T20:00')).win.start).toBe(friNight);
         expect(sparkTarget('FUT', w('2026-11-09T07:00'))).toMatchObject({ win: { start: friNight }, current: false });
+    });
+
+    it.each([
+        // 台積電期貨：夜盤 17:25 才開；黃金、匯率日盤到 16:15；東證 08:00 開盤
+        ['FUT_LATE', '13:50', '08:45', false], ['FUT_LATE', '15:10', '08:45', false], ['FUT_LATE', '17:20', '08:45', false], ['FUT_LATE', '17:30', '17:25', true],
+        ['FUT_LONG', '13:50', '08:45', true], ['FUT_LONG', '15:10', '08:45', true], ['FUT_LONG', '17:20', '08:45', false], ['FUT_LONG', '17:30', '17:25', true],
+        ['FUT_TOPIX', '08:10', '08:00', true], ['FUT_TOPIX', '15:10', '08:00', true], ['FUT_TOPIX', '17:20', '08:00', false], ['FUT_TOPIX', '17:30', '17:25', true],
+    ] as const)('%s 在 %s：畫 %s 開始的那一段', (kind, time, start, current) => {
+        const got = sparkTarget(kind, w(`2026-11-04T${time}`));
+        expect(got.win.start).toBe(w(`2026-11-04T${start}`));
+        if (current) expect(got.current).toBe(true);
+    });
+
+    it('夜盤 17:25 才開的期貨：盤前是前一晚夜盤；週六、週日晚上到週一凌晨都是週五夜盤', () => {
+        for (const kind of ['FUT_LATE', 'FUT_LONG', 'FUT_TOPIX'] as const) {
+            expect(sparkTarget(kind, w('2026-11-04T07:30')).win.start).toBe(w('2026-11-03T17:25'));
+            for (const t of ['2026-11-07T10:00', '2026-11-07T20:00', '2026-11-08T03:00', '2026-11-08T20:00', '2026-11-09T03:00', '2026-11-09T07:30']) {
+                expect(sparkTarget(kind, w(t)), `${kind} ${t}`).toMatchObject({ win: { start: w('2026-11-06T17:25') }, current: false });
+            }
+        }
+    });
+
+    it('沒有夜盤的商品：晚上、跨午夜、隔天盤前都是最近一個日盤；週一盤前是週五日盤', () => {
+        const start = (t: string) => sparkTarget('FUT', w(t), false).win.start;
+        for (const t of ['2026-11-04T10:00', '2026-11-04T14:00', '2026-11-04T21:00', '2026-11-05T02:00', '2026-11-05T08:00']) {
+            expect(start(t), t).toBe(w('2026-11-04T08:45'));
+        }
+        for (const t of ['2026-11-06T21:00', '2026-11-08T20:00', '2026-11-09T02:00', '2026-11-09T08:00']) {
+            expect(start(t), t).toBe(w('2026-11-06T08:45'));
+        }
+        expect(sparkSessionClosed('FUT', w('2026-11-04T21:00'), false)).toBe(true);
     });
 
     it('股票：盤前 → 前一交易日；盤後 → 當日；週六、週日、週一盤前 → 週五', () => {
@@ -194,6 +229,157 @@ describe('retainSparkline：時段', () => {
         await flush();
         expect(m.fetchKbars).toHaveBeenCalledTimes(4);
         expect(getSparklinePoints('2317')).toBeNull();
+    });
+});
+
+describe('retainSparkline：夜盤開盤較晚或沒有夜盤的期貨', () => {
+    const day = minutes('2026-11-04T08:46', 300, 500);
+
+    it('台積電期貨收盤後（13:50）：直接讀當天日盤，只查一次；17:25 夜盤開始後換成夜盤', async () => {
+        at('2026-11-04T13:50:00');
+        m.fetchKbars.mockResolvedValue(kbars(day));
+        const c = stockFut('CDF');
+        const release = retainSparkline(c);
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toHaveLength(SPARK_MAX_POINTS);
+        release();
+        // 夜盤剛開：還沒有 K 棒，不畫日盤；即時成交直接接出新的線
+        at('2026-11-04T17:25:30');
+        retainSparkline(c);
+        await flush();
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toBeNull();
+        recordSparkTick(c.code, 'FUT_LATE', 700, w('2026-11-04T17:25:40'));
+        recordSparkTick(c.code, 'FUT_LATE', 701, w('2026-11-04T17:26:10'));
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toEqual([700, 701]);
+    });
+
+    it('沒有夜盤的股票期貨、股票選擇權：日盤讀過後收盤補一次，整晚到隔天盤前都不再查、線都在', async () => {
+        for (const c of [stockFut('DHF'), { ...stockFut('DHO'), security_type: 'OPT' as const }]) {
+            m.fetchKbars.mockClear();
+            m.fetchKbars.mockResolvedValue(kbars(day));
+            at('2026-11-04T10:00:00');
+            retainSparkline(c)();
+            await flush();
+            for (const t of ['2026-11-04T15:10:00', '2026-11-04T20:00:00', '2026-11-05T02:00:00', '2026-11-05T08:00:00']) {
+                at(t);
+                const release = retainSparkline(c);
+                await flush();
+                await vi.advanceTimersByTimeAsync(2 * SPARK_RETRY_MS);
+                expect(m.fetchKbars, t).toHaveBeenCalledTimes(2);
+                release();
+                expect(entryPoints(c.code), t).toHaveLength(SPARK_MAX_POINTS);
+            }
+        }
+    });
+
+    /** 沒有夜盤的商品的走勢（鍵只在日盤之間換） */
+    const entryPoints = (code: string) => {
+        const seen: (readonly number[] | null)[] = [];
+        const now = Date.now();
+        at('2026-11-04T12:00:00');
+        seen.push(getSparklinePoints(code, 'FUT'));
+        vi.setSystemTime(now);
+        return seen[0];
+    };
+
+    it('看不出沒有夜盤的期貨（櫃買）：夜盤沒有 K 棒就畫當天日盤，一次查詢；一直可見時不重查，重新可見、過了間隔才再查', async () => {
+        at('2026-11-04T20:00:00');
+        m.fetchKbars.mockResolvedValue(kbars([['2026-11-04 04:59:00', 1], ...day]));
+        const release = retainSparkline(fut('GTFK6'));
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+        expect(range(0)).toEqual(['2026-11-04', '2026-11-05']);
+        const pts = getSparklinePoints('GTFK6', 'FUT')!;
+        expect([pts[0], pts.at(-1)]).toEqual([500, 799]);
+        expect(getSparklineXs('GTFK6', 'FUT')!.at(-1)).toBe(1); // 橫軸是日盤
+        await vi.advanceTimersByTimeAsync(3 * SPARK_RETRY_MS);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+        release();
+        retainSparkline(fut('GTFK6'))();
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+        retainSparkline(fut('GTFK6'))();
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+        expect(getSparklinePoints('GTFK6', 'FUT')).toEqual(pts);
+    });
+
+    it('夜盤還沒有任何 K 棒、當天也沒有日盤資料（休市）：盤中維持空白、不往前多查', async () => {
+        at('2026-11-04T20:00:00');
+        m.fetchKbars.mockResolvedValue(kbars([['2026-11-04 03:00:00', 1], ['2026-11-04 04:59:00', 2]]));
+        retainSparkline(fut())();
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+        expect(getSparklinePoints('TXFR1', 'FUT')).toBeNull();
+    });
+
+    it('冷門契約夜盤第一筆成交：馬上清掉日盤的線、從新的成交畫起；K 棒還沒發布時也不換回日盤', async () => {
+        at('2026-11-04T17:31:00');
+        const c = stockFut('CDF');
+        m.fetchKbars.mockResolvedValue(kbars(day));
+        const release = retainSparkline(c);
+        await flush();
+        expect(getSparklinePoints(c.code, 'FUT_LATE')!.at(-1)).toBe(799);
+        at('2026-11-04T17:33:10');
+        recordSparkTick(c.code, 'FUT_LATE', 900, w('2026-11-04T17:33:10'));
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toBeNull(); // 只有一筆，還畫不出線，但日盤的線已經拿掉
+        recordSparkTick(c.code, 'FUT_LATE', 901, w('2026-11-04T17:34:10'));
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toEqual([900, 901]);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+        // 過了間隔再讀：K 棒還沒有夜盤的，不能換回日盤
+        await vi.advanceTimersByTimeAsync(SPARK_RETRY_MS);
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toEqual([900, 901]);
+        // 夜盤的 K 棒來了：接上
+        m.fetchKbars.mockResolvedValue(kbars([...day, ...minutes('2026-11-04T17:34', 3, 900)]));
+        await vi.advanceTimersByTimeAsync(SPARK_RETRY_MS);
+        await flush();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(3);
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toEqual([900, 901, 902]);
+        release();
+    });
+});
+
+describe('windowReference（虛線與顏色的參考價）', () => {
+    const ms = (tw: string) => Date.parse(`${tw}+08:00`);
+    const info = (over: Partial<ContractInfo>) => ({ ...fut(), reference: 80, update_date: '2026/11/04', ...over }) as ContractInfo;
+    const tick = (date: string, time: string, close: number, chg: number) => ({ date, time, close: String(close), price_chg: String(chg) });
+    const snap = (datetime: string, close: number, chg: number) => ({ datetime, close, change_price: chg });
+    const dayWin = sparkTarget('FUT', w('2026-11-04T14:55')).win;
+    const nightWin = sparkTarget('FUT', w('2026-11-04T21:00')).win;
+
+    it('期貨 14:55 還畫日盤：用日盤的快照或成交推出的 100，不用已經換成夜盤的 80；都沒有就不知道', () => {
+        const now = ms('2026-11-04T14:55:00');
+        expect(windowReference(info({}), dayWin, { snapshot: snap('2026-11-04T13:44:59', 90, -10) }, now)).toBe(100);
+        expect(windowReference(info({}), dayWin, { tick: tick('2026-11-04', '13:44:59', 90, -10) }, now)).toBe(100);
+        expect(windowReference(info({}), dayWin, { tick: tick('2026-11-04', '14:55:00', 90, 10) }, now)).toBeUndefined();
+    });
+
+    it('夜盤：只用夜盤的報價，不用日期相同的合約參考價（可能是日盤時載入的）', () => {
+        const now = ms('2026-11-04T21:00:00');
+        expect(windowReference(info({}), nightWin, { tick: tick('2026-11-04', '20:59:00', 95, 5) }, now)).toBe(90);
+        expect(windowReference(info({}), nightWin, { snapshot: snap('2026-11-04T10:00:00', 95, 5) }, now)).toBeUndefined();
+    });
+
+    it('股票 08:40 還畫昨天：用昨天的快照，不用今天的合約參考價；開盤後用今天的', () => {
+        const stock = { ...stk('2330'), reference: 110, update_date: '2026/11/05' } as ContractInfo;
+        const yesterday = sparkTarget('STK', w('2026-11-05T08:40')).win;
+        const quote = { snapshot: snap('2026-11-04T13:30:00', 110, 10) };
+        expect(windowReference(stock, yesterday, quote, ms('2026-11-05T08:40:00'))).toBe(100);
+        expect(windowReference(stock, yesterday, {}, ms('2026-11-05T08:40:00'))).toBeUndefined();
+        expect(windowReference(stock, sparkTarget('STK', w('2026-11-05T09:10')).win, quote, ms('2026-11-05T09:10:00'))).toBe(110);
+    });
+
+    it('指數：報價的參考價只用在它自己那一天', () => {
+        const ind = { code: 'IX0001', security_type: 'IND' as const, exchange: 'TSE' as const, target_code: null };
+        const win = sparkTarget('IND', w('2026-11-05T08:50')).win;
+        const now = ms('2026-11-05T08:50:00');
+        expect(windowReference(ind, win, { index: { date: '2026-11-05', time: '08:50:00', reference: '23000' } }, now)).toBeUndefined();
+        expect(windowReference(ind, win, { index: { date: '2026-11-04', time: '13:33:00', reference: '22500' } }, now)).toBe(22500);
     });
 });
 

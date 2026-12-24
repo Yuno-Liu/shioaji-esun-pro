@@ -40,6 +40,7 @@ import { IconButton } from '../ui/icon-button';
 import { usePriceFlash } from '../ui/price-flash';
 import * as flashStyles from '../ui/price-flash.css';
 import { ModuleErrorBoundary, retryableLazy } from './route-error-boundary';
+import type { WatchSparkCellProps } from './watch-sparkline';
 
 /** 每列重繪節流（ms）：≤ 10 fps */
 export const WATCH_REPAINT_MS = 100;
@@ -69,7 +70,7 @@ export interface RowQuoteView {
     low?: number;
     /** 資料本身帶的漲跌停狀態（排行：scanner change_type）；有值（含 null）時不再以合約判斷 */
     limit?: LimitState | null;
-    /** 報價自身的參考價（指數 index.reference、成交 現價 − 漲跌、快照 收盤 − 漲跌）；迷你走勢的基準優先用它。美股盤前、夜盤沒有 */
+    /** 報價自身的參考價（指數 index.reference、成交 現價 − 漲跌、快照 收盤 − 漲跌）；美股迷你走勢的基準用它，盤前、夜盤沒有 */
     ref?: number;
     /** 價格、漲跌與日內高低的格式（缺省 fmtPrice；美股依價位固定 2／4 位） */
     fmt?: (v: number) => string;
@@ -341,12 +342,12 @@ function SparkPlaceholder({ state, testId }: { state: SparkSlotState; testId: st
  * 可見列的走勢欄：列每次變為可見都重新掛載。上次載入失敗時，掛載當下（子樹渲染前）換新的 lazy，
  * 這次就會重新 import（retryableLazy.reset 只在失敗後才換新；多列同時可見時只有第一列換新、其餘共用同一次載入）。
  */
-function VisibleSpark({ contract, reference, tick, testId }: { contract: ContractBase; reference?: number; tick: PriceQuoteState['tick'] | PriceQuoteState['index']; testId: string }) {
+function VisibleSpark({ testId, ...cell }: Pick<WatchSparkCellProps, 'contract' | 'quote' | 'reference' | 'tick'> & { testId: string }) {
     useState(() => WatchSparkCell.reset());
     return (
         <ModuleErrorBoundary fallback={() => <SparkPlaceholder state='failed' testId={testId} />}>
             <Suspense fallback={<SparkPlaceholder state='loading' testId={testId} />}>
-                <WatchSparkCell contract={contract} reference={reference} tick={tick} />
+                <WatchSparkCell {...cell} />
             </Suspense>
         </ModuleErrorBoundary>
     );
@@ -404,13 +405,12 @@ export interface QuoteRowProps {
     spark: boolean;
     /** 走勢資料的合約；null 時走勢欄是空白佔位（台股指數、組合商品、排行中未知交易所的股票） */
     sparkContract: ContractBase | null;
-    /** 昨收（參考價）；0 或缺少時走勢不畫基準線。列有報價時改用報價自身的參考價（RowQuoteView.ref），盤前、跨夜不和新交易日的合約參考價混用 */
-    sparkReference?: number;
     punished: boolean;
     /** 固定的行情（排行：快照資料、不訂閱）；未給時以 quoteContract＋snapshot＋即時行情推算 */
     staticView?: RowQuoteView;
     /** 行情推算與漲跌停判斷用的合約（staticView 時只用來判斷漲跌停） */
     quoteContract?: Pick<ContractInfo, 'reference'> & Partial<Pick<ContractInfo, 'security_type' | 'exchange' | 'limit_up' | 'limit_down'>>;
+    /** 行情快照；staticView 時只給走勢推昨收 */
     snapshot?: Snapshot;
     /** 可見時掛載的行情探針（自選：WatchQuoteProbe）；行情交給列自行節流重繪 */
     probe?: ComponentType<{ code: string; onQuote: (q: PriceQuoteState | undefined) => void }>;
@@ -440,7 +440,7 @@ export interface QuoteRowProps {
 }
 
 export function QuoteRow({
-    testPrefix, code, rowKey, resolveView, name, tag, tradable, index, tracker, metric, spark, sparkContract, sparkReference, punished,
+    testPrefix, code, rowKey, resolveView, name, tag, tradable, index, tracker, metric, spark, sparkContract, punished,
     staticView, quoteContract, snapshot, probe: Probe, lead, metaExtra, ariaPrefix = '', ariaSuffix = '',
     onOpen, onLongPress, onTicket, limitRow, logo, leading, trailing, dragging = false, onVisibleChange,
 }: QuoteRowProps) {
@@ -583,7 +583,7 @@ export function QuoteRow({
                 {spark && (!sparkContract
                     ? <SparkPlaceholder state='na' testId={t('spark-blank')} />
                     : visible
-                        ? <VisibleSpark contract={sparkContract} reference={view.ref ?? sparkReference} tick={quote?.tick ?? quote?.index} testId={t('spark-blank')} />
+                        ? <VisibleSpark contract={sparkContract} quote={{ snapshot, tick: lastRealTick, index: quote?.index }} reference={view.ref} tick={quote?.tick ?? quote?.index} testId={t('spark-blank')} />
                         : <SparkPlaceholder state='hidden' testId={t('spark-blank')} />)}
             </button>
             {visible && Probe && <Probe code={key} onQuote={pushQuote} />}

@@ -157,7 +157,6 @@ const FuturesRowView = memo(function FuturesRowView({ row, index, tracker, metri
             metric={metric}
             spark={spark}
             sparkContract={row.contract}
-            sparkReference={row.contract.reference || undefined}
             punished={false}
             quoteContract={row.contract}
             snapshot={snapshot}

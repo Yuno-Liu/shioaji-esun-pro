@@ -133,7 +133,8 @@ describe('美股一般盤時段', () => {
         recordSparkTick(KEY, 'US', 13, t + 1);
         await flush();
         expect(m.apiPost).toHaveBeenCalledTimes(3);
-        expect(points()).toEqual([12, 13]);
+        // 第一筆成交時就清掉前一天的線；K 棒之後的那一筆也接上
+        expect(points()).toEqual([12, 13, 13]);
         release();
     });
 });

@@ -2,7 +2,7 @@
 // - 預設收合（兩格＋切換鍵）；切換鍵 aria-expanded／aria-controls／名稱；狀態存 localStorage（讀寫失敗時退回收合）。
 // - 收合時不掛載面板、不讀 K 線；展開後才載入面板 chunk（載入中顯示收合的兩格），每檔讀一次 1 分 K。
 // - 面板：指數、漲跌點數與漲跌幅、成交金額（即時 amount_sum 優先、快照 total_amount 後備、空字串視為沒有）、
-//   預估成交金額只在有值時顯示、點欄位只導頁、WatchSparkCell 收到的 contract／reference／tick。
+//   預估成交金額只在有值時顯示、點欄位只導頁、WatchSparkCell 收到的 contract／quote／tick。
 // retryableLazy 是模組層狀態：第一次展開（本檔第一個展開的測試）才會看到載入中的收合兩格。
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -188,7 +188,7 @@ describe('展開面板', () => {
         vi.stubGlobal('localStorage', fakeStorage({ [INDEX_PANEL_KEY]: '1' }));
     });
 
-    it('即時：指數、漲跌點數＋漲跌幅、成交金額（amount_sum 億）、預估；aria-label 含數值、漲跌與成交金額；走勢收到 contract／reference／tick', async () => {
+    it('即時：指數、漲跌點數＋漲跌幅、成交金額（amount_sum 億）、預估；aria-label 含數值、漲跌與成交金額；走勢收到 contract／quote／tick', async () => {
         await render();
         await settle();
         live('IX0001', '23000', '22770', { amount_sum: '1003349999999', estimate_amount_sum: '1125000000000' });
@@ -210,11 +210,11 @@ describe('展開面板', () => {
         // 走勢
         const p1 = sparkProps('IX0001');
         expect(p1.contract).toBe(WATCH_INDICES[0]!.contract);
-        expect(p1.reference).toBe(22770);
+        expect(p1.quote.index).toBe(p1.tick);
         expect(p1.tick).toBe((m.quotes.get('IX0001') as { index: unknown }).index);
         expect(typeof p1.className).toBe('string');
         expect(sparkProps('IX0043').contract).toBe(WATCH_INDICES[1]!.contract);
-        expect(sparkProps('IX0043').reference).toBe(260);
+        expect(sparkProps('IX0043').quote.index.reference).toBe('260');
     });
 
     it('成交金額：amount_sum 空字串或沒有時用快照 total_amount；兩者都沒有顯示「—」；預估空字串不顯示', async () => {
@@ -241,7 +241,7 @@ describe('展開面板', () => {
         expect(textOf(inColumn('IX0001', 'watch-index-amount')[0]!)).toBe('成交金額10,033 億');
     });
 
-    it('只有快照：數值與漲跌來自快照、reference＝close − change_price、tick 不傳；點欄位只導頁', async () => {
+    it('只有快照：數值與漲跌來自快照、快照交給走勢推昨收、tick 不傳；點欄位只導頁', async () => {
         m.fetchSnapshots.mockResolvedValue([snap('IX0001', 23000, 230, 1_003_300_000_000), snap('IX0043', 250, -10, 0)]);
         await render();
         await settle();
@@ -249,9 +249,9 @@ describe('展開面板', () => {
         expect(textOf(inColumn('IX0001', 'watch-index-panel-value')[0]!)).toBe('23,000.00');
         expect(textOf(inColumn('IX0001', 'watch-index-panel-change')[0]!)).toBe('+230.00+1.01%');
         expect(textOf(inColumn('IX0001', 'watch-index-amount')[0]!)).toBe('成交金額10,033 億');
-        expect(sparkProps('IX0001').reference).toBe(22770);
+        expect(sparkProps('IX0001').quote).toMatchObject({ index: undefined, snapshot: { close: 23000, change_price: 230 } });
         expect(sparkProps('IX0001').tick).toBeUndefined();
-        expect(sparkProps('IX0043').reference).toBe(260);
+        expect(sparkProps('IX0043').quote.snapshot).toMatchObject({ close: 250, change_price: -10 });
         rememberSymbolList('盤中異動', [{ key: 'IX0043' }, { key: '2603' }], 'IX0043');
         await act(async () => { column('IX0043').props.onClick(); });
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: 'IX0043' });
@@ -260,14 +260,14 @@ describe('展開面板', () => {
         expect(m.navigate).toHaveBeenCalledTimes(1);
     });
 
-    it('沒有任何資料：數值「—」、沒有漲跌行、成交金額「—」、reference 不傳', async () => {
+    it('沒有任何資料：數值「—」、沒有漲跌行、成交金額「—」、走勢沒有報價可用', async () => {
         await render();
         await settle();
         expect(textOf(inColumn('IX0001', 'watch-index-panel-value')[0]!)).toBe('—');
         expect(inColumn('IX0001', 'watch-index-panel-change')).toHaveLength(0);
         expect(textOf(inColumn('IX0001', 'watch-index-amount')[0]!)).toBe('成交金額—');
         expect(column('IX0001').props['aria-label']).toBe('加權指數 — 沒有即時資料，成交金額 —，開啟交易頁');
-        expect(sparkProps('IX0001').reference).toBeUndefined();
+        expect(sparkProps('IX0001').quote).toEqual({ index: undefined, snapshot: undefined });
         expect(column('IX0001').props['data-source']).toBe('none');
     });
 });

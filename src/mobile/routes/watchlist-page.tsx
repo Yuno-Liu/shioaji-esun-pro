@@ -310,8 +310,6 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
             metric={metric}
             spark={spark && !editing}
             sparkContract={tradable || (us && !expired && item.contract.exchange) ? item.contract : null}
-            // 美股合約的參考價是下一個交易日的：基準只用報價自身的參考價或走勢資料帶的前收
-            sparkReference={us ? undefined : item.contract.reference || undefined}
             punished={punished}
             quoteContract={item.contract}
             snapshot={item.snapshot}
