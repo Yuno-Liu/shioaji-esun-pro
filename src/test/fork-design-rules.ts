@@ -19,8 +19,9 @@ export const FORK_ORDER_CALLS: Readonly<Record<string, Readonly<Record<string, n
         'src/lib/esun/service.ts': 1,
         // 手機下單：預覽 → 確認面板滑動確認之後才呼叫
         'src/mobile/lib/mobile-order.ts': 4,
-        // 手機平倉：確認面板滑動確認之後才呼叫
-        'src/mobile/routes/positions-page.tsx': 4,
+        // 手機平倉（持倉頁、交易頁共用）：確認面板滑動確認之後才呼叫。
+        // 從 positions-page.tsx（4 處）移來，多的 1 處是股票限價平倉；維護者 2026-12-24 同意
+        'src/mobile/lib/position-close.ts': 5,
     },
     '送單、刪單、改單、預收券款的 API 路徑，背景執行、彈出視窗下單、Agent 下單核可、Agent 送出的 Tauri 命令與命令常數': {
         // 伺服器端條件單：唯一送單與刪單的地方；啟用條件時已滑動確認
