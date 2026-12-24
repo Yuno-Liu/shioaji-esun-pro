@@ -70,6 +70,10 @@ describe('伺服器回報的狀態', () => {
         expect(createProblem(full)).toContain('上限');
         expect(createProblem(full, true)).toBeNull();
         expect(keys(snap({ status: status({ safeMode: true }) }))).toEqual(['safeMode']);
+        // 要告訴使用者怎麼恢復，而且不可刪除紀錄
+        const body = engineNotes(snap({ status: status({ safeMode: true }) }), NOW)[0]!.body;
+        expect(body).toContain('docker compose restart cond-engine');
+        expect(body).toContain('不要刪除');
         expect(keys(snap({ status: status({ exposure: { bind: 'loopback', basicAuth: false, serverNames: true, writable: true } }) }))).toEqual(['shared']);
     });
 });

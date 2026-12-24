@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakeCore } from '../testing/fake-core';
 import type { PlaceMode } from '../testing/fake-sidecar';
 import { ACCOUNT_KEY, priceInput, OPEN_AT, Rig, type RigOptions } from '../testing/rig';
@@ -403,6 +405,25 @@ describe('當機與重啟', () => {
         expect(rig.engine.host.safeReason).toBe('writeFailed');
         expect(rig.sidecar.placed).toHaveLength(0);
         expect(rig.plan(plan.id).status).toBe('armed');
+    });
+
+    it('舊封存檔刪不掉：照常監看與寫入，只記一筆警告', async () => {
+        // 14:00 之後每天輪替一次
+        await start({ at: Date.UTC(2026, 11, 23, 5, 59, 30) });
+        const plan = await rig.arm(exit());
+        const old = path.join(rig.stateDir, 'archive', 'journal-000000000001.jsonl');
+        fs.writeFileSync(old, '');
+        fs.utimesSync(old, new Date(0), new Date(0));
+        const rm = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('EBUSY'); });
+        try {
+            await rig.clock.advance(100_000);
+        } finally {
+            rm.mockRestore();
+        }
+        expect(rig.logs.join('\n')).toContain('archivePruneFailed');
+        expect(rig.engine.host.safeReason).toBeNull();
+        expect(rig.engine.pauseAll('userPaused')).toBe(true);
+        expect(rig.plan(plan.id).status).toBe('paused');
     });
 
     it('全部暫停在重啟後仍然有效', async () => {

@@ -380,7 +380,7 @@ describe('操作', () => {
         expect(code(await hit('POST /cond/v1/pause-all'))).toEqual([503, 'SAFE_MODE']);
         expect((await ok('GET /cond/v1/status', '')).safeMode).toBe(true);
         expect((await ok('GET /cond/v1/plans', '')).plans).toHaveLength(1);
-        expect((await rig.call('GET', '/cond/healthz')).json).toMatchObject({ ok: true, safeMode: true });
+        expect((await rig.call('GET', '/cond/healthz')).json).toMatchObject({ ok: true, ready: false, safeMode: true });
     });
 
     it('未預期的錯誤：回 500 且不是已知代碼，瀏覽器才會當成結果不明', async () => {

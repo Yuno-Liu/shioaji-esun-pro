@@ -326,7 +326,7 @@ stateDiagram-v2
 
 第 5、6 步使用同步寫入，中間不會插入其他請求。暫停與取消 API 遇到已進入 `dispatchStarted` 的條件，回 `ALREADY_DISPATCHED` 或列入 `alreadyDispatched`，不可顯示成「已取消」。
 
-journal 寫入失敗 → 不送出，進入安全模式。
+journal 寫入失敗 → 不送出，進入安全模式（恢復方法見 §8.4）。
 
 ### 7.3 結果
 
@@ -439,9 +439,21 @@ journal 寫入失敗 → 不送出，進入安全模式。
 ### 8.4 持久化與單一實例
 
 - `journal.jsonl` 只附加，每行含序號、世代編號與檢查碼；超過 5 MB 或每日收盤後寫 snapshot（暫存檔 → fsync → rename → fsync 目錄）再輪替，保留 30 天。
+- 輪替時刪不掉過期的封存檔：只記 `archivePruneFailed` 警告，下次再試，不進入安全模式。封存檔不影響目前的紀錄。
 - 最後一行不完整 → 捨棄。中段損毀、序號不連續或版本較新 → **安全模式**：停止判斷與送單、只能查看，並列出「可能失去保護的部位」（最後已知有出場條件或在途出場單的部位）。
 - **單一實例鎖放在 volume**：啟動時以 `O_EXCL` 建立 `epoch/<N+1>`，成功者取得世代 N+1。每次寫 `intentsPrepared` 與 `dispatchStarted` 前，確認沒有更大的編號，否則立刻停止。新實例取得編號後等 15 秒（大於送單逾時）才開始送單。只靠埠號不夠，因為兩個實例可能在不同的網路命名空間。
 - 假日沒有行事曆：以「今天有真實成交」判斷開市。
+
+**安全模式怎麼恢復**
+
+安全模式在程式執行期間不會自動解除（避免帶著不確定的紀錄送單），容器也不會因此重啟。期間條件單沒有保護作用，請先到券商或用瀏覽器的停損停利處理部位。
+
+1. 看原因：`docker compose logs --tail 200 cond-engine`，找最後一筆 `safeMode` 或 `journalCorrupt`。
+2. `writeFailed`（寫檔失敗，多半是磁碟滿了）：清出磁碟空間，再執行 `docker compose restart cond-engine`。沒寫完的最後一批會被捨棄，它一定還沒有生效。
+3. `superseded`（另一個引擎接手）：執行 `docker ps`，確認只有一個 `cond-engine`，再重新啟動它。
+4. `journalCorrupt`：重新啟動沒有用。`version` 是紀錄的版本比程式新，部署回較新的版本即可；其他原因是檔案損毀。
+   **不要刪除 `cond-state`**：裡面有條件、委託紀錄與暫停狀態。先停掉引擎並備份這個 volume，再決定怎麼處理。
+5. 確認已恢復：`curl -s http://127.0.0.1:8080/cond/healthz` 要是 `"ready":true` 與 `"safeMode":false`，手機「條件單」標題不再是「狀態異常，已停止送單」。
 
 ### 8.5 與瀏覽器並存
 
@@ -492,7 +504,7 @@ journal 寫入失敗 → 不送出，進入安全模式。
 
 ## 9. HTTP API
 
-請求、回應、錯誤碼與 HTTP 狀態以 `model.ts` 的 `ApiRoutes`、`API_ERRORS` 為準。另有 `GET /cond/healthz`（不需 token、不含個資）與內部用的 `POST /api/v1/stream/unsubscribe`（§6.2）。所有回應帶 `no-store`。
+請求、回應、錯誤碼與 HTTP 狀態以 `model.ts` 的 `ApiRoutes`、`API_ERRORS` 為準。另有 `GET /cond/healthz`（不需 token、不含個資；程式活著就回 200，本文的 `ready`、`safeMode` 說明能不能用。容器 healthcheck 只看狀態碼，部署腳本會另外檢查 `safeMode`）與內部用的 `POST /api/v1/stream/unsubscribe`（§6.2）。所有回應帶 `no-store`。
 
 - **建立**：`drafts` 回傳預覽（一句話描述、實際委託、最壞金額、目前條件值、可賣量、警告）→ 滑動確認 → `arm` 帶 `digest` 與勾選過的警告。修改等於建立帶 `replaces` 的草稿，啟用時同一筆 journal 取消舊的。
 - **待確認**：`confirm-offer` 取得報價 → 滑動 → `confirm`。
@@ -529,7 +541,7 @@ journal 寫入失敗 → 不送出，進入安全模式。
 | 影子模式 | 「測試模式：只記錄，不會送單」 |
 | 行情中斷 | 「行情中斷，暫停判斷」與開始時間 |
 | 停止進場 | 「連續被拒絕，已停止進場；停損停利仍會送出」 |
-| 安全模式 | 「狀態異常，已停止送單」與可能失去保護的部位 |
+| 安全模式 | 「狀態異常，已停止送單」、恢復方法（§8.4）與可能失去保護的部位 |
 | 來不及取消 | 「委託已在送出，無法取消」與委託頁連結 |
 | 網站開放給其他裝置 | §8.1 的說明 |
 
