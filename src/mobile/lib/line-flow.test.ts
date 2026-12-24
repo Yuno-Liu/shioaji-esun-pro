@@ -450,6 +450,41 @@ describe('分價與走勢副圖共用一次下載', () => {
         expect(m.fetch).toHaveBeenCalledTimes(2);
     });
 
+    it('收盤後重抓，下載期間訂閱才接回來：下載到的就是全部，之後兩邊再開都不再重抓', async () => {
+        const day = '2026-11-05';
+        const first = retainVolumeProfile(contract, day, () => undefined);
+        await flush();
+        first.release();
+        feed('closed');
+        now = Date.UTC(2026, 10, 5, 12, 0, 0); // 台北 20:00
+        const again = retainVolumeProfile(contract, day, () => undefined);
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        feed('open');
+        await flush();
+        expect(again.get()).toMatchObject({ complete: true, dayDone: true, busy: false });
+        again.release();
+        now += FLOW_GAP_REFETCH_MIN_MS + 1_000;
+        retainLineFlow(contract, day, () => undefined).release();
+        retainVolumeProfile(contract, day, () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('盤中下載期間訂閱中斷又接回來：下載完不算完整，之後再開會重抓一次', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        feed('closed');
+        feed('open');
+        await flush();
+        expect(h.get()).toMatchObject({ complete: false, dayDone: false });
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        h.release();
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        const again = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        await flush();
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        expect(again.get().complete).toBe(true);
+        again.release();
+    });
+
     it('開著時斷線：還沒重新訂閱成功前不算接回來也不重抓；接回來時距上次下載夠久才重抓一次，別檔的訂閱變動不觸發', async () => {
         const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
         await flush();
