@@ -69,6 +69,9 @@ export function fmtStockLots(shares: number): string {
     return `${odd}股`;
 }
 
+/** 滿一張時張與股都寫：2張（2,000 股）；不足一張只寫股 */
+export const fmtSharesBoth = (shares: number): string => (shares < 1000 ? fmtStockLots(shares) : `${fmtStockLots(shares)}（${fmtInt(shares)} 股）`);
+
 /** 同 lib/utils/ticksize formatToTick：先吸附到跳動價位，再依級距小數位數格式化 */
 export function formatToTick(
     contract: Parameters<typeof tickSizeFor>[0],

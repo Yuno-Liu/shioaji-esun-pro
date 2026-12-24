@@ -759,6 +759,8 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         if (busyRef.current) return;
         markPriceConfirmed();
     };
+    /** 平倉面板按「繼續」：同 submit，之後不再自動帶入；來源標示與價格過期的判斷都不變（不算使用者確認過） */
+    const stopAutoPrice = () => { seeded.current = true; };
     const qtyMax = isFutures ? Number.MAX_SAFE_INTEGER : odd ? ODD_LOT_MAX_SHARES : COMMON_LOT_INPUT_MAX;
     const setQuantity = (quantity: number) => {
         if (!Number.isFinite(quantity)) return;
@@ -870,6 +872,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         stepPriceBy,
         pickPrice,
         confirmPrice,
+        stopAutoPrice,
         setQuantity,
         stepQuantity,
         acknowledgeStale: acknowledgeStaleData,

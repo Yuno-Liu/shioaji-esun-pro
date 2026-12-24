@@ -3,6 +3,7 @@
 // - 原本在 routes/positions-page.tsx；自選頁的「持倉」分段（components/holdings-list.tsx）也要用同一套文字，
 //   搬到這裡兩邊共用（positions-page 仍轉出同名函式，既有測試與呼叫端不變）。純函式，不發請求。
 
+import { daysBetween, daysLeftLabel, isLiveExpiry, taipeiClock } from '../../lib/option-expiry';
 import { RECONCILE_REASON_LABELS, type TradingQueryStatus } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Position, StockPosition } from '../../lib/types/portfolio';
@@ -21,6 +22,15 @@ export function positionCondText(p: Position, contract?: Pick<ContractInfo, 'sec
         return STOCK_COND_TEXT[c] ?? c;
     }
     return contract?.security_type === 'OPT' ? '選擇權' : contract?.security_type === 'FUT' ? '期貨' : '期權';
+}
+
+/** 期貨、選擇權的到期日與剩餘天數「1/20・剩 27 天」；當天 13:45 收盤後是已到期；沒有日期時寫未知，不從月份猜 */
+export function expiryText(contract: Pick<ContractInfo, 'last_trading_date' | 'delivery_date'> | undefined, now = Date.now()): string {
+    const m = [contract?.last_trading_date, contract?.delivery_date].map(d => /^(\d{4})[-/]?(\d{2})[-/]?(\d{2})/.exec(d ?? '')).find(Boolean);
+    if (!m) return '未知';
+    const date = `${m[1]}-${m[2]}-${m[3]}`;
+    const clock = taipeiClock(now);
+    return `${Number(m[2])}/${Number(m[3])}・${isLiveExpiry(date, clock) ? daysLeftLabel(daysBetween(clock.date, date)) : '已到期'}`;
 }
 
 export function sideText(direction: string): string {

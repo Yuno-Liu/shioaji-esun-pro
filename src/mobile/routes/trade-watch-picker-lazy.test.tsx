@@ -57,7 +57,7 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
 });
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => stock, ensureContract: async () => stock }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: [], positions: [] }) }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: () => false, maskMoney: (t: string) => t }));
+vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false, usePrivacyMoney: () => false, maskMoney: (t: string) => t }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderAction: m.openOrderAction, setCurrentCode: vi.fn() }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: vi.fn(async () => []) }));
 vi.mock('../components/trade-chart', () => ({ TradeChart: () => null }));

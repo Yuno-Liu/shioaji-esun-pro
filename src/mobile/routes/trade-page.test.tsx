@@ -27,6 +27,9 @@ const m = vi.hoisted(() => ({
     punished: new Set<string>() as ReadonlySet<string>,
     punishActive: [] as boolean[],
     punishLoaded: true,
+    /** 平倉面板替身收到的 props */
+    closeProps: [] as { position?: { code: string; quantity: number }; onClose(): void }[],
+    closeLoad: vi.fn(),
     chipsSheetProps: [] as { open: boolean; contract: { code: string }; punished: boolean | null }[],
     // 自選 ☆：殼層 WatchlistProvider 的替身（null＝不在 Provider 內）與通知
     wl: null as unknown,
@@ -59,7 +62,7 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
 });
 vi.mock('../../lib/contracts-cache', () => ({ useContract: m.useContract, ensureContract: m.ensureContract }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: m.usePrivacyMoney, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
+vi.mock('../../lib/privacy', () => ({ getPrivacyMode: () => false, maskAccountId: (id: string) => id, usePrivacyMode: () => false, usePrivacyMoney: m.usePrivacyMoney, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderAction: m.openOrderAction, setCurrentCode: m.setCurrentCode }));
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
 // 美股指數清單：不發請求
@@ -70,6 +73,16 @@ vi.mock('../components/tick-list', () => ({ TickList: (props: { code: string; ac
 vi.mock('../components/company/load-company-tab', async () => {
     const { createElement: h } = await import('react');
     return { loadCompanyTab: async () => ({ CompanyTab: (props: { contract?: { code: string } }) => h('div', { 'data-testid': 'company-stub' }, props.contract?.code ?? '') }) };
+});
+// 平倉面板（延遲載入）：以替身取代（內容與送出另見 components/position-close-sheet.test.tsx）
+vi.mock('../components/load-position-close-sheet', async () => {
+    const { createElement: h } = await import('react');
+    return {
+        loadPositionCloseSheet: async () => {
+            m.closeLoad();
+            return { PositionCloseSheet: (props: (typeof m.closeProps)[number]) => { m.closeProps.push(props); return h('div', { 'data-testid': 'close-stub' }); } };
+        },
+    };
 });
 // 處置名單（交易頁只在股票、前景時讀）：以替身取代，不發請求
 vi.mock('../lib/regulatory-punish', () => ({
@@ -168,6 +181,8 @@ beforeEach(() => {
     m.punishActive.length = 0;
     m.punishLoaded = true;
     m.chipsSheetProps.length = 0;
+    m.closeProps.length = 0;
+    m.closeLoad.mockReset();
     m.wl = null;
     m.notify.mockReset();
     m.addWl.mockReset().mockResolvedValue({});
@@ -378,6 +393,37 @@ describe('TradePage', () => {
         expect(masked).not.toContain('97,500');
         expect(masked).not.toContain('3張');
         expect(masked).toContain('•••••');
+    });
+
+    it('持倉列的「平倉」：按了才載入面板並帶入那一筆持倉；只開面板，不送出', async () => {
+        await render();
+        expect(m.closeLoad).not.toHaveBeenCalled();
+        // 只有一個鍵：容器不縮、「平倉」不拆行
+        expect(byId('trade-position-close').parent!.props.className).toBe(tradeStyles.summaryActionsOne);
+        expect(view!.root.findAll(n => n.type === 'span' && n.props.className === tradeStyles.summaryActionWord).map(text)).toEqual(['平倉']);
+        await act(async () => { byId('trade-position-close').props.onClick(); });
+        expect(m.closeLoad).toHaveBeenCalledOnce();
+        expect(m.closeProps.at(-1)!.position).toMatchObject({ code: '2330', quantity: 3000 });
+        for (const [name, fn] of Object.entries(m.send)) expect(fn, name).not.toHaveBeenCalled();
+        await act(async () => { m.closeProps.at(-1)!.onClose(); });
+        expect(view!.root.findAllByProps({ 'data-testid': 'close-stub' })).toHaveLength(0);
+    });
+
+    it('同一列有兩個帳戶的持倉：各一個「平倉」，寫出帳戶與數量（遮金額時遮住數量），開的是按下的那一筆', async () => {
+        const account = (id: string) => ({ account_type: 'S', broker_id: '9A95', account_id: id, person_id: '', signed: true, username: '' });
+        m.useTradingState.mockReturnValue({ trades: [], positions: [
+            pos('2330', 3000, 1052.5, 0, { cond: 'Cash', account: account('1111111') }),
+            pos('2330', 1000, 1050, 0, { cond: 'Cash', account: account('2222222') }),
+        ] });
+        await render();
+        const closes = () => view!.root.findAllByProps({ 'data-testid': 'trade-position-close' });
+        expect(closes().map(text)).toEqual([expect.stringMatching(/^平倉 .*1111.*3張$/), expect.stringMatching(/^平倉 .*2222.*1張$/)]);
+        expect(closes()[0]!.parent!.props.className).toBe(tradeStyles.summaryActions);
+        await act(async () => { closes()[1]!.props.onClick(); });
+        expect(m.closeProps.at(-1)!.position).toMatchObject({ quantity: 1000 });
+        m.usePrivacyMoney.mockReturnValue(true);
+        await act(async () => { view!.update(createElement(TradePage, { code: '2330' })); });
+        expect(closes().map(text).join()).not.toMatch(/[31]張/);
     });
 
     it('未成交連結：卡片髮絲線落在外層、按壓層（pressableRow ::after）在連結上，兩者不共用同一節點', async () => {

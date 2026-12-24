@@ -100,8 +100,8 @@ export interface BatchRunDeps {
     current: (item: BatchExitItem) => { position: AccountedPosition; plan: ClosePlan | string } | null;
     /** closeGateProblem(live, getResumeGate())：不允許的原因；允許為 null */
     gateProblem: () => string | null;
-    /** executeClose(plan) */
-    execute: (plan: ClosePlan) => Promise<void>;
+    /** executeClose(plan)；送出前以 assertStillClosable 扣掉場上同方向的委託 */
+    execute: (plan: ClosePlan, position: AccountedPosition) => Promise<void>;
     /** 使用者按了「停止剩餘」 */
     stopRequested: () => boolean;
     onState: (index: number, state: BatchItemState) => void;
@@ -148,7 +148,7 @@ export async function runBatchExit(items: readonly BatchExitItem[], deps: BatchR
             set(i, { status: 'sending' });
             armBatchExit(expectedConfirmOf(plan, item.simulation));
             try {
-                await deps.execute(plan);
+                await deps.execute(plan, item.position);
                 set(i, { status: 'sent' });
             } catch (err) {
                 rejectionFeedback(err, plan.contract);

@@ -14,10 +14,13 @@
 //   retryableLazy 延遲載入的獨立 chunk，含 lib/tw-account-detail）：展開才掛載並查一次 fetchTwPositionDetail，收合不查、重試由使用者按。
 //   sidecar 的明細 id 每次持倉查詢重新編號：以 queries.positions.updatedAt 當版本，版本改變時已展開的永豐明細全部收合
 //   （不自動重查；使用者再展開才以新的 id 查）。玉山列沒有這個入口。
-// - 平倉：先開說明面板寫明行為，使用者按「繼續」才呼叫 src/lib；lib 內部會再出現一次確認面板
-//   （根層 order-confirm-sheet，手機已強制開啟 confirmManualOrders），確認只出現一次。
-//   · 股票：stockExitFor() 回傳原因時不送出；否則 placeStockExitByShares()（整張市價 IOC、零股以漲跌停價盤中零股限價）。
-//   · 期貨／選擇權：placeQuickOrder(…, null, 口數, { ocType: 'Cover', source: 'manual' })（市價 IOC）。
+// - 平倉：開平倉面板（components/position-close-sheet；檢查與送出在 lib/position-close，交易頁共用），選數量（預設全部可平的）與
+//   市價或限價，按「繼續」才呼叫 src/lib；lib 內部會再出現一次確認面板（根層 order-confirm-sheet，手機已強制開啟
+//   confirmManualOrders），確認只出現一次。
+//   · 股票市價：stockExitFor() 回傳原因時不送出；否則 placeStockExitByShares()（整張市價 IOC、零股以漲跌停價盤中零股限價）。
+//   · 期貨／選擇權市價：placeQuickOrder(…, null, 口數, { ocType: 'Cover', source: 'manual' })（市價 IOC）。
+//   · 限價：placeQuickOrder(…, 限價, 數量, { orderType: 'ROD', source: 'manual' })，整張或盤中零股一筆，不混送。
+//   · 可平的數量＝持倉 − 場上同方向的委託；按「繼續」時與 beforeSend 各重讀一次，超過就不送。
 //   · beforeSend 內同步呼叫 assertResumeReady()；useTradingLive() 為 false 或 ResumeGate 不允許時停用。
 //   · ResumeGate 為 stale-data：頁面 banner 與平倉說明面板都提供 ResumeGateNote（勾選「我了解委託／持倉資料可能過期」
 //     ＝acknowledgeStaleData()、「重試同步」＝retryResume()）；勾選後才可平倉。
@@ -39,6 +42,9 @@
 //   手續費折數與退佣方式依持倉帳戶的券商（lib/broker-cost-settings：永豐、玉山分開，手機版限定；融資年利率、借券費率共用）。
 //   月退且有折扣時淨損益已扣預估退佣：詳細列券商損益後面加「退佣 ≈ N」（StockPnl.rebate＝開倉＋平倉退佣），
 //   摘要卡加「已含預估退佣 ≈ N」（netTotals.rebate／rebateRows），計算明細面板另列交割收取額與退佣。只讀顯示。
+// - 今日損益（估）（lib/day-pnl，純函式）：和累計損益分開；詳細列一格、摘要卡一行。資料不夠時顯示「—」與原因，不猜。
+//   用已經收到的持倉、委託與成交計算，不另外輪詢；今天已全部平倉的商品多載入一次商品資料。
+// - 期貨、選擇權的詳細列有到期日與剩餘天數（商品資料的最後交易日；沒有時寫未知）。
 // - 「詳細｜精簡」檢視（篩選列行尾 Segmented toggle；lib/positions-view 存 localStorage，預設詳細）：
 //   精簡＝每個部位一列（名稱／代碼・條件・多空數量｜淨損益／報酬率・已過或未達兩平；第二列現價＋兩平價，期權為均價），
 //   帳戶分組、摘要、篩選、排序照常、摘要卡較緊湊。
@@ -65,15 +71,14 @@ import { isEsunAccount } from '../../lib/esun';
 import { findEsunInventoryDetail, getEsunInventoryDetailsSnapshot, subscribeEsunInventoryDetails } from '../../lib/esun/account-details';
 import { accountMatches } from '../../lib/flash-account';
 import { SHARES_PER_LOT } from '../../lib/odd-lot';
+import { getQuote } from '../../lib/stream';
 import { getPendingOrderConfirm } from '../../lib/order-confirm';
 import { getRiskSettings } from '../../lib/risk';
 import { reconcileAfterUnknownOutcome } from '../../lib/order-outcome';
-import { maskMoney, secretMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
+import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
 import { useServerInfo, yesterdayQuantityNotice } from '../../lib/server-info-store';
-import { contractMarket, isWarrantContract } from '../../lib/contract-market';
-import { esunStockLegProblem } from '../../lib/order-route';
-import { creditExitLabel, stockExitFor, type CreditExitCond } from '../../lib/stock-exit-cond';
-import { notify, placeQuickOrder, placeStockExitByShares } from '../../lib/trade';
+import { creditExitLabel } from '../../lib/stock-exit-cond';
+import { notify } from '../../lib/trade';
 import { discountText, type TradingCostSettings } from '../../lib/trading-cost-settings';
 import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, type TradingQueryStatus } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -82,10 +87,11 @@ import type { Account, AccountedPosition, Position, StockPosition } from '../../
 import { fmtPct, fmtPrice, fmtSigned } from '../../lib/utils/format';
 import { brokerOfAccount, useBrokerCostSettings, type CostBroker } from '../lib/broker-cost-settings';
 import { fmtInt, fmtStockLots, formatToTick } from '../lib/num-format';
-import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
+import { expiryText, isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
 import { mobileAccountLabel, useAccountSwitchLocked } from '../components/account-switch-sheet';
 import type { BatchPhase, BatchViewGroup } from '../components/batch-exit-sheet';
 import { BottomSheet, SheetFooter } from '../components/bottom-sheet';
+import { PositionCloseSheet } from '../components/position-close-sheet';
 import { PositionEsunDetails } from '../components/position-esun-details';
 import { breakEvenRelationText, PNL_TEXT, pnlTags, PositionPnlSheet } from '../components/position-pnl-sheet';
 import {
@@ -107,23 +113,21 @@ import { PositionSummaryCard } from '../components/position-summary';
 import { PrivacyEyeButton } from '../components/privacy-eye-button';
 import { ResumeGateNote } from '../components/resume-gate-note';
 import { RouteBadge } from '../components/route-badge';
-import { CondCloseNote, CondPositionButton } from '../components/cond/cond-entry';
+import { CondPositionButton } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
-import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
 import { usePacedTradingState } from '../hooks/use-paced-trading-state';
 import { useResumeGate } from '../hooks/use-resume-gate';
-import { notStarted } from '../lib/errors';
 import { batchSummaryText, runBatchExit, type BatchExitItem, type BatchItemState } from '../lib/batch-exit';
 import { abortBatchExit, BATCH_STOPPED, isBatchExitActive, subscribeBatchExit } from '../lib/batch-exit-auth';
+import { DAY_PNL_TEXT, dayFills, dayPnlItems, dayPnlTotal, futuresDayStart, rowDayPnl, type DayPnl, type DayPnlItem } from '../lib/day-pnl';
 import { navigate } from '../lib/hash-router';
-import { breakEvenRelation, computeStockPnl, stockPnlInputOf, todayStockFills, type StockPnl, type TodayFills } from '../lib/position-pnl';
+import { breakEvenRelation, computeStockPnl, stockPnlInputOf, taipeiYmd, todayStockFills, type StockPnl, type TodayFills } from '../lib/position-pnl';
 import { getMobileUi, openTicket, type TicketCond, type TicketLot } from '../lib/mobile-store';
 import { readPositionsView, writePositionsView, type PositionsView } from '../lib/positions-view';
-import { resumeAllowsNewOrders } from '../lib/resume-gate';
-import { assertResumeReady, getResumeGate, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
-import { assertNoEnvSwitch, beginOrderDispatch, orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
+import { assertStillClosable, closeActionText, closeGateProblem, closePlanFor, CLOSE_TEXT, executeClose, positionKey, type ClosePlan } from '../lib/position-close';
+import { getResumeGate } from '../lib/resume-gate-runtime';
+import { orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
 import { holdUntilOrdersRead } from '../lib/unsettled';
-import { rejectionFeedback } from '../hooks/use-fill-sound';
 import * as controls from '../styles/controls.css';
 import { srOnly } from '../styles/primitives.css';
 import * as styles from '../styles/positions.css';
@@ -142,14 +146,10 @@ import { Skeleton } from '../ui/skeleton';
 export const REFRESH_COOLDOWN_MS = 6_000;
 
 export const POSITIONS_TEXT = {
+    ...CLOSE_TEXT,
     loading: '持倉載入中…',
     empty: '目前沒有持倉',
     readFailed: '持倉尚未讀取成功，請按「⟳」',
-    notLive: '行情／交易連線未就緒，暫停平倉',
-    resyncing: '回到前景後正在重新同步行情與委託，暫停平倉',
-    staleData: '委託／持倉資料可能過期：請按「重試同步」，或勾選「我了解委託／持倉資料可能過期」後再平倉',
-    resumeFailed: '連線未恢復，暫停平倉；請重新整理頁面',
-    noAccount: '持倉帳戶歸屬不明，未送出委託',
     noAccountAddOn: '持倉帳戶歸屬不明，無法加碼',
     addOnBadDirection: '持倉方向不明，無法加碼',
     addOnDayTradeUnknown: '商品資料尚未載入，無法確認可否當沖先賣，暫時不能加碼',
@@ -158,29 +158,15 @@ export const POSITIONS_TEXT = {
     addOnOtherCond: '借券或其他信用條件的持倉不支援加碼，請至券商處理',
     addOnCondMismatch: '持倉方向與信用條件不符，無法判斷加碼方式',
     filteredEmpty: '此篩選條件下沒有持倉',
-    accountNotTradable: '持倉帳戶目前不可交易（未簽署）',
-    marketMismatch: '持倉單位與帳戶市場不符，未送出委託',
-    badQuantity: '持倉數量或方向不明，未送出委託',
-    reconciling: '此持倉待對帳，請先更新持倉再平倉；未送出委託',
     reconcileTag: '待對帳',
-    doubtful: '持倉可能還沒扣掉剛才的成交，平倉前請先核對數量',
-    noContract: '商品資料（含漲跌停價）尚未載入，暫時無法平倉',
-    contractMismatch: '商品與持倉帳戶市場不符，未送出委託',
-    warrantOddLot: '權證沒有零股，未滿一張的部分無法平倉，未送出委託',
-    noLimits: '漲跌停價未知，暫時無法平倉',
-    gone: '這筆持倉已不在清單中（可能已平倉或已更新）',
     switchLocked: '下單面板開啟或確認進行中，暫時不能切換帳戶。',
     switchFailed: '帳戶切換未成功，請到「帳戶」頁確認後再試',
-    closeSent: '平倉委託已送出',
-    cancelled: '已取消',
     pnlNoContract: '商品資料尚未載入，淨損益待確認',
     pnlUnsupported: '此信用條件不估算費稅，淨損益待確認',
     pnlNoPrice: '缺現價，淨損益待確認',
     batchOption: '選擇權不列入批次市價出清，請逐筆平倉',
     batchBusy: '其他平倉、下單面板或確認進行中，暫時不能出清',
     batchEnvUnknown: '有帳戶的環境未確認（模擬／正式），未送出',
-    batchRunning: '多選市價出清進行中，請等完成後再平倉',
-    dispatchBusy: '另一筆平倉或下單仍在送出中（含全部／批次刪單），請等完成後再平倉',
     batchHidden: '畫面已切到背景，已停止',
     batchResumed: '畫面重新同步過，已停止（請重新確認後再出清）',
     batchNoConfirm: '下單確認設定未開啟，已停止',
@@ -191,24 +177,11 @@ export const POSITIONS_TEXT = {
 
 // 條件、方向、數量與對帳文字搬到 lib/position-text.ts（與自選頁「持倉」分段共用）；這裡轉出同名函式
 export { isStockPosition, positionCondText, positionQtyText, reconcileText, sideText } from '../lib/position-text';
-
-/** 列的識別（不含數量：數量變動時說明面板跟著顯示最新值） */
-export function positionKey(p: AccountedPosition): string {
-    const cond = isStockPosition(p) ? p.cond ?? '' : '';
-    return `${accountKeyOf(p.account)}|${p.code}|${p.direction}|${cond}|${p.id}`;
-}
+// 平倉的檢查與送出搬到 lib/position-close.ts（與交易頁的平倉共用）
+export { closeBeforeSend, closeGateProblem, closePlanFor, executeClose, positionKey, type ClosePlan } from '../lib/position-close';
 
 export function pnlTone(v: number): 'up' | 'down' | 'flat' {
     return v > 0 ? 'up' : v < 0 ? 'down' : 'flat';
-}
-
-/** ResumeGate／連線不允許平倉的原因；允許時回傳 null */
-export function closeGateProblem(live: boolean, gate: Pick<ResumeGateSnapshot, 'state' | 'staleAcknowledged'>): string | null {
-    if (!live) return POSITIONS_TEXT.notLive;
-    if (resumeAllowsNewOrders(gate.state, gate.staleAcknowledged)) return null;
-    if (gate.state === 'resyncing') return POSITIONS_TEXT.resyncing;
-    if (gate.state === 'stale-data') return POSITIONS_TEXT.staleData;
-    return POSITIONS_TEXT.resumeFailed;
 }
 
 /**
@@ -224,106 +197,6 @@ export function batchGateProblem(live: boolean, startSeq: number): string | null
     const gate = getResumeGate();
     if (gate.resumeSeq !== startSeq) return POSITIONS_TEXT.batchResumed;
     return closeGateProblem(live, gate);
-}
-
-export type ClosePlan =
-    | { kind: 'stock'; account: Account; contract: ContractInfo; action: Action; shares: number; orderCond?: CreditExitCond }
-    | { kind: 'futures'; account: Account; contract: ContractInfo; action: Action; lots: number };
-
-/**
- * 平倉方式（只作送出前的檢查與說明；真正的規則仍由 src/lib 在送出時再驗一次）。
- * 不支援回原因字串（不得送出）。持倉帳戶不得以目前選取帳戶補猜。
- */
-export function closePlanFor(p: AccountedPosition, contract: ContractInfo | undefined): ClosePlan | string {
-    const account = p.account;
-    if (!account || !account.broker_id || !account.account_id || !['S', 'F'].includes(account.account_type)) return POSITIONS_TEXT.noAccount;
-    // 成交尚未確認是否已計入這筆持倉（上游 v0.1.62）：數量不可信，更新持倉前不平倉（同桌面 blockIfReconciling）
-    if (p.reconcileReason) return POSITIONS_TEXT.reconciling;
-    if (!canTrade(account)) return POSITIONS_TEXT.accountNotTradable;
-    const stock = isStockPosition(p);
-    if ((stock ? 'S' : 'F') !== account.account_type) return POSITIONS_TEXT.marketMismatch;
-    if (!Number.isSafeInteger(p.quantity) || p.quantity <= 0 || (p.direction !== 'Buy' && p.direction !== 'Sell')) return POSITIONS_TEXT.badQuantity;
-    if (stock) {
-        const exit = stockExitFor(p.direction, p.cond, p.quantity);
-        if (typeof exit === 'string') return exit;
-        if (!contract) return POSITIONS_TEXT.noContract;
-        // 權證與股票同一條下單路徑（lib contractMarket：STK、WRT 都是證券市場）；權證沒有零股，lib 送出前也會再擋
-        if (contractMarket(contract.security_type) !== 'S') return POSITIONS_TEXT.contractMismatch;
-        const odd = p.quantity % 1000;
-        // 權證以 lib isWarrantContract 判斷（SDK 1.7 以前可能標成 STK，看代號；同 lib placeStockExitByShares）
-        if (isWarrantContract(contract) && odd !== 0) return POSITIONS_TEXT.warrantOddLot;
-        // 整張以市價 IOC 送出、不用漲跌停價；只有零股腳以漲跌停價限價（同 lib placeStockExitByShares）。
-        // 權證的合約資料沒有漲跌停價（lib resolveContract 回 0），整張平倉仍可送出。
-        if (odd !== 0 && (!(contract.limit_up > 0) || !(contract.limit_down > 0))) return POSITIONS_TEXT.noLimits;
-        // 玉山帳戶：照 lib 實際送出的兩腳先用玉山規則檢查（例如權證、超過 499 張），在說明面板就說明原因，不等確認後才被拒
-        const esunProblem = esunExitLegsProblem(account, contract, exit, p.quantity);
-        if (esunProblem) return esunProblem;
-        return { kind: 'stock', account, contract, action: exit.exit, shares: p.quantity, ...(exit.orderCond ? { orderCond: exit.orderCond } : {}) };
-    }
-    if (!contract) return POSITIONS_TEXT.noContract;
-    if (contract.security_type !== 'FUT' && contract.security_type !== 'OPT') return POSITIONS_TEXT.contractMismatch;
-    return { kind: 'futures', account, contract, action: p.direction === 'Buy' ? 'Sell' : 'Buy', lots: p.quantity };
-}
-
-/**
- * 平倉兩腳（同 lib placeStockExitByShares：整張市價 IOC＋信用條件、零股以漲跌停價限價 ROD 現股）逐腳以玉山規則檢查。
- * 永豐帳戶回 null（交給 lib 與券商）。
- */
-export function esunExitLegsProblem(
-    account: Account,
-    contract: ContractInfo,
-    exit: { exit: Action; orderCond?: CreditExitCond },
-    shares: number,
-): string | null {
-    type Leg = Parameters<typeof esunStockLegProblem>[2];
-    const lots = Math.floor(shares / 1000);
-    const odd = shares % 1000;
-    const legs: Leg[] = [];
-    if (lots > 0) legs.push({ action: exit.exit, price: 0, quantity: lots, price_type: 'MKT', order_type: 'IOC', order_lot: 'Common', order_cond: exit.orderCond ?? 'Cash' });
-    if (odd > 0) legs.push({ action: exit.exit, price: exit.exit === 'Sell' ? contract.limit_down : contract.limit_up, quantity: odd, price_type: 'LMT', order_type: 'ROD', order_lot: 'IntradayOdd', order_cond: 'Cash' });
-    for (const leg of legs) {
-        const problem = esunStockLegProblem(account, contract, leg);
-        if (problem) return problem;
-    }
-    return null;
-}
-
-/**
- * 送出前（lib 的 beforeSend）同步檢查：玉山環境切換中不送玉山帳戶（帳戶不明時視同玉山）、ResumeGate；
- * 不允許時丟出 mutationNotStarted 錯誤
- */
-export function closeBeforeSend(account?: Pick<Account, 'broker_id'> | null): void {
-    assertNoEnvSwitch(account);
-    assertResumeReady({ allowStale: getResumeGate().staleAcknowledged });
-}
-
-/** 確認面板開著時也可能變成待對帳：真正送出前再查一次同帳戶、同商品、同條件的持倉（同桌面 blockIfReconciling） */
-function assertNotReconciling(plan: ClosePlan): void {
-    const cond = plan.kind === 'stock' ? plan.orderCond ?? 'Cash' : null;
-    if (getTradingState().positions.some(p => p.reconcileReason && p.account && accountKeyOf(p.account) === accountKeyOf(plan.account)
-        && (p.code === plan.contract.code || p.code === plan.contract.target_code) && (isStockPosition(p) ? p.cond ?? 'Cash' : null) === cond)) throw notStarted(POSITIONS_TEXT.reconciling);
-}
-
-/** 依平倉方式呼叫 src/lib（lib 內部會開確認面板，確認只出現一次） */
-export async function executeClose(plan: ClosePlan): Promise<void> {
-    // 玉山環境切換中不送玉山帳戶（永豐照常）；平倉流程（含 lib 確認面板）期間計入「委託送出中」，環境切換因此擋下
-    assertNoEnvSwitch(plan.account);
-    const release = beginOrderDispatch();
-    const beforeSend = () => { closeBeforeSend(plan.account); assertNotReconciling(plan); };
-    try {
-        if (plan.kind === 'stock') {
-            await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, beforeSend });
-            return;
-        }
-        await placeQuickOrder(plan.contract, plan.action, null, plan.lots, {
-            account: plan.account,
-            ocType: 'Cover',
-            source: 'manual',
-            beforeSend,
-        });
-    } finally {
-        release();
-    }
 }
 
 // ---- 多選市價出清（§7.7、§10 S10）----
@@ -531,12 +404,6 @@ function groupLabel(a: Account | undefined, priv: boolean): string {
     return `${isEsunAccount(a) ? '玉山' : '永豐'}${a.account_type === 'F' ? '期貨' : '證券'} ${mobileAccountLabel(a, priv)}`;
 }
 
-function closeActionText(plan: ClosePlan): string {
-    const side = plan.action === 'Buy' ? '買進' : '賣出';
-    if (plan.kind === 'stock') return `${creditExitLabel(plan.orderCond)}${side}`;
-    return `平倉${side}`;
-}
-
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err ?? ''));
 
 // ---- 元件 ----
@@ -561,6 +428,8 @@ interface RowProps {
     expanded: boolean;
     /** 淨損益（rowPnlOf） */
     rp: RowPnl;
+    /** 今日損益（估） */
+    day: DayPnl;
     onClose: () => void;
     onAddOn: (contract: ContractInfo | undefined) => void;
     onToggleDetail: () => void;
@@ -642,7 +511,7 @@ function pnlSrLabel(rp: RowPnl): string {
     return d !== undefined && d < 1 ? `淨損益（含手續費 ${discountText(d)} 折、證交稅）` : '淨損益（含手續費、證交稅）';
 }
 
-function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsPnl, ydNotice, expanded, rp, onClose, onAddOn, onToggleDetail, onOpenPnl, embeddedId, select, onToggleSelect }: RowProps) {
+function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsPnl, ydNotice, expanded, rp, day, onClose, onAddOn, onToggleDetail, onOpenPnl, embeddedId, select, onToggleSelect }: RowProps) {
     const contract = useContract(p.code);
     const long = p.direction === 'Buy';
     const stock = isStockPosition(p);
@@ -711,7 +580,12 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                 {stock && <Cell label='昨餘' testId='position-yd'>{yd}</Cell>}
                 {stock && <Cell label='成本' testId='position-cost'>{money(cost)}</Cell>}
                 {stock && <Cell label='市值' testId='position-value'>{money(value)}</Cell>}
+                {!stock && <Cell label='到期' testId='position-expiry'>{expiryText(contract)}</Cell>}
+                <Cell label={DAY_PNL_TEXT.label} className={styles.tone[pnlTone(day.value ?? 0)]} testId='position-day'>
+                    {day.value === null ? '—' : maskMoney(fmtSigned(day.value, 0), privMoney)}
+                </Cell>
             </dl>
+            {day.note && <p className={styles.pnlNote} data-testid='position-day-reason'>今日損益：{day.note}</p>}
             {sp && (
                 <button type='button' className={styles.pnlInfo} onClick={onOpenPnl} aria-haspopup='dialog' data-testid='position-pnl-info'>
                     <span className={styles.pnlInfoBody}>
@@ -836,6 +710,8 @@ export function rowPropsEqual(a: RowProps, b: RowProps): boolean {
         && a.ydNotice === b.ydNotice
         && a.expanded === b.expanded
         && a.embeddedId === b.embeddedId
+        && a.day.value === b.day.value
+        && a.day.note === b.day.note
         && rowSelectEqual(a.select, b.select)
         && rowPnlEqual(a.rp, b.rp);
 }
@@ -978,79 +854,6 @@ function scrollParentOf(el: HTMLElement): HTMLElement | null {
     return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
 }
 
-interface CloseSheetProps {
-    position: AccountedPosition | undefined;
-    gate: ResumeGateSnapshot;
-    gateProblem: string | null;
-    busy: boolean;
-    feedback: { kind: 'cancelled' | 'notSent'; text: string } | null;
-    onCancel: () => void;
-    onContinue: (plan: ClosePlan) => void;
-}
-
-function CloseSheet({ position, gate, gateProblem, busy, feedback, onCancel, onContinue }: CloseSheetProps) {
-    const contract = useContract(position?.code ?? null);
-    const plan = position ? closePlanFor(position, contract) : POSITIONS_TEXT.gone;
-    const problem = typeof plan === 'string' ? plan : gateProblem;
-    const stock = position ? isStockPosition(position) : false;
-    return (
-        <BottomSheet open onClose={onCancel} dismissible={!busy} title='平倉說明' testId='position-close-sheet'>
-            <div className={styles.sheetBody}>
-                {position && (
-                    <GroupedSection>
-                        <p className={styles.sheetSummary}>
-                            {position.code}{contract?.name ? ` ${contract.name}` : ''} {positionCondText(position, contract)} {sideText(position.direction)}{' '}
-                            {/* 正在確認平倉的數量：遮蔽金額時也照實顯示 */}
-                            {positionQtyText(position)}
-                            {typeof plan !== 'string' && ` → 市價${closeActionText(plan)}`}
-                        </p>
-                        {position.account && <p className={styles.sheetRoute}><RouteBadge account={position.account} size='lg' row /></p>}
-                    </GroupedSection>
-                )}
-                <GroupedSection>
-                    {stock ? (
-                        <ul className={styles.sheetList}>
-                            <li>整張以市價（IOC）送出，未成交部分自動取消。</li>
-                            <li>零股以{position?.direction === 'Buy' ? '跌停價' : '漲停價'}的盤中零股限價送出（可立即成交的價格）。</li>
-                            <li>信用部位（融資／融券）只能整張了結；零股不能以信用條件送出。</li>
-                            <li>市價成交價可能與現價有落差。股票不提供反手。</li>
-                        </ul>
-                    ) : (
-                        <ul className={styles.sheetList}>
-                            <li>以市價（IOC）、倉別「平倉」送出全部口數，未成交部分自動取消。</li>
-                            <li>市價成交價可能與現價有落差。</li>
-                        </ul>
-                    )}
-                </GroupedSection>
-                <p className={styles.sheetText}>按「繼續」後會出現確認面板，滑動確認後才會送出；確認只出現一次。</p>
-                <CondCloseNote code={position?.code} />
-                {!problem && position?.doubtful && <InlineNote tone='warn' role='status' testId='position-close-doubtful'>{POSITIONS_TEXT.doubtful}</InlineNote>}
-                {problem && <InlineNote tone='warn' role='alert' testId='position-close-problem'>{problem}</InlineNote>}
-                <ResumeGateNote gate={gate} disabled={busy} showReason={false} testId='position-close-stale' />
-                <SheetFooter>
-                    <div className={styles.sheetBody}>
-                        {feedback && (
-                            <InlineNote tone={feedback.kind === 'notSent' ? 'danger' : 'info'} role='status' testId='position-close-feedback'>{feedback.text}</InlineNote>
-                        )}
-                        <div className={styles.sheetActions}>
-                            <button type='button' className={controls.button.neutral} disabled={busy} onClick={onCancel}>取消</button>
-                            <button
-                                type='button'
-                                className={controls.button.primary}
-                                disabled={busy || problem !== null || typeof plan === 'string'}
-                                onClick={() => { if (typeof plan !== 'string' && !problem) onContinue(plan); }}
-                                data-testid='position-close-continue'
-                            >
-                                {busy ? '等待確認…' : '繼續'}
-                            </button>
-                        </div>
-                    </div>
-                </SheetFooter>
-            </div>
-        </BottomSheet>
-    );
-}
-
 interface SwitchSheetProps {
     position: AccountedPosition | undefined;
     current: Account | null;
@@ -1148,7 +951,17 @@ export function PositionsPage() {
 
     // 商品資料（名稱、漲跌停價、期貨／選擇權別）預先載入快取；失敗時該列平倉停用並說明。
     // 載入完成後遞增 contractsTick，讓市場分段以最新快取重新歸類。
-    const codesKey = [...new Set(positions.map(p => p.code))].sort().join(',');
+    // 今天已全部平倉的商品也要（今日損益的參考價）。
+    const ordersQuery = trading.queries.orders as TradingQueryStatus | undefined;
+    const ordersKnown = !!ordersQuery && ordersQuery.updatedAt !== null && !ordersQuery.error;
+    const trades = trading.trades;
+    const now = Date.now();
+    // 「今天」換了（午夜、期權 15:00）才需要重新分
+    const tradingDay = `${taipeiYmd(now)}|${futuresDayStart(now)}`;
+    const dayOrdersKnown = ordersKnown && !ordersQuery?.needsReconcile;
+    const todayFills = useMemo(() => (dayOrdersKnown ? dayFills(trades ?? [], Date.now()) : null), [dayOrdersKnown, trades, tradingDay]); // eslint-disable-line react-hooks/exhaustive-deps
+    const tradedCodes = todayFills ? [...todayFills.values()].filter(f => f.buy > 0 || f.sell > 0).map(f => f.code) : [];
+    const codesKey = [...new Set([...positions.map(p => p.code), ...tradedCodes])].sort().join(',');
     const [contractsTick, setContractsTick] = useState(0);
     useEffect(() => {
         if (!codesKey) return;
@@ -1165,9 +978,6 @@ export function PositionsPage() {
 
     // ---- 淨損益 ----
     // 今日成交只在委託查詢成功後採用（否則無法確定今天沒有買進 → 未判斷當沖）
-    const ordersQuery = trading.queries.orders as TradingQueryStatus | undefined;
-    const ordersKnown = !!ordersQuery && ordersQuery.updatedAt !== null && !ordersQuery.error;
-    const trades = trading.trades;
     const fills = useMemo(() => (ordersKnown ? todayStockFills(trades ?? [], Date.now()) : null), [ordersKnown, trades]);
     const pnlCtx: RowPnlContext = { costs, now: Date.now(), fills };
     const pnlCache = new Map<string, RowPnl>();
@@ -1177,6 +987,21 @@ export function PositionsPage() {
         if (!r) { r = rowPnlOf(p, getCachedContract(p.code), pnlCtx); pnlCache.set(key, r); }
         return r;
     };
+    // ---- 今日損益（估）----
+    // 以全部持倉計算（才知道哪些商品今天已全部平倉），合計只加目前篩選範圍內的
+    const dayItems = dayPnlItems(positions, {
+        now,
+        fills: todayFills,
+        ydUncertain: a => !!ydNotice && !isEsunAccount(a),
+        contractOf: getCachedContract,
+        tickOf: code => getQuote(code)?.tick,
+    });
+    const dayOfRow = new Map<AccountedPosition, DayPnlItem>(dayItems.flatMap(i => i.rows.map(p => [p, i] as const)));
+    const dayTotal = dayPnlTotal(dayItems.filter(i => {
+        if (activeFilter && accountKeyOf(i.account) !== activeFilter) return false;
+        const type = getCachedContract(i.code)?.security_type;
+        return market === 'all' || (i.futures ? market === (type === 'OPT' ? 'options' : type === 'FUT' ? 'futures' : null) : market === 'stock');
+    }));
     // 損益與報酬率排序用淨損益（無法計算時以券商數字排序，只影響順序）
     const sortedRows = sort === 'pnl'
         ? sortByValue(rows, p => pnlOf(p).value ?? (finiteNum(p.pnl) ? p.pnl : null))
@@ -1286,54 +1111,17 @@ export function PositionsPage() {
     // 「委託送出中」是模組層計數（trading-activity；送單流程結束或失敗時在 finally 歸零）：換分頁卸載本頁後 closing 會重設，
     // 但離開前開始的平倉（含 lib 確認面板）或其他頁的新單仍在送出中；這段期間不開始單筆平倉或批次，避免重送市價平倉
     const dispatching = useTradingActivity().dispatches > 0;
-    const [closeFeedback, setCloseFeedback] = useState<CloseSheetProps['feedback']>(null);
     const gateProblem = closeGateProblem(live, gate);
     const closeTarget = closeKey ? positions.find(p => positionKey(p) === closeKey) : undefined;
 
     const openClose = (p: AccountedPosition) => {
         if (closingRef.current || isBatchExitActive() || orderDispatchInFlight()) return;
-        setCloseFeedback(null);
         setCloseKey(positionKey(p));
     };
-    const cancelClose = () => {
-        if (closingRef.current) return;
-        setCloseKey(null);
-        setCloseFeedback(null);
-    };
-    const continueClose = async (plan: ClosePlan) => {
-        if (closingRef.current) return;
-        // 按下當下再驗一次閘門（按鈕停用是第一道，beforeSend 是送出前最後一道）；批次進行中不開始（確認會被批次授權拒絕）
-        const problem = isBatchExitActive() ? POSITIONS_TEXT.batchRunning
-            : orderDispatchInFlight() ? POSITIONS_TEXT.dispatchBusy
-            : closeGateProblem(live, getResumeGate());
-        if (problem) { setCloseFeedback({ kind: 'notSent', text: `未送出：${problem}` }); return; }
-        closingRef.current = true;
-        setClosing(true);
-        setCloseFeedback(null);
-        const code = plan.contract.code;
-        const qty = plan.kind === 'stock' ? fmtStockLots(plan.shares) : `${plan.lots} 口`;
-        try {
-            await executeClose(plan);
-            notify({ kind: 'ok', title: POSITIONS_TEXT.closeSent, body: `${code} 市價${closeActionText(plan)} ${secretMoney(qty)}` });
-            if (mounted.current) setCloseKey(null);
-        } catch (err) {
-            rejectionFeedback(err, plan.contract);
-            const outcome = classifyTicketOutcome(err);
-            if (outcome === 'cancelled') {
-                if (mounted.current) setCloseFeedback({ kind: 'cancelled', text: POSITIONS_TEXT.cancelled });
-            } else if (outcome === 'not-sent') {
-                if (mounted.current) setCloseFeedback({ kind: 'notSent', text: `未送出：${errorText(err)}` });
-            } else {
-                // 結果未知：不自動重送、不提供重送鍵；關閉面板並觸發對帳
-                notify({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: `${code} 平倉：${errorText(err)}` });
-                holdUntilOrdersRead();
-                reconcileAfterUnknownOutcome();
-                if (mounted.current) setCloseKey(null);
-            }
-        } finally {
-            closingRef.current = false;
-            if (mounted.current) setClosing(false);
-        }
+    // 送出流程與結果處理在 PositionCloseSheet；進行中時同步擋住批次與其他平倉
+    const onCloseBusy = (busy: boolean) => {
+        closingRef.current = busy;
+        if (mounted.current) setClosing(busy);
     };
 
     // ---- 加碼 ----
@@ -1497,7 +1285,7 @@ export function PositionsPage() {
                     return p ? { position: p, plan: closePlanFor(p, getCachedContract(p.code)) } : null;
                 },
                 gateProblem: () => batchGateProblem(latestLive.current, startSeq),
-                execute: executeClose,
+                execute: (plan, p) => executeClose(plan, assertStillClosable(plan, p)),
                 stopRequested: () => batchStopRef.current,
                 onState: (i, st) => {
                     const key = items[i]!.key;
@@ -1660,6 +1448,7 @@ export function PositionsPage() {
                 allPending={totals.counted === 0 && totals.pending > 0}
                 derivGross={totals.deriv}
                 rebate={totals.rebateRows > 0 ? totals.rebate : 0}
+                day={totalKnown ? dayTotal : null}
                 margin={showMargin ? trading.margin ?? null : null}
                 futuresLabel={accounts.selectedFutures ? mobileAccountLabel(accounts.selectedFutures, priv) : ''}
                 privMoney={privMoney}
@@ -1735,6 +1524,7 @@ export function PositionsPage() {
                                     ydNotice,
                                     expanded: tw ? !!twOpenKeys?.has(key) : expanded.has(key),
                                     rp: pnlOf(p),
+                                    day: rowDayPnl(dayOfRow.get(p)),
                                     onClose: () => rowActions.close(p),
                                     onAddOn: (contract) => rowActions.addOn(p, contract),
                                     onToggleDetail: tw ? () => rowActions.toggleTwDetail(key) : () => rowActions.toggleDetail(key),
@@ -1776,15 +1566,7 @@ export function PositionsPage() {
             )}
 
             {closeKey !== null && (
-                <CloseSheet
-                    position={closeTarget}
-                    gate={gate}
-                    gateProblem={gateProblem}
-                    busy={closing}
-                    feedback={closeFeedback}
-                    onCancel={cancelClose}
-                    onContinue={(plan) => { void continueClose(plan); }}
-                />
+                <PositionCloseSheet position={closeTarget} onClose={() => setCloseKey(null)} onBusyChange={onCloseBusy} />
             )}
             {/* 選取模式：底部配件槽（ShellSlot bottom，不在捲動容器內；殼層讓出高度，最後一列可捲到工具列上方） */}
             {selecting && (

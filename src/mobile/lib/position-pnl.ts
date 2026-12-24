@@ -458,10 +458,14 @@ export function fillKey(account: AccountRef, code: string, cond: string | null |
     return `${account?.broker_id ?? ''}|${account?.account_id ?? ''}|${code}|${cond || 'Cash'}`;
 }
 
-/** 台北日序號；ts 可為秒、毫秒或奈秒 */
+/** 成交時間（毫秒）；ts 可為秒、毫秒、微秒或奈秒 */
+export function dealMs(ts: number): number {
+    return ts > 1e17 ? ts / 1e6 : ts > 1e14 ? ts / 1e3 : ts > 1e11 ? ts : ts * 1000;
+}
+
+/** 台北日序號 */
 function taipeiDay(ts: number): number {
-    const ms = ts > 1e17 ? ts / 1e6 : ts > 1e14 ? ts / 1e3 : ts > 1e11 ? ts : ts * 1000;
-    return Math.floor((ms + 8 * 3_600_000) / 86_400_000);
+    return Math.floor((dealMs(ts) + 8 * 3_600_000) / 86_400_000);
 }
 
 export interface TodayFills { buy: number; sell: number }
