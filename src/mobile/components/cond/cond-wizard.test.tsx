@@ -4,8 +4,9 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ status: vi.fn(), plans: vi.fn(), closable: vi.fn(), createDraft: vi.fn(), arm: vi.fn() }));
-const m = vi.hoisted(() => ({ tradeOld: false, live: { snapshot: undefined as { close: number } | undefined, loading: false }, pin: vi.fn(), navigate: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
+const m = vi.hoisted(() => ({ tradeOld: false, live: { snapshot: undefined as { close: number } | undefined, loading: false }, pin: vi.fn(), navigate: vi.fn(), notify: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
 vi.mock('../../../lib/trading-state', () => ({}));
+vi.mock('../../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../../../cond/client/api', async original => ({ ...await original<typeof import('../../../cond/client/api')>(), condApi: api }));
 vi.mock('../../../cond/client/pin-quotes', () => ({ pinPlanQuotes: m.pin }));
 vi.mock('../../lib/hash-router', async original => ({ ...await original<typeof import('../../lib/hash-router')>(), navigate: m.navigate }));
@@ -78,6 +79,7 @@ beforeEach(() => {
     m.tradeOld = false;
     m.live = { snapshot: undefined, loading: false };
     m.navigate.mockReset();
+    m.notify.mockReset();
     api.status.mockImplementation(async () => ok(engine.status));
     api.plans.mockImplementation(async () => ok({ rev: engine.status.rev, plans: engine.plans }));
     api.closable.mockResolvedValue(ok(preview().closable!));
@@ -378,6 +380,40 @@ describe('啟用', () => {
         await act(async () => { done(ok({ rev: 8, planIds: ['new'] })); });
         await flush();
         expect(all('cond-armed')).toHaveLength(1);
+    });
+
+    it.each([
+        ['成功', () => ok({ rev: 8, planIds: ['new'] }), 'ok', '條件單已啟用'],
+        ['被拒絕', () => fail(rejected('FORBIDDEN', '伺服器拒絕')), 'err', '條件單沒有啟用'],
+        ['結果不明', () => fail(unknownOutcome), 'err', '不確定條件單有沒有啟用'],
+    ] as const)('啟用送出後面板被關掉（換商品、離開交易頁），%s：用通知告知，不再送', async (_name, result, kind, title) => {
+        let done!: (v: unknown) => void;
+        api.arm.mockReturnValue(new Promise(r => { done = r; }));
+        await start();
+        await toPreview();
+        await slide();
+        await act(async () => { closeCondWizard(); });
+        expect(m.notify).not.toHaveBeenCalled();
+        await act(async () => { done(result()); });
+        await flush();
+        expect(m.notify).toHaveBeenCalledTimes(1);
+        expect(m.notify).toHaveBeenCalledWith({ kind, title, body: expect.stringContaining('台積電 2330') });
+        expect(api.arm).toHaveBeenCalledTimes(1);
+        expect(anyUnsettled()).toBe(false);
+    });
+
+    it('結果不明、重新讀取狀態時面板被關掉：用通知告知', async () => {
+        api.arm.mockResolvedValue(fail(unknownOutcome));
+        await start();
+        await toPreview();
+        let read!: () => void;
+        api.status.mockImplementation(() => new Promise(r => { read = () => r(ok(engine.status)); }));
+        await slide();
+        await act(async () => { closeCondWizard(); });
+        expect(m.notify).not.toHaveBeenCalled();
+        await act(async () => { read(); });
+        await flush();
+        expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: '不確定條件單有沒有啟用' }));
     });
 
     it.each(['DRAFT_EXPIRED', 'DIGEST_MISMATCH'] as const)('%s：重新取得預覽、清掉勾選，不自動再送', async code => {

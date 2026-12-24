@@ -49,12 +49,14 @@ vi.mock('./load-us-trade-view', async () => {
     return { loadUsTradeView: async () => ({ UsTradeView: ({ code }: { code: string }) => h('div', { 'data-testid': 'us-page', 'data-code': code }) }) };
 });
 
+import { closeCondWizard, openCondWizard, resetCondLinkForTest } from '../components/cond/cond-link';
 import { SYMBOL_STEP_MS } from '../hooks/use-symbol-nav';
 import { navigate, useHashRoute } from '../lib/hash-router';
 import { closeTicket, getMobileUi, openOrderAction, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { registerSheet, resetSheetStackForTest } from '../lib/sheet-stack';
 import { noteWatchOrder, rememberSymbolList, resetSymbolListForTest } from '../lib/symbol-list';
 import { beginOrderDispatch, resetTradingActivityForTest } from '../lib/trading-activity';
+import { TradeSwitchSheet } from '../components/trade-switch-sheet';
 import { TradePage } from './trade-page';
 
 const NAMES: Record<string, string> = { 2330: '台積電', 2317: '鴻海', 2454: '聯發科', 2603: '長榮' };
@@ -101,6 +103,7 @@ beforeEach(() => {
     resetSymbolListForTest();
     resetMobileUiForTest();
     resetTradingActivityForTest();
+    resetCondLinkForTest();
 });
 afterEach(async () => {
     await act(async () => view?.unmount());
@@ -165,7 +168,7 @@ describe('上一檔／下一檔', () => {
         expect(m.send).not.toHaveBeenCalled();
     });
 
-    it('面板、下單面板、委託操作、確認開著，或委託送出中：按了沒有作用', async () => {
+    it('面板、下單面板、委託操作、設條件單（含載入中）、確認開著，或委託送出中：按了沒有作用', async () => {
         await open('2330', '2330', '2317');
         const still = async () => {
             await press('symbol-next');
@@ -182,6 +185,10 @@ describe('上一檔／下一檔', () => {
         openOrderAction('t1');
         await still();
         resetMobileUiForTest();
+        // 設條件單的面板還沒載入完：面板堆疊是空的，畫面上什麼都沒有
+        openCondWizard({ problem: null });
+        await still();
+        closeCondWizard();
         m.confirm = {};
         await still();
         m.confirm = null;
@@ -321,5 +328,31 @@ describe('直接開啟交易頁：用目前自選清單', () => {
         m.wl = wl(['2330', '2317']);
         await open('2330', '2330', '2603');
         expect(one('symbol-next').props['aria-label']).toBe('下一檔 2603 長榮');
+    });
+
+    const switchTo = async (code: string) => {
+        await act(async () => { view!.root.find(n => n.type === TradeSwitchSheet).props.onSelect(code); });
+        expect(loc.hash).toBe(`#/trade/${code}`);
+    };
+
+    it('走到舊清單剛好停住的那一檔：仍用自選，不跳去舊清單', async () => {
+        m.wl = wl(['2317', '2330', '2454']);
+        rememberSymbolList('盤中異動', items('2330', '2603'), '2330');
+        await open('2317');
+        expect(one('symbol-nav').props['aria-label']).toContain('自選「主要」');
+        await press('symbol-next');
+        await wait(SYMBOL_STEP_MS);
+        expect(loc.hash).toBe('#/trade/2330');
+        expect(one('symbol-nav').props['aria-label']).toContain('自選「主要」');
+        expect(one('symbol-next').props['aria-label']).toBe('下一檔 2454 聯發科');
+    });
+
+    it('在交易頁搜尋不在清單裡的商品，而舊清單剛好停在它：不沿用舊清單', async () => {
+        rememberSymbolList('盤中異動', items('2330', '2603'), '2330');
+        m.wl = wl(['2317', '2454']);
+        await open('2317');
+        await act(async () => { one('trade-switch').props.onClick(); });
+        await switchTo('2330');
+        expect(all('symbol-nav')).toHaveLength(0);
     });
 });
