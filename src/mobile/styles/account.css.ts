@@ -298,10 +298,12 @@ export const smallButton = style([expandHit, pressable, focusRing, {
 
 // ---- 帳號槽位 ----
 
+/** 放不下時整項換行（360 寬＋最大字級時，標籤與環境標示不可把帳號擠到只剩一個字） */
 export const slot = style({
     display: 'flex',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: SPACE.s2,
+    columnGap: SPACE.s2,
     minWidth: 0,
     minHeight: TOUCH_MIN,
     ...rowDivider('&:last-of-type'),
@@ -319,9 +321,7 @@ export const slotValue = style({
     minWidth: 0,
     ...TEXT.headline,
     ...NUMERIC,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
+    overflowWrap: 'anywhere',
 });
 
 // ---- 設定列（開關、分段、數字） ----
