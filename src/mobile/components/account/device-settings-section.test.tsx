@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({
     setSoundEnabled: vi.fn(),
     unlock: vi.fn(() => true),
     play: vi.fn(() => true),
+    playAlert: vi.fn(() => true),
     previewVoice: vi.fn(),
     unlockVoice: vi.fn(),
     voiceProblem: null as string | null,
@@ -21,7 +22,7 @@ vi.mock('../../lib/voice', () => ({
     previewVoice: m.previewVoice, unlockVoice: m.unlockVoice,
     watchVoiceProblem: (fn: (p: string | null) => void) => { fn(m.voiceProblem); return () => undefined; },
 }));
-vi.mock('../../lib/fill-audio', () => ({ unlockFillAudio: m.unlock, playFillSound: m.play }));
+vi.mock('../../lib/fill-audio', () => ({ unlockFillAudio: m.unlock, playFillSound: m.play, playAlertSound: m.playAlert }));
 
 import { getBroadcastSettings, setBroadcastSettings } from '../../../lib/broadcast/broadcast-settings';
 import { getMobileDeviceSettings, resetMobileDeviceSettingsForTest } from '../../lib/mobile-device-settings';
@@ -79,6 +80,20 @@ describe('DeviceSettingsSection', () => {
         expect(byTestId('device-voice').props.disabled).toBe(true);
         expect(byTestId('device-voice-preview').props.disabled).toBe(true);
         expect(text(byTestId('device-voice-row'))).toContain('找不到裝置內建的中文語音');
+    });
+
+    it('到價提醒音效：預設開、和成交音效分開；試聽在點擊內解鎖並播放自己的音', async () => {
+        vi.stubGlobal('navigator', {});
+        await mount();
+        expect(byTestId('device-alert-sound').props['aria-checked']).toBe(true);
+        await act(async () => byTestId('device-alert-sound-preview').props.onClick());
+        expect(m.unlock).toHaveBeenLastCalledWith(true);
+        expect(m.playAlert).toHaveBeenCalledOnce();
+        expect(m.play).not.toHaveBeenCalled();
+        await act(async () => byTestId('device-alert-sound').props.onClick());
+        expect(getMobileDeviceSettings().alertSound).toBe(false);
+        expect(byTestId('device-alert-sound-preview').props.disabled).toBe(true);
+        expect(m.setSoundEnabled).not.toHaveBeenCalled();
     });
 
     it('sound switch uses the shared sounds.ts switch and unlocks audio inside the tap', async () => {

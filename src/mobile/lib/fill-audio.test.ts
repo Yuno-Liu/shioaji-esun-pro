@@ -37,7 +37,8 @@ function makeAudioContext() {
     };
 }
 
-import { armFillAudioUnlock, playFillSound, RESUME_GRACE_MS, resetFillAudioForTest, unlockFillAudio } from './fill-audio';
+import { armFillAudioUnlock, playAlertSound, playFillSound, RESUME_GRACE_MS, resetFillAudioForTest, setAlertSoundNeeded, unlockFillAudio } from './fill-audio';
+import { resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from './mobile-device-settings';
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -105,6 +106,34 @@ describe('gesture unlock', () => {
         m.sound = false;
         expect(unlockFillAudio()).toBe(false);
         expect(m.contexts).toHaveLength(0);
+    });
+});
+
+describe('playAlertSound', () => {
+    it('三聲同音高的短音，和成交、失敗都不同；成交音效關閉時照樣可以響', async () => {
+        m.sound = false;
+        expect(unlockFillAudio(true)).toBe(false);
+        await flush();
+        expect(playAlertSound()).toBe(true);
+        const notes = m.contexts[0]!.oscillators;
+        expect(notes).toHaveLength(3);
+        expect(new Set(notes.map(n => n.freq)).size).toBe(1);
+        expect(notes[0]!.type).toBe('square');
+    });
+    it('有提醒時才為它解鎖；自己的開關關閉時不響、不解鎖', async () => {
+        m.sound = false;
+        const { target } = spyTarget();
+        armFillAudioUnlock(target);
+        target.dispatchEvent(new Event('click'));
+        expect(m.contexts).toHaveLength(0);
+        setAlertSoundNeeded(true);
+        target.dispatchEvent(new Event('click'));
+        expect(m.contexts).toHaveLength(1);
+        await flush();
+        setMobileDeviceSettings({ alertSound: false });
+        expect(playAlertSound()).toBe(false);
+        expect(unlockFillAudio(true)).toBe(false);
+        resetMobileDeviceSettingsForTest();
     });
 });
 

@@ -15,8 +15,11 @@
 // 在同一次點擊內先解鎖再播放）才補播；逾時就直接略過這一聲。
 // 監聽只掛一次（armFillAudioUnlock 冪等）。頁面隱藏時不播。
 // 委託被拒或失敗用另一組音（往下走的兩聲、三角波），和成交（往上走）聽得出差別；開關、解鎖與補播規則相同。
+// 到價提醒是同一個音高的三聲短音（方波），開關另外在本裝置設定（alertSound），不受成交音效開關影響；
+// 有提醒時（price-alert-watch 呼叫 setAlertSoundNeeded）才為它解鎖，沒有提醒、成交音效又關閉時照舊不建立 AudioContext。
 
 import { soundEnabled } from '../../lib/sounds';
+import { getMobileDeviceSettings } from './mobile-device-settings';
 
 type AudioCtor = new () => AudioContext;
 
@@ -53,6 +56,15 @@ function pageHidden(): boolean {
     return typeof document !== 'undefined' && document.visibilityState === 'hidden';
 }
 
+let alertNeeded = false;
+const alertSoundOn = () => getMobileDeviceSettings().alertSound;
+/** 有沒有還在等的到價提醒：有的話，成交音效關閉時也要在手勢內解鎖 */
+export function setAlertSoundNeeded(needed: boolean): void {
+    if (needed === alertNeeded) return;
+    alertNeeded = needed;
+    if (needed) armFillAudioUnlock();
+}
+
 function onGesture(): void {
     unlockFillAudio();
 }
@@ -66,11 +78,11 @@ function disarm(): void {
 
 /**
  * 在使用者手勢內呼叫：建立／resume AudioContext 並播放靜音 buffer，不發出聲音。
- * 音效關閉時不建立 context（之後在設定區打開開關時會在該手勢內再呼叫一次）。
+ * 音效關閉時不建立 context（之後在設定區打開開關時會在該手勢內再呼叫一次）。forAlert：為到價提醒解鎖，只看它自己的開關。
  * 回傳 context 目前是否已是 running。
  */
-export function unlockFillAudio(): boolean {
-    if (!soundEnabled()) return false;
+export function unlockFillAudio(forAlert = alertNeeded): boolean {
+    if (!soundEnabled() && !(forAlert && alertSoundOn())) return false;
     const ac = ensureContext();
     if (!ac) return false;
     try {
@@ -102,14 +114,14 @@ export function armFillAudioUnlock(target: EventTarget | undefined = typeof wind
     return disarm;
 }
 
-function tone(ac: AudioContext, freq: number, startAt: number, duration: number, type: OscillatorType = 'sine'): void {
+function tone(ac: AudioContext, freq: number, startAt: number, duration: number, type: OscillatorType = 'sine', volume = 0.12): void {
     const osc = ac.createOscillator();
     const gain = ac.createGain();
     osc.type = type;
     osc.frequency.value = freq;
     const t0 = ac.currentTime + startAt;
     gain.gain.setValueAtTime(0, t0);
-    gain.gain.linearRampToValueAtTime(0.12, t0 + 0.01);
+    gain.gain.linearRampToValueAtTime(volume, t0 + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(gain).connect(ac.destination);
     osc.start(t0);
@@ -131,21 +143,26 @@ function playFailure(ac: AudioContext): void {
     tone(ac, 349, 0.2, 0.3, 'triangle');
 }
 
+/** 到價提醒：同一個音高的三聲短音，不往上也不往下 */
+function playAlert(ac: AudioContext): void {
+    for (const at of [0, 0.16, 0.32]) tone(ac, 1047, at, 0.09, 'square', 0.06);
+}
+
 /**
  * 播放一組音。音效關閉、頁面隱藏或沒有 Web Audio 時不播。
  * context 不是 running（iOS 未有手勢、回前景後被暫停）時不排程：嘗試 resume 並重新掛上解鎖監聽，
  * resume 在 RESUME_GRACE_MS 內完成才補播，否則這一聲略過（不會在之後解鎖時補響）。
  * 回傳是否已立即排程音訊（非 running 時回傳 false）。
  */
-function play(cue: (ac: AudioContext) => void): boolean {
-    if (!soundEnabled() || pageHidden()) return false;
+function play(cue: (ac: AudioContext) => void, enabled: () => boolean = soundEnabled): boolean {
+    if (!enabled() || pageHidden()) return false;
     const ac = ensureContext();
     if (!ac) return false;
     try {
         if (ac.state !== 'running') {
             const requestedAt = now();
             void ac.resume().then(() => {
-                if (!isRunning(ac) || pageHidden() || !soundEnabled()) return;
+                if (!isRunning(ac) || pageHidden() || !enabled()) return;
                 if (now() - requestedAt > RESUME_GRACE_MS) return;
                 try {
                     cue(ac);
@@ -167,9 +184,12 @@ function play(cue: (ac: AudioContext) => void): boolean {
 export const playFillSound = (): boolean => play(playChime);
 /** 委託被拒或失敗的音效 */
 export const playOrderFailureSound = (): boolean => play(playFailure);
+/** 到價提醒的音效（開關是本裝置的 alertSound） */
+export const playAlertSound = (): boolean => play(playAlert, alertSoundOn);
 
 /** 測試用：丟掉 context 並移除監聽 */
 export function resetFillAudioForTest(): void {
     disarm();
     ctx = null;
+    alertNeeded = false;
 }
