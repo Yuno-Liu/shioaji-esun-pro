@@ -50,7 +50,7 @@ describe('mobileRangeDays（§9.3 區間表）', () => {
         ['60m', 20, 10],
         ['90m', 40, 15],
         ['240m', 60, 20],
-        ['1D', 120, 20],
+        ['1D', 120, 35],
     ];
     it.each(table)('%s：股票 %i 天、期權 %i 天', (period, stock, fop) => {
         expect(mobileRangeDays(period, 'STK')).toBe(stock);
