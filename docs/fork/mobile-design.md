@@ -1191,6 +1191,8 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - 「遮蔽金額」的範圍（`display-privacy-money` 的說明文字要與此一致）：
   - 遮蔽：餘額、損益、市值、交割款、額度，以及持股、委託、成交、條件單的數量（含圖表「我的成交」明細、無障礙名稱）。
   - 照常顯示：價格、報酬率、圖表上的委託線標籤、成交回報通知；以及送出前的確認畫面——下單預覽、改價、減量、刪單、平倉（單筆說明與批次）、條件單的預覽與詳細面板裡正在確認的操作、結果不明等使用者核對的委託。使用者要確認的就是這些數字，不可遮蔽。
+  - 切到其他 App 時（`lib/privacy-cover.ts`，只在遮蔽金額開啟時）：頁面隱藏就同步蓋上一片不透明底色，回來立刻移除；不經過 React，不影響已開啟的面板、焦點與恢復閘門。iOS 可能在網頁收到通知之前就截好 App 切換畫面的縮圖，所以不保證縮圖一定被蓋住，介面上也不寫這項功能。
+- 「遮蔽帳號」開啟時，匯出 CSV 的按鈕寫「匯出 CSV（含完整帳號）」，匯出後的通知也提醒檔案含完整帳號；檔案內容不變（`components/csv-export-button.tsx`，成交明細與已實現損益共用）。
 - 本裝置區新增「圖表長按選價下單」Switch（`device-chart-pick`，`sj-mobile-device-v1` 的 `chartPricePick`，預設關；說明「開啟後長按交易圖表選價位…關閉時長按只看價格。」），交易圖表即時套用（§7.3）。
 - HTTPS 說明頁（`secure-context-gate.tsx`、`gate.css.ts`）：仍不建立任何連線；頁面 `overflow-x: hidden`、`overflow-wrap: anywhere`；診斷表 `grid-template-columns: auto minmax(0, 1fr)`；網址與診斷值保留 `SELECTABLE`（已用於 `secure-context-gate.tsx` 與 `diagnostics-card.tsx`）；步驟改編號卡；靜態、無材質、無動畫。裁切原因以 390 寬行動模擬 @2x 重拍確認。
 - 第 1 期起說明頁只在非 secure context 時才載入（`app.tsx` 的 MobileApp 以 retryableLazy 載入 `gate/secure-context-gate`）。載入中與載入失敗時顯示最小的靜態說明（`secure-context-gate-fallback`：「需要 HTTPS」「無法下單」）；兩者都不 bootstrap、不開串流、不掛載交易畫面（`secure-context-gate.test.tsx`、`secure-context-gate-lazy.test.tsx`）。
