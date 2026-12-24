@@ -9,7 +9,6 @@ import {
 } from '../../../cond/core/model';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtInt } from '../../lib/num-format';
-import { taipeiClock } from '../../lib/taipei-clock';
 import { reasonText, whenText } from './cond-text';
 
 export interface EngineNote {
@@ -48,14 +47,14 @@ export function envLabel(s: CondSnapshot): string {
 
 
 export function engineNotes(s: CondSnapshot, now: number): EngineNote[] {
-    const at = s.dataAt ? `下面是 ${taipeiClock(s.dataAt)} 讀到的內容，不是現在的狀態。` : undefined;
+    const at = s.dataAt ? `下面是 ${whenText(s.dataAt, now)} 讀到的內容，不是現在的狀態。` : undefined;
     if (failed(s) && s.failure) return [{ key: 'unreachable', tone: 'danger', title: condFailureText(s.failure), body: at }];
     if (!s.status) return [];
     if (s.stale) return [{ key: 'stale', tone: 'warn', title: '正在更新', body: at }];
     const st = s.status;
     const out: EngineNote[] = [];
     if (st.send === 'off') out.push({ key: 'shadow', tone: 'warn', title: SHADOW_TITLE, body: '條件成立時只會留下紀錄，方便核對，股票不會真的買賣，也沒有停損保護。' });
-    if (st.safeMode) out.push({ key: 'safeMode', tone: 'danger', title: '狀態異常，已停止送單', body: `${reasonText('safeMode')}。只能查看，條件單目前沒有保護作用。` });
+    if (st.safeMode) out.push({ key: 'safeMode', tone: 'danger', title: '狀態異常，已停止送單', body: `${reasonText('safeMode')}。只能查看，條件單目前沒有保護作用。引擎已送出的委託可能還有效或已成交，手動下單前請先到券商查今天的委託與成交。恢復方法：確認電腦磁碟還有空間，再到電腦的專案資料夾執行 docker compose restart cond-engine。還是這樣時不要刪除紀錄檔，請看 docs/fork/conditional-orders.md 的「安全模式怎麼恢復」。` });
     else if (!engineReady(st)) out.push({ key: 'notReady', tone: 'warn', title: NOT_READY_TITLE, body: '伺服器剛啟動或正在重新連線，條件成立也不會動作；就緒後會自動開始。' });
     if (!st.webReachable) out.push({ key: 'web', tone: 'danger', title: reasonText('webUnreachable') });
     if (st.pausedAll.on) out.push({ key: 'pausedAll', tone: 'warn', title: '全部暫停中，條件成立也不會送單', body: [st.pausedAll.reason ? reasonText(st.pausedAll.reason) : '', st.pausedAll.at ? `從 ${whenText(st.pausedAll.at, now)} 開始` : ''].filter(Boolean).join('；') || undefined });

@@ -116,6 +116,7 @@ it.each(['context', 'account'])('rechecks %s before the odd remainder of a stock
     expect(err).toBeInstanceOf(Error);
     expect((err as { mutationNotStarted?: boolean }).mutationNotStarted).toBeUndefined();
     expect(String(err.message)).toContain('整張分單已送出，零股分單未成立');
+    expect(err.cause).toBeInstanceOf(Error); // 原本的錯誤（券商拒單的標記）保留給畫面判斷
 });
 it('passes explicit Cover and retains Auto default', async () => {
     const future = {...contract,security_type:'FUT',exchange:'TAIFEX'} as ContractBase;

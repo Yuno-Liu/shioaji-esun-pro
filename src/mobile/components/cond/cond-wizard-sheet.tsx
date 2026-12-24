@@ -6,11 +6,13 @@
 // - 修改＝用同樣的表單建立新內容，並帶 replaces；啟用時伺服器同時取消舊的。畫面做不出來的內容不開放修改，避免默默改掉。
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { useQuote } from '../../../hooks/use-stream';
 import { condApi } from '../../../cond/client/api';
 import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import { MAX_LEAVES, type EngineStatus } from '../../../cond/core/model';
 import { ensureContract, useContract } from '../../../lib/contracts-cache';
+import { maskMoney, usePrivacyMoney } from '../../../lib/privacy';
+import { useLiveSnapshot } from '../../hooks/use-live-snapshot';
+import { sameBest, usePacedQuote } from '../../hooks/use-paced-quote';
 import { navigate } from '../../lib/hash-router';
 import { fmtInt } from '../../lib/num-format';
 import { InlineNote } from '../../ui/inline-note';
@@ -103,10 +105,14 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
 
     const code = form.contract?.code ?? null;
     const contract = useContract(code);
-    const last = lastPriceOf(useQuote(code));
+    // 現價：一直訂閱著的成交，否則重讀一次快照（訂閱中斷過的成交不算）；都還沒有是 undefined，價格先不帶入，由使用者自己填也可以
+    const trade = lastPriceOf(usePacedQuote(code, { same: sameBest }));
+    const { snapshot: priced } = useLiveSnapshot(contract, trade === null);
+    const known = trade ?? (priced ? (priced.close > 0 ? priced.close : null) : undefined);
+    const last = known ?? null;
     useEffect(() => { if (code) ensureContract(code).catch(() => undefined); }, [code]);
-    // 價格預設：合約與現價到了才帶入，已經填過的不改
-    useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, last, condNow())); }, [contract, last === null]); // eslint-disable-line react-hooks/exhaustive-deps
+    // 價格預設：合約與現價到了才帶入，每個條件只帶一次；使用者改過（含清空）的不再帶
+    useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, known, condNow())); }, [contract, known === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 可賣張數（伺服器以股計，扣掉其他在途的賣單）
     const sell = form.side === 'Sell';
@@ -121,6 +127,12 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
         return () => abort.abort();
     }, [closableKey]); // eslint-disable-line react-hooks/exhaustive-deps
     const closableNow = closable && closable.key === closableKey ? closable : null;
+    // 可賣張數等於持股量：遮蔽金額時這一步不顯示，最後的預覽（啟用前）照實顯示
+    const privMoney = usePrivacyMoney();
+    const closableHint = closableNow === null ? '正在讀取可賣張數…'
+        : closableNow.lots === null ? '目前讀不到可賣張數，會在送出前再確認。'
+            : privMoney ? `目前可賣 ${maskMoney('', true)} 張，預覽時會顯示`
+                : `目前可賣 ${fmtInt(closableNow.lots)} 張${closableNow.odd > 0 ? `；另有 ${closableNow.odd} 股零股不會賣出` : ''}`;
 
     const features = status.features;
     const ctx: CheckContext = { now: condNow(), contract, limits: status.limits ?? null, closableLots: closableNow?.lots ?? null, last };
@@ -144,7 +156,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
 
     const choosePurpose = (purpose: Purpose) => setForm(f => {
         const next = newForm(purpose, condNow(), { contract: f.contract, accountKey: f.accountKey });
-        return contract ? fillDefaultPrices(next, contract, last, condNow()) : next;
+        return contract ? fillDefaultPrices(next, contract, known, condNow()) : next;
     });
     const pickProduct = (picked: string) => {
         setPickProblem(null);
@@ -152,7 +164,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
             const problem = productProblem(c);
             if (problem) { setPickProblem(problem); return; }
             // 換商品：價格要重新帶入
-            setForm(f => ({ ...f, contract: contractRefOf(c), leaves: f.leaves.map(l => ('price' in l.f ? { ...l, f: { ...l.f, price: '' } } : l)), fixed: '', min: '', max: '' }));
+            setForm(f => ({ ...f, contract: contractRefOf(c), leaves: f.leaves.map(l => ('price' in l.f ? { ...l, priced: undefined, f: { ...l.f, price: '' } } : l)), fixed: '', min: '', max: '' }));
             setChanging(false);
         }).catch(() => setPickProblem('讀不到這檔股票的資料，請稍後再試'));
     };
@@ -161,7 +173,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
             const at = picking?.replace ?? null;
             const leaf = newLeaf(kind, at ?? nextLeafId(f.leaves));
             const next = { ...f, leaves: at ? f.leaves.map(l => (l.id === at ? leaf : l)) : [...f.leaves, leaf] };
-            return contract ? fillDefaultPrices(next, contract, last, condNow()) : next;
+            return contract ? fillDefaultPrices(next, contract, known, condNow()) : next;
         });
         setPicking(null);
     };
@@ -171,17 +183,19 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
                 if (l.id !== id) return l;
                 // 停損改停利（或反過來）：原本的價格一定不對，重新帶入
                 const flip = f.purpose === 'exit' && l.kind === 'price' && p.mode !== undefined && p.mode !== l.f.mode;
-                return { ...l, f: { ...l.f, ...p, ...(flip ? { price: '' } : {}) } };
+                const priced = flip ? undefined : p.price !== undefined ? true as const : l.priced;
+                return { ...l, priced, f: { ...l.f, ...p, ...(flip ? { price: '' } : {}) } };
             }),
         };
-        return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, last, condNow()) : next;
+        return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, known, condNow()) : next;
     });
 
     if (armed) return <Armed planId={armed} snapshot={snapshot} edit={request.edit !== undefined} titleRef={titleRef} />;
 
     const idle = status.pausedAll.on ? '目前全部暫停中：啟用後不會開始監看，要到條件單清單按「恢復全部」。'
         : !engineReady(status) ? '伺服器尚未就緒：啟用後要等它就緒才會開始監看。' : null;
-    const notes = hints(form, current, ctx);
+    // 全部可賣的「大約 N 元」由可賣張數算出：遮蔽金額時一起略過
+    const notes = hints(form, current, privMoney ? { ...ctx, closableLots: null } : ctx);
     const today = taipeiDate(ctx.now);
     const days = { min: today, max: addDays(today, status.limits?.validityDays ?? 30) };
     const modes = priceModes(!sell);
@@ -271,7 +285,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
                         </Field>
                     )}
                     {sell && (
-                        <Field label='賣多少' problem={problems.all} hint={closableNow === null ? '正在讀取可賣張數…' : closableNow.lots === null ? '目前讀不到可賣張數，會在送出前再確認。' : `目前可賣 ${fmtInt(closableNow.lots)} 張${closableNow.odd > 0 ? `；另有 ${closableNow.odd} 股零股不會賣出` : ''}`}>
+                        <Field label='賣多少' problem={problems.all} hint={closableHint}>
                             {() => <Segmented items={[{ value: 'all', label: '全部可賣的' }, { value: 'some', label: '指定張數' }]} value={form.all ? 'all' : 'some'} onChange={v => patch({ all: v === 'all' })} semantics='toggle' ariaLabel='賣多少' testId='cond-all' />}
                         </Field>
                     )}

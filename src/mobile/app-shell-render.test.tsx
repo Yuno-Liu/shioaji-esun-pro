@@ -24,10 +24,15 @@ const m = vi.hoisted(() => {
         get: () => store.state,
         publish(next: Partial<State>) { store.state = { ...store.state, ...next }; listeners.forEach(l => l()); },
     };
-    return { store, renders: { page: 0, statusBar: 0 }, reportDailyPnl: vi.fn() };
+    return { store, renders: { page: 0, statusBar: 0, tabBar: 0 }, reportDailyPnl: vi.fn() };
 });
 
 vi.mock('../lib/stream', () => ({ ensureStream: () => undefined }));
+// 分頁列每次重繪都會讀一次上次的市場分段
+vi.mock('./lib/hash-router', async importOriginal => ({
+    ...await importOriginal<object>(),
+    lastMarketSegment: () => { m.renders.tabBar++; return 'flow'; },
+}));
 vi.mock('../lib/risk', () => ({ reportDailyPnl: m.reportDailyPnl }));
 vi.mock('../lib/trading-state', async () => {
     const { useSyncExternalStore } = await import('react');
@@ -62,6 +67,7 @@ vi.mock('./lib/resume-gate-runtime', () => ({ startResumeGate: () => () => undef
 vi.mock('./lib/watchlist-context', () => ({ WatchlistProvider: ({ children }: { children?: unknown }) => children }));
 
 import { MobileShell } from './app';
+import { CHECK_INTERVAL_MS, resetAppUpdateForTest } from './lib/app-update';
 import { resetMobileUiForTest } from './lib/mobile-store';
 import { resetSheetStackForTest } from './lib/sheet-stack';
 
@@ -76,6 +82,7 @@ beforeEach(() => {
     resetSheetStackForTest();
     m.renders.page = 0;
     m.renders.statusBar = 0;
+    m.renders.tabBar = 0;
     m.reportDailyPnl.mockClear();
 });
 afterEach(async () => {
@@ -87,7 +94,7 @@ afterEach(async () => {
 });
 
 describe('殼層重繪範圍', () => {
-    it('交易狀態發布 3 次（只換 positions）：目前頁面與狀態列不重繪；風控損益餵送仍跟著更新；分頁列徽章仍即時', async () => {
+    it('交易狀態發布 3 次（只換 positions）：目前頁面、狀態列與分頁列不重繪；風控損益餵送仍跟著更新；分頁列徽章仍即時', async () => {
         await act(async () => { view = create(createElement(MobileShell)); });
         await act(async () => { await vi.advanceTimersByTimeAsync(0); });
         expect(view!.root.findAll(n => n.props['data-testid'] === 'orders-page')).toHaveLength(1);
@@ -99,6 +106,8 @@ describe('殼層重繪範圍', () => {
 
         // 修正前（殼層根元件訂閱交易狀態）：頁面 +3、狀態列 +3；修正後皆 +0
         expect({ page: m.renders.page - before.page, statusBar: m.renders.statusBar - before.statusBar }).toEqual({ page: 0, statusBar: 0 });
+        expect(before.tabBar).toBeGreaterThan(0);
+        expect(m.renders.tabBar).toBe(before.tabBar);
         expect(m.reportDailyPnl).toHaveBeenLastCalledWith(300, true);
 
         // TabBar 自己訂閱：未成交徽章仍會即時更新
@@ -106,4 +115,18 @@ describe('殼層重繪範圍', () => {
         expect(view!.root.findAll(n => n.props['data-testid'] === 'tab-badge' && typeof n.type === 'string')).toHaveLength(1);
         expect(m.renders.page - before.page).toBe(0);
     });
+});
+
+it('殼層有掛新版提示：偵測到新版時出現在底部配件槽', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector: () => ({ getAttribute: () => '/mobile-old.js' }), getElementById: () => null });
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<script type="module" src="/mobile-new.js"></script>')));
+    resetAppUpdateForTest();
+    m.store.publish({ queries: { orders: { needsReconcile: false, reasons: [] }, positions: { updatedAt: 1 } } as never });
+    await act(async () => { view = create(createElement(MobileShell)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS); });
+    const slot = view!.root.findAll(n => n.props['data-testid'] === 'shell-accessory-slot' && typeof n.type === 'string')[0]!;
+    expect(slot.findAll(n => n.props['data-testid'] === 'update-prompt' && typeof n.type === 'string')).toHaveLength(1);
+    resetAppUpdateForTest();
 });

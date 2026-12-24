@@ -4,13 +4,22 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ status: vi.fn(), plans: vi.fn(), closable: vi.fn(), createDraft: vi.fn(), arm: vi.fn() }));
-const m = vi.hoisted(() => ({ pin: vi.fn(), navigate: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
+const m = vi.hoisted(() => ({ tradeOld: false, live: { snapshot: undefined as { close: number } | undefined, loading: false }, pin: vi.fn(), navigate: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
+vi.mock('../../../lib/trading-state', () => ({}));
 vi.mock('../../../cond/client/api', async original => ({ ...await original<typeof import('../../../cond/client/api')>(), condApi: api }));
 vi.mock('../../../cond/client/pin-quotes', () => ({ pinPlanQuotes: m.pin }));
 vi.mock('../../lib/hash-router', async original => ({ ...await original<typeof import('../../lib/hash-router')>(), navigate: m.navigate }));
 vi.mock('../../../hooks/use-stream', () => ({
-    useQuote: (code: string | null) => (code ? { tick: { close: '1000', high: '1010', low: '990', total_volume: 12345 }, bidask: { bid_price: ['995'], bid_volume: [300], ask_price: ['1000'], ask_volume: [150] } } : undefined),
+    useQuote: (code: string | null) => (code ? { tick: { close: '1000', high: '1010', low: '990', total_volume: 12345 } } : undefined),
 }));
+vi.mock('../../hooks/use-paced-quote', async original => {
+    const { useQuote } = await import('../../../hooks/use-stream');
+    // 五檔只從這裡來：訂閱中斷過的舊五檔由它濾掉
+    const usePacedQuote = (code: string | null) => (code ? { ...useQuote(code), bidask: { bid_price: ['995'], bid_volume: [300], ask_price: ['1000'], ask_volume: [150] }, ...(m.tradeOld ? { tradeOld: true } : {}) } : undefined);
+    return { ...await original<typeof import('../../hooks/use-paced-quote')>(), usePacedQuote };
+});
+// 何時重讀見 hooks/use-ticket-continuity.test.ts
+vi.mock('../../hooks/use-live-snapshot', () => ({ useLiveSnapshot: (_c: unknown, needed: boolean) => (needed ? m.live : { snapshot: undefined, loading: false }) }));
 vi.mock('../../../lib/contracts-cache', async () => {
     const { INFO } = await import('./cond-test-data');
     return { useContract: (code: string | null) => (code ? INFO : undefined), ensureContract: async () => INFO };
@@ -30,7 +39,9 @@ vi.mock('../depth-ladder', async original => ({
 import { noteEngineContact, resetEngineLinkForTest } from '../../../cond/client/engine-link';
 import { resetCondStoreForTest } from '../../../cond/client/store';
 import { FIRST_BATCH_FEATURES, type EngineStatus, type PlanInput, type PlanView } from '../../../cond/core/model';
+import { setPrivacyMoney } from '../../../lib/privacy';
 import { closeCondWizard, getCondWizardRequest, openCondWizard, resetCondLinkForTest, useCondWizardRequest, type CondWizardRequest } from './cond-link';
+import { anyUnsettled } from '../../lib/unsettled';
 import { fail, NOW, ok, plan, preview, REF, rejected, status, unknownOutcome, unreachable, view } from './cond-test-data';
 import { CondWizardSheet } from './cond-wizard-sheet';
 
@@ -64,6 +75,8 @@ beforeEach(() => {
     engine = { status: status(), plans: [] };
     for (const f of Object.values(api)) f.mockReset();
     m.pin.mockReset();
+    m.tradeOld = false;
+    m.live = { snapshot: undefined, loading: false };
     m.navigate.mockReset();
     api.status.mockImplementation(async () => ok(engine.status));
     api.plans.mockImplementation(async () => ok({ rev: engine.status.rev, plans: engine.plans }));
@@ -76,6 +89,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => tree?.unmount());
     tree = undefined;
+    setPrivacyMoney(false);
     resetCondStoreForTest();
     resetCondLinkForTest();
     vi.useRealTimers();
@@ -83,6 +97,21 @@ afterEach(async () => {
 });
 
 describe('流程', () => {
+    it('遮蔽金額：填寫時不顯示可賣張數（說明與錯誤都是）；啟用前的預覽全部照實顯示', async () => {
+        setPrivacyMoney(true);
+        api.closable.mockResolvedValue(ok({ ...preview().closable!, held: 47_030, available: 47_000, oddShares: 30 }));
+        await start();
+        await click('cond-next');
+        expect(text(one('cond-wizard'))).toContain('目前可賣 ••••• 張，預覽時會顯示');
+        expect(text(one('cond-wizard'))).not.toMatch(/47|30 股|大約/);
+        await toPreview();
+        const last = text(one('cond-wizard'));
+        expect(text(one('cond-worst'))).toBe('2,700,000 元');
+        expect(last).toContain('3 張');
+        expect(last).not.toContain('•••••');
+        expect(all('cond-arm-slide-handle')).toHaveLength(1);
+    });
+
     it('持倉帶入：從條件開始，預設停損到價、全部可賣、市價；滑動前不啟用', async () => {
         await start();
         expect(step()).toBe('rules');
@@ -110,6 +139,54 @@ describe('流程', () => {
         await click('cond-armed-view');
         expect(m.navigate).toHaveBeenCalledWith({ name: 'orders', view: 'conditional' });
         expect(getCondWizardRequest()).toBeNull();
+    });
+
+    it('成交之後訂閱中斷過：不帶舊價也不帶參考價，重讀的快照到了才帶入；自己填的不蓋掉', async () => {
+        m.tradeOld = true;
+        m.live = { snapshot: undefined, loading: true };
+        const reload = async (close: number) => {
+            m.live = { snapshot: { close }, loading: false };
+            await act(async () => { tree!.update(createElement(Host)); });
+        };
+        await start();
+        expect(one('cond-c1-price').props.value).toBe('');
+        expect(all('cond-c1-current')).toHaveLength(0);
+        expect(one('cond-next').props.disabled).toBe(true);
+        await reload(1040);
+        expect(one('cond-c1-price').props.value).toBe('988'); // 1040 的 95%
+        await act(async () => { tree!.unmount(); });
+        m.live = { snapshot: undefined, loading: true };
+        await start();
+        await type('cond-c1-price', '960');
+        await reload(1040);
+        expect(one('cond-c1-price').props.value).toBe('960');
+    });
+
+    it('使用者清空的價格，重新連線後不補回；停損改停利、換商品才重新帶入', async () => {
+        const reconnect = async () => {
+            for (const live of [{ snapshot: undefined, loading: true }, { snapshot: { close: 1040 }, loading: false }]) {
+                m.tradeOld = true;
+                m.live = live;
+                await act(async () => { tree!.update(createElement(Host)); });
+            }
+        };
+        await start();
+        expect(one('cond-c1-price').props.value).toBe('950');
+        await type('cond-c1-price', '');
+        await reconnect();
+        expect(one('cond-c1-price').props.value).toBe('');
+        await click('cond-c1-mode-touchGte');
+        expect(one('cond-c1-price').props.value).toBe('1090'); // 1040 的 105%，貼齊 5 元一檔
+        await type('cond-c1-price', '');
+        await reconnect();
+        expect(one('cond-c1-price').props.value).toBe('');
+        await click('cond-prev');
+        await act(async () => { tree!.root.findAll(n => n.type === 'button' && text(n) === '更換')[0]!.props.onClick(); });
+        await type('cond-search', '2330');
+        await click('cond-search-result');
+        await reconnect();
+        await click('cond-next');
+        expect(one('cond-c1-price').props.value).toBe('1090');
     });
 
     it('從空白開始：搜尋選股票（期貨不能選）、選目的才能往下；切換停利會重帶價格', async () => {
@@ -356,11 +433,13 @@ describe('啟用', () => {
         await slide();
         expect(text(one('cond-preview-note'))).toContain('請先不要重複操作');
         expect(slideOff()).toBe(true);
+        expect(anyUnsettled()).toBe(true);
         await flush(20_000);
         expect(api.arm).toHaveBeenCalledTimes(1);
         api.status.mockImplementation(async () => ok(engine.status));
         await click('cond-preview-recheck');
         expect(text(one('cond-preview-note'))).toContain('還沒有啟用');
+        expect(anyUnsettled()).toBe(false);
         expect(api.arm).toHaveBeenCalledTimes(1);
         await slide();
         expect(api.arm).toHaveBeenCalledTimes(2);

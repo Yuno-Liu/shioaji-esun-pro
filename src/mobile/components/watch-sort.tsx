@@ -1,6 +1,6 @@
 // src/mobile/components/watch-sort.tsx — 自選清單的排序鍵（延遲載入；lib/deferred-modules.ts loadWatchSort；設計規格 §7.2）
 //
-// - 放在清單表頭（名稱｜排序｜指標切換｜編輯）；點按開選項面板：自訂順序（只有自己的清單）、股票代號、股價、漲幅%、漲跌。
+// - 放在清單表頭（名稱｜排序｜指標切換｜編輯）；點按開選項面板：自訂順序（只有自己的清單）、股票代號、股價、漲幅%、漲跌、成交量、成交值、振幅。
 //   點目前的選項＝反向（自訂順序除外）；選了就關閉面板。偏好依清單 id 存在這台裝置（lib/watch-sort.ts）。
 // - 只是檢視排序：把排好的代碼順序交給 onOrder（自訂順序時 null），**從不寫回伺服器清單**；編輯模式由自選頁隱藏本元件、顯示伺服器順序。
 // - 股價類排序：開啟清單（或選了這個排序）時取一次批次快照當排序依據，表頭第二行顯示「排序依據 HH:MM:SS」與［⟳］
@@ -139,6 +139,9 @@ const WATCH_SORT_FOOTER = '排序只改變這台裝置上的顯示順序，不�
 /** 清單含美股時加在說明後面 */
 export const WATCH_SORT_US_NOTE = '美股以美元價格排序，不換匯。';
 
+/** 成交量、成交值的分組說明（所有清單都加） */
+export const WATCH_SORT_UNIT_NOTE = '成交量與成交值的單位或幣別不同，股票、期權、美股分開排；沒有資料的排最後。';
+
 /** 換清單時整個重新建立（偏好、排序依據都依清單 id） */
 export function WatchSort(props: WatchSortProps) {
     return <WatchSortInner key={props.listId} {...props} />;
@@ -200,7 +203,7 @@ function WatchSortInner({ listId, fixed = false, items, onOrder, basis, manualLa
             )}
             <BottomSheet open={open} onClose={() => setOpen(false)} title='排序' testId='watch-sort-sheet'>
                 <div className={styles.sheetBody}>
-                    <GroupedSection footer={items.some(i => i.contract.region === 'US') ? `${footer}${WATCH_SORT_US_NOTE}` : footer}>
+                    <GroupedSection footer={`${footer}${WATCH_SORT_UNIT_NOTE}${items.some(i => i.contract.region === 'US') ? WATCH_SORT_US_NOTE : ''}`}>
                         {sortKeys(fixed).map(key => {
                             const active = key === pref.key;
                             const nextDir = active && key !== 'manual' ? nextSortPref(pref, key) : null;

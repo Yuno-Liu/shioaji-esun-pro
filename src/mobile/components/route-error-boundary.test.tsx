@@ -3,7 +3,8 @@
 import { createElement, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MODULE_LOAD_ERROR_TEXT, ModuleErrorBoundary, ModuleLoadError, retryableLazy } from './route-error-boundary';
+import { ERROR_RECORD_KEY } from '../lib/error-record';
+import { MODULE_LOAD_ERROR_TEXT, ModuleErrorBoundary, ModuleLoadError, RENDER_ERROR_TEXT, retryableLazy } from './route-error-boundary';
 
 let view: ReactTestRenderer | undefined;
 
@@ -92,6 +93,29 @@ describe('retryableLazy + ModuleErrorBoundary', () => {
         expect(reload).not.toHaveBeenCalled();
         await act(async () => { byTestId('load-error-reload')[0]!.props.onClick(); });
         expect(reload).toHaveBeenCalledOnce();
+    });
+
+    it('畫面本身出錯：不說是網路問題、馬上有重新整理、留下遮過的紀錄；載入失敗則標為 load', async () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
+        const reload = vi.fn();
+        vi.stubGlobal('location', { reload });
+        const Broken = retryableLazy<{ label: string }>(() => Promise.resolve(() => { throw new Error('帳號 0123456 格式不對'); }));
+        await act(async () => { view = create(tree(Broken, () => Broken.reset())); });
+        await flush();
+        expect(out()).toContain(RENDER_ERROR_TEXT);
+        expect(out()).not.toContain('網路');
+        expect(byTestId('load-error-retry')).toHaveLength(1);
+        await act(async () => { byTestId('load-error-reload')[0]!.props.onClick(); });
+        expect(reload).toHaveBeenCalledOnce();
+        const saved = () => JSON.parse(store.get(ERROR_RECORD_KEY)!) as { where: string; text: string }[];
+        expect(saved().at(-1)).toMatchObject({ where: 'render', text: 'Error: 帳號 *** 格式不對' });
+
+        await act(async () => view!.unmount());
+        const Missing = retryableLazy(controllableLoader().load);
+        await act(async () => { view = create(tree(Missing, () => Missing.reset())); });
+        await flush();
+        expect(saved().at(-1)).toMatchObject({ where: 'load' });
     });
 
     it('reset() is a no-op unless the last load failed (prefetch/in-flight loads are not restarted)', async () => {

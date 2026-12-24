@@ -11,6 +11,8 @@
 // - 改價／減量／刪單：只關閉本面板並以 openOrderAction(id, kind) 開啟既有的委託操作面板，
 //   顯示規則（orderActionAvailability）、閘門與滑動確認全部沿用 order-action-sheet.tsx，這裡不呼叫任何 lib 交易函式。
 //   其他通路的委託（isSharedOrder）不提供動作，顯示 SHARED_ORDER_REASON。
+// - 遮蔽金額：所有數量與券商訊息裡的數量以 ••••• 顯示；改價、減量、刪單在委託操作面板確認，那裡照實顯示。
+//   可以釋放的委託（結果未確認）例外，照實顯示：使用者要拿數量到券商核對是哪一筆。
 // - 「我已核對，釋放股數」（買單「不再計入」）：canReleaseOrder(trade) 時才在欄位上方出現（與 footer 的刪單隔開）；
 //   兩段確認同桌面 ReleaseOrderButton。只呼叫 releaseUnconfirmedOrder（本機可賣股數計算），不送出也不刪除委託。
 // - 版面（設計規格 §7.6）：large 面板；標頭（方向膠囊、商品＝名稱為主代碼為次、狀態；標題「委託明細 名稱 代碼」）＋GroupedSection 欄位＋成交時間軸（圓點＋細線，純 CSS）；
@@ -18,13 +20,14 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useEsunOrderMeta } from '../../lib/esun/account-details';
-import { usePrivacyMode } from '../../lib/privacy';
+import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
 import { bookNo, isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../lib/shared-order';
 import { canReleaseOrder, releaseUnconfirmedOrder, useTradingState } from '../../lib/trading-state';
 import type { AccountedTrade, Trade } from '../../lib/types/order';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { instrumentText } from '../lib/contract-names';
+import { maskBrokerMessage } from '../lib/mask-quantity';
 import { openOrderAction, type OrderActionKind } from '../lib/mobile-store';
 import { dealFillTs, dealTimeline, esunCancellableText, fillProgress, isAggregateDeal, lastDealFillTs, missingDealQuantity } from '../lib/order-fills';
 import * as styles from '../styles/orders.css';
@@ -125,6 +128,8 @@ function DetailBody({ trade, working, releasable, onClose }: {
 }) {
     const meta = useEsunOrderMeta(trade);
     const priv = usePrivacyMode();
+    const privMoney = usePrivacyMoney() && releasable === null; // 等使用者核對的委託照實顯示
+    const qty = (n: number) => maskMoney(fmtInt(n), privMoney);
     const account = tradeAccountOf(trade);
     const route = useRowRoute(account); // 該筆委託帳戶自己的環境
     const unit = orderUnitOf(trade);
@@ -168,15 +173,15 @@ function DetailBody({ trade, working, releasable, onClose }: {
             <GroupedSection header='委託'>
                 {field('類別', <OrderBadges trade={trade} />)}
                 {field('委託價', <>{orderPriceText(trade)}{modified ? `（原 ${fmtPrice(trade.order.price)}）` : ''}</>, 'detail-price')}
-                {field('原始委託', `${fmtInt(progress.original)} ${unit}`, 'detail-original')}
-                {field('已成交', `${fmtInt(progress.filled)} ${unit}`, 'detail-filled')}
-                {field('已取消', `${fmtInt(progress.cancelled)} ${unit}`, 'detail-cancelled')}
-                {field('剩餘', `${fmtInt(remaining)} ${unit}`, 'detail-remaining')}
+                {field('原始委託', `${qty(progress.original)} ${unit}`, 'detail-original')}
+                {field('已成交', `${qty(progress.filled)} ${unit}`, 'detail-filled')}
+                {field('已取消', `${qty(progress.cancelled)} ${unit}`, 'detail-cancelled')}
+                {field('剩餘', `${qty(remaining)} ${unit}`, 'detail-remaining')}
                 {field('成交均價', avg ?? '—', 'detail-avg')}
                 {field('成交進度', (
                     <span className={styles.detailProgress}>
-                        <FillBar trade={trade} />
-                        <span className={styles.sub}>{fmtInt(progress.filled)}／{fmtInt(progress.effective)} {unit}</span>
+                        <FillBar trade={trade} mask={privMoney} />
+                        <span className={styles.sub}>{qty(progress.filled)}／{qty(progress.effective)} {unit}</span>
                     </span>
                 ))}
             </GroupedSection>
@@ -187,7 +192,7 @@ function DetailBody({ trade, working, releasable, onClose }: {
                 {field('最後成交', lastDealText, 'detail-last-deal')}
                 {field('書號', bookNo(trade.order) || '—', 'detail-ordno')}
                 {field('序號', trade.order.seqno || '—', 'detail-seqno')}
-                {message && field('訊息', <span className={styles.msg}>{message}</span>, 'detail-msg')}
+                {message && field('訊息', <span className={styles.msg}>{maskBrokerMessage(message, privMoney)}</span>, 'detail-msg')}
             </GroupedSection>
 
             {meta && (
@@ -202,7 +207,7 @@ function DetailBody({ trade, working, releasable, onClose }: {
                 <ol className={styles.timeline} data-testid='detail-timeline'>
                     <li className={styles.timelineItem}>
                         <span className={styles.timelineTime}>{orderTime || '—'}</span>
-                        <span>委託 {orderPriceText(trade)} × {fmtInt(progress.original)} {unit}</span>
+                        <span>委託 {orderPriceText(trade)} × {qty(progress.original)} {unit}</span>
                     </li>
                     {timeline.map((d, i) => {
                         const aggregate = isAggregateDeal(trade, d);
@@ -210,7 +215,7 @@ function DetailBody({ trade, working, releasable, onClose }: {
                         return (
                             <li key={`${d.seq}|${i}`} className={styles.timelineItem} data-testid='detail-deal'>
                                 <span className={styles.timelineTime}>{ts > 0 ? orderTimeText(ts) || '—' : '—'}</span>
-                                <span>成交 {fmtPrice(d.price)} × {fmtInt(d.quantity)} {unit}</span>
+                                <span>成交 {fmtPrice(d.price)} × {qty(d.quantity)} {unit}</span>
                                 {aggregate
                                     ? <span className={styles.sub}>（彙總，無逐筆時間）</span>
                                     : ts <= 0 && <span className={styles.sub}>（券商未提供成交時間）</span>}
@@ -224,7 +229,7 @@ function DetailBody({ trade, working, releasable, onClose }: {
             )}
             {timeline.length === 0 && missing === 0 && <p className={styles.sheetNote} data-testid='detail-no-deals'>{ORDER_DETAIL_TEXT.noDeals}</p>}
             {missing > 0 && (
-                <p className={styles.sheetNote} data-testid='detail-missing'>另有 {fmtInt(missing)} {unit} 成交，券商未提供逐筆明細</p>
+                <p className={styles.sheetNote} data-testid='detail-missing'>另有 {qty(missing)} {unit} 成交，券商未提供逐筆明細</p>
             )}
 
             {/* 改價／減量／刪單：只關閉本面板並開委託操作面板（滑動確認在該面板內），這裡不呼叫任何 lib 交易函式 */}

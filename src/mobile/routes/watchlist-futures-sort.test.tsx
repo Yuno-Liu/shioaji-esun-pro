@@ -215,7 +215,7 @@ describe('自己的清單排序', () => {
         const sheet = view!.root.findAll(n => n.type === BottomSheet && n.props.testId === 'watch-sort-sheet')[0]!;
         expect(sheet.props.open).toBe(true);
         const keys = sheet.findAll(n => typeof n.type === 'string' && String(n.props['data-testid'] ?? '').startsWith('watch-sort-option-')).map(n => n.props['data-testid']);
-        expect(keys).toEqual(['manual', 'code', 'price', 'pct', 'chg'].map(k => `watch-sort-option-${k}`));
+        expect(keys).toEqual(['manual', 'code', 'price', 'pct', 'chg', 'volume', 'amount', 'amp'].map(k => `watch-sort-option-${k}`));
         await option('price');
         await settle();
         expect(m.fetchSnapshots).toHaveBeenCalledTimes(1);

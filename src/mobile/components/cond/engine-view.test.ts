@@ -15,6 +15,10 @@ describe('連不到伺服器', () => {
         expect(engineNotes(down, NOW)).toEqual([expect.objectContaining({ key: 'unreachable', title: expect.stringContaining('目前狀態未知'), body: expect.stringContaining('不是現在的狀態') })]);
         expect(createProblem(down)).toContain('狀態未知');
     });
+    it('讀到內容的時間：今天只寫時間，不是今天（台北）就加上日期', () => {
+        expect(engineNotes(down, NOW + 3600_000)[0]!.body).toContain('下面是 10:00 讀到的內容');
+        expect(engineNotes(down, NOW + 24 * 3600_000)[0]!.body).toContain('下面是 12/23 10:00 讀到的內容');
+    });
     it('舊狀態是全部暫停或測試中時，也不沿用', () => {
         expect(keys({ ...down, status: status({ send: 'off', pausedAll: { on: true, reason: 'userPaused', at: NOW } }) })).toEqual(['unreachable']);
     });
@@ -70,6 +74,12 @@ describe('伺服器回報的狀態', () => {
         expect(createProblem(full)).toContain('上限');
         expect(createProblem(full, true)).toBeNull();
         expect(keys(snap({ status: status({ safeMode: true }) }))).toEqual(['safeMode']);
+        // 要告訴使用者怎麼恢復，而且不可刪除紀錄
+        const body = engineNotes(snap({ status: status({ safeMode: true }) }), NOW)[0]!.body;
+        expect(body).toContain('docker compose restart cond-engine');
+        expect(body).toContain('不要刪除');
+        // 已送出的委託可能還有效：沒先查就手動下單會重複賣出
+        expect(body).toContain('手動下單前請先到券商查今天的委託與成交');
         expect(keys(snap({ status: status({ exposure: { bind: 'loopback', basicAuth: false, serverNames: true, writable: true } }) }))).toEqual(['shared']);
     });
 });

@@ -37,6 +37,21 @@ const rowDivider = (selector: string) => ({
     },
 });
 
+// ---- 頁首（標題＋遮蔽金額鍵） ----
+
+export const pageHead = style({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    minHeight: TOUCH_MIN,
+    margin: `0 0 ${SPACE.s2}`,
+});
+
+export const pageHeadTitle = style({
+    margin: 0,
+    ...TEXT.pageTitle,
+});
+
 // ---- 區塊（GroupedSection 外觀） ----
 
 export const card = style({

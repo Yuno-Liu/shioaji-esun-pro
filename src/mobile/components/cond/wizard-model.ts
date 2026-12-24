@@ -22,6 +22,8 @@ export interface LeafForm {
     kind: BatchKind;
     f: Record<string, string>;
     latchSec?: number;
+    /** 價格已經自動帶入過或使用者改過：之後不再自動帶入（清空的也不補） */
+    priced?: true;
 }
 export type PriceMode = 'market' | 'offset' | 'fixed' | 'limit';
 type OffsetBase = Extract<PriceSpec, { kind: 'limitOffset' }>['base'];
@@ -256,18 +258,19 @@ export function newForm(purpose: Purpose, now: number, seed: Partial<WizardForm>
     };
 }
 
-/** 還沒填價格的欄位帶入預設：停損低 5%、停利高 5%，其他用目前價 */
-export function fillDefaultPrices(form: WizardForm, contract: ContractInfo, last: number | null, now: number): WizardForm {
-    const base = last ?? (contract.reference > 0 ? contract.reference : null);
+/** 還沒填價格的欄位帶入預設，每個條件只帶一次（priced）：停損低 5%、停利高 5%，其他用目前價。last：null＝沒有成交，用參考價；undefined＝還不知道目前價，先不帶 */
+export function fillDefaultPrices(form: WizardForm, contract: ContractInfo, last: number | null | undefined, now: number): WizardForm {
+    const base = last === undefined ? null : last ?? (contract.reference > 0 ? contract.reference : null);
     const factor = (l: LeafForm) => (form.purpose === 'exit' && l.kind === 'price' ? (l.f.mode === 'touchGte' ? 1.05 : 0.95) : 1);
     let changed = false;
     const leaves = form.leaves.map(l => {
         const f = { ...l.f };
-        if (base !== null && 'price' in f && !f.price) f.price = String(snapPrice(contract, base * factor(l)));
+        const fill = base !== null && 'price' in f && !f.price && !l.priced;
+        if (fill) f.price = String(snapPrice(contract, base * factor(l)));
         if (l.kind === 'atTime' && !f.date) f.date = defaultDay(now).date;
         if (f.price === l.f.price && f.date === l.f.date) return l;
         changed = true;
-        return { ...l, f };
+        return { ...l, f, ...(fill ? { priced: true as const } : {}) };
     });
     return changed ? { ...form, leaves } : form;
 }
@@ -393,7 +396,7 @@ export function stepProblems(form: WizardForm, step: Step, ctx: CheckContext): P
             const max = ctx.limits?.lotsPerOrder ?? null;
             if (n === null || !Number.isInteger(n) || n < 1) out.lots = '請輸入 1 以上的整數';
             else if (max !== null && n > max) out.lots = `一次最多 ${fmtInt(max)} 張`;
-            else if (form.side === 'Sell' && ctx.closableLots !== null && n > ctx.closableLots) out.lots = `目前可賣的只有 ${fmtInt(ctx.closableLots)} 張`;
+            else if (form.side === 'Sell' && ctx.closableLots !== null && n > ctx.closableLots) out.lots = '超過目前可賣的張數';
         }
         if (form.priceMode === 'offset') {
             const n = parseNumber(form.ticks);

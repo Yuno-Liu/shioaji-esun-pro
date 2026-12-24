@@ -2,6 +2,7 @@
 //
 // - searchProducts(query, 10)：輸入以 SEARCH_DEBOUNCE_MS debounce；新的輸入會 abort 前一次查詢（signal），
 //   晚到的舊結果不會蓋掉新結果（hooks/use-product-search.ts，與交易頁切換商品面板共用）。
+// - 還沒輸入時顯示「最近查看」（lib/recent-codes，本機紀錄；資料與列樣式同交易頁切換商品面板），點一列開交易頁，不發請求。
 // - 每筆結果可「加入自選」（由父層呼叫 useWatchlist().addSymbol）或直接開交易頁。
 // - 只做查詢與導覽，不會下單。
 // - 美股（輸入英文字母開頭時併入結果）：以商品鍵（product-key.ts suggestionKey：US:AAPL）判斷「已在自選」、開交易頁與記錄訊息；
@@ -10,11 +11,14 @@
 //   （代碼 headline＋名稱、第二行種類），列尾「加入自選／已在自選」與「交易」晶片（沿用 ui/chip.css 外觀，
 //   按鈕文字節點恰為標籤）。
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isUsIndexKey } from '../../lib/contract-key';
 import type { ProductSuggestion } from '../../lib/product-search';
-import { suggestionSubText, useProductSearch } from '../hooks/use-product-search';
-import { suggestionKey } from '../lib/product-key';
+import { securityTypeText, suggestionSubText, useProductSearch } from '../hooks/use-product-search';
+import { displayCode, isUsKey, suggestionKey } from '../lib/product-key';
+import { loadRecentCodes } from '../lib/recent-codes';
 import { focusRing, pressable, pressableRow } from '../styles/primitives.css';
+import * as sw from '../styles/trade-switch.css';
 import * as styles from '../styles/watchlist.css';
 import { chip } from '../ui/chip.css';
 import { InlineNote } from '../ui/inline-note';
@@ -41,6 +45,9 @@ export function SearchSheet({ open, onClose, watchedCodes, canAdd, onAdd, onOpen
     const { results, status } = useProductSearch(query, open);
     const [adding, setAdding] = useState<string | null>(null);
     const [messages, setMessages] = useState<Record<string, string>>({});
+    const recentTitle = useId();
+    // 開啟時讀一次
+    const recent = useMemo(() => (open ? loadRecentCodes() : []), [open]);
     const mounted = useRef(true);
     useEffect(() => () => { mounted.current = false; }, []);
 
@@ -88,6 +95,37 @@ export function SearchSheet({ open, onClose, watchedCodes, canAdd, onAdd, onOpen
                     data-testid='search-input'
                 />
             </div>
+            {!query.trim() && recent.length > 0 && (
+                <section aria-labelledby={recentTitle}>
+                    <h3 id={recentTitle} className={sw.sectionTitle}>最近查看</h3>
+                    <ul className={styles.resultList} data-testid='search-recent'>
+                        {recent.map(r => {
+                            const code = displayCode(r.code);
+                            return (
+                                <li key={r.code} className={styles.resultItem}>
+                                    <div className={styles.resultRow}>
+                                        <button
+                                            type='button'
+                                            className={`${styles.resultMain} ${pressableRow}`}
+                                            onClick={() => onOpenTrade(r.code)}
+                                            aria-label={`開啟 ${code}${r.name ? ` ${r.name}` : ''} 交易頁`}
+                                            data-testid='search-recent-item'
+                                        >
+                                            <span className={styles.rowTitleLine}>
+                                                <span className={styles.rowCode}>{code}</span>
+                                                {r.name && <span className={styles.resultName}>{r.name}</span>}
+                                            </span>
+                                            <span className={styles.rowSub}>
+                                                {isUsKey(r.code) ? (isUsIndexKey(r.code) ? '美股指數' : '美股') : securityTypeText(r.securityType)}
+                                            </span>
+                                        </button>
+                                    </div>
+                                </li>
+                            );
+                        })}
+                    </ul>
+                </section>
+            )}
             {status === 'loading' && <p className={styles.searchStatus} role='status'>搜尋中…</p>}
             {status === 'error' && <p className={styles.searchStatus} role='status'>搜尋失敗，請稍後再試。</p>}
             {status === 'done' && results.length === 0 && <p className={styles.searchStatus} role='status'>找不到符合的商品。</p>}

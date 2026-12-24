@@ -4,7 +4,8 @@
 import { useSyncExternalStore } from 'react';
 import { noteContractRefreshFailure } from './contract-refresh-log';
 import { limitsCurrent } from './limit-state';
-import { resolveContract } from './shioaji';
+import { shareReread } from './contract-reread';
+import { fetchContractInfo, resolveContract } from './shioaji';
 import { registerCodeAlias } from './stream';
 import { prefetchTickBands } from './tick-bands';
 import type { ContractInfo, SecurityType } from './types/contract';
@@ -67,8 +68,9 @@ function rememberContract(found: ContractInfo, requestedCode = found.code): Cont
     return contract;
 }
 
-async function resolveTypedContract(code: string, type?: SecurityType) {
-    const contract = await resolveContract(code, type);
+/** known（fork）：代碼與型別來自快取，不必先查識別資料，直接讀詳細資料；權證沒有這個端點，照原本查 */
+async function resolveTypedContract(code: string, type?: SecurityType, known = false) {
+    const contract = await (known && type && type !== 'WRT' ? fetchContractInfo : resolveContract)(code, type);
     if (type && contract.security_type !== type) {
         throw new Error(`商品 ${code} 的型別不是 ${type}，未使用此合約`);
     }
@@ -129,7 +131,13 @@ export async function refreshCachedContracts(
     const seq = ++refreshes;
     for (const key of targets.keys()) refreshSeq.set(key, seq);
 
-    const targetList = [...targets.values()];
+    // Fork：先登記整批，自選清單同時要重讀的同一檔就共用（contract-reread.ts）
+    const jobs = [...targets.values()].map(previous => {
+        let start!: (read: Promise<ContractInfo>) => void;
+        const read = new Promise<ContractInfo>(resolve => { start = resolve; });
+        shareReread(previous.code, previous.security_type, read);
+        return { previous, read, start };
+    });
     // 讀到一個就換一個：其中一個卡住，不會讓其他商品跟著用舊的漲跌停
     const apply = (previous: ContractInfo, result: PromiseSettledResult<ContractInfo>) => {
         if (result.status !== 'fulfilled') {
@@ -168,10 +176,11 @@ export async function refreshCachedContracts(
         emit();
     };
     // 看過整份選擇權表的視窗可能有幾百個商品：一次最多讀幾個
-    const queue = targetList.values();
-    await Promise.all(Array.from({ length: Math.min(REFRESH_AT_ONCE, targetList.length) }, async () => {
-        for (const previous of queue) {
-            const [result] = await Promise.allSettled([resolveTypedContract(previous.code, previous.security_type ?? undefined)]);
+    const queue = jobs.values();
+    await Promise.all(Array.from({ length: Math.min(REFRESH_AT_ONCE, jobs.length) }, async () => {
+        for (const { previous, read, start } of queue) {
+            start(resolveTypedContract(previous.code, previous.security_type ?? undefined, true));
+            const [result] = await Promise.allSettled([read]);
             apply(previous, result);
         }
     }));

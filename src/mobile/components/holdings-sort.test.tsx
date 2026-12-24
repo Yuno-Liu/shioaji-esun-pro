@@ -165,7 +165,7 @@ describe('持倉排序', () => {
         await press('watch-sort');
         expect(sortSheet().props.open).toBe(true);
         const options = sortSheet().findAll(n => typeof n.type === 'string' && String(n.props['data-testid'] ?? '').startsWith('watch-sort-option-'));
-        expect(options.map(n => n.props['data-testid'])).toEqual(['manual', 'code', 'price', 'pct', 'chg'].map(k => `watch-sort-option-${k}`));
+        expect(options.map(n => n.props['data-testid'])).toEqual(['manual', 'code', 'price', 'pct', 'chg', 'volume', 'amount', 'amp'].map(k => `watch-sort-option-${k}`));
         expect(textOf(options[0]!)).toContain('持倉順序');
         expect(textOf(options[0]!)).toContain('目前：持倉頁的順序');
         expect(textOf(sortSheet())).toContain('不會改動持倉');

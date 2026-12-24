@@ -3,8 +3,8 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo, SecurityType } from './types/contract';
 
-const mocks = vi.hoisted(() => ({ resolve: vi.fn(), alias: vi.fn(), bands: vi.fn() }));
-vi.mock('./shioaji', () => ({ resolveContract: mocks.resolve }));
+const mocks = vi.hoisted(() => ({ resolve: vi.fn(), info: vi.fn(), alias: vi.fn(), bands: vi.fn() }));
+vi.mock('./shioaji', () => ({ resolveContract: mocks.resolve, fetchContractInfo: mocks.info }));
 vi.mock('./stream', () => ({ registerCodeAlias: mocks.alias }));
 vi.mock('./tick-bands', () => ({ prefetchTickBands: mocks.bands }));
 let view: ReactTestRenderer | undefined;
@@ -20,6 +20,8 @@ function contract(code: string, type: SecurityType, patch: Partial<ContractInfo>
 beforeEach(() => {
     vi.resetModules();
     mocks.resolve.mockReset();
+    // 重讀只讀詳細資料；大部分測試不分兩個端點
+    mocks.info.mockReset().mockImplementation((...args: unknown[]) => mocks.resolve(...args));
     mocks.alias.mockReset();
     mocks.bands.mockReset();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -318,6 +320,19 @@ describe('重讀不能讓資料變少（#660）', () => {
         await new Promise(r => setTimeout(r, 0));
         expect(warn.mock.calls).toEqual([['[contracts] refresh failed: type=FUT status=500 error=Error']]);
         warn.mockRestore();
+    });
+
+    it('重讀已知的商品只讀一次詳細資料，不先查識別資料；權證沒有詳細資料端點，照原本查', async () => {
+        const api = await import('./contracts-cache');
+        api.primeContract(contract('2330', 'STK'));
+        api.primeContract(contract('TXFR1', 'FUT'));
+        api.primeContract(full);
+        mocks.info.mockReset().mockImplementation(async (code: string, type: SecurityType) => contract(code, type, { reference: 120 }));
+        mocks.resolve.mockResolvedValue({ ...bare });
+        await api.refreshCachedContracts();
+        expect(mocks.info.mock.calls).toEqual([['2330', 'STK'], ['TXFR1', 'FUT']]);
+        expect(mocks.resolve.mock.calls).toEqual([['03001P', 'WRT']]);
+        expect(api.getCachedContract('2330')!.reference).toBe(120);
     });
 
     it('一次最多同時讀 8 個', async () => {

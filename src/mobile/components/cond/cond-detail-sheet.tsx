@@ -4,6 +4,7 @@
 // - 一次只做一件事：按下操作後，頁尾換成那件事的說明與確認。會讓委託送出、刪除，或結案的動作一律滑動確認；
 //   暫停點一下就執行，取消條件要再按一次確定。
 // - 目前狀態未知時（連不到、太久沒更新）：停用恢復、確認送出、核對、刪單、修改；暫停與取消仍可按（減少風險，由伺服器決定）。
+// - 遮蔽金額：數量以 ••••• 顯示。按下操作、正在確認時（pending）整個面板照實顯示；結果不明、等使用者核對的委託也照實顯示。
 // - 結果不明的委託不會重送，由使用者核對後指定是哪一筆，或確認沒有送出。
 
 import { useEffect, useState } from 'react';
@@ -12,7 +13,9 @@ import { applyPlanView, condNow, refreshCond, type CondSnapshot } from '../../..
 import {
     PLAN_TRANSITIONS, type ApiResponse, type BrowserDigest, type ConfirmOffer, type OrderRow, type PlanView, type ReasonCode, type SendIntent,
 } from '../../../cond/core/model';
+import { usePrivacyMoney } from '../../../lib/privacy';
 import { formatRoute } from '../../lib/hash-router';
+import { maskBrokerMessage, maskQuantitiesIn } from '../../lib/mask-quantity';
 import { taipeiClock } from '../../lib/taipei-clock';
 import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
@@ -184,6 +187,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
     const action = useCondAction();
     const { detail, failure, reload } = useDetail(planId, snapshot.dataAt);
     const [pending, setPending] = useState<Pending | null>(null);
+    const mask = usePrivacyMoney() && pending === null;
     const listed = snapshot.plans?.find(v => v.plan.id === planId) ?? null;
     const view: PlanView | null = detail && (!listed || detail.plan.rev >= listed.plan.rev) ? detail : listed;
     const rev = view?.plan.rev;
@@ -225,7 +229,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
             {unknown && (
                 <InlineNote tone='danger' role='alert' testId='cond-detail-unknown' action={{ label: '重新讀取', onClick: () => { reload(); void refreshCond(); } }}>
                     {failure ? condFailureText(failure) : snapshot.failure ? condFailureText(snapshot.failure) : '正在更新，下面不是目前的狀態'}
-                    {snapshot.dataAt ? `。下面是 ${taipeiClock(snapshot.dataAt)} 之前讀到的內容。` : ''}
+                    {snapshot.dataAt ? `。下面是 ${whenText(snapshot.dataAt, now)} 之前讀到的內容。` : ''}
                 </InlineNote>
             )}
             <ActionNoteView action={action} />
@@ -246,7 +250,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
             )}
 
             <GroupedSection>
-                <p className={s.sentence}>{rulesText(plan.rule.all)}，就{plan.onFire === 'ask' ? '先問你，再' : ''}{sideQuantityText(plan.action)}</p>
+                <p className={s.sentence}>{rulesText(plan.rule.all)}，就{plan.onFire === 'ask' ? '先問你，再' : ''}{sideQuantityText(plan.action, mask)}</p>
                 <ValueRow label={unknown ? '上次讀到的狀態' : '狀態'} value={!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)} testId='cond-detail-status' />
                 {plan.reason && <p className={`${s.item} ${s.strong}`} data-testid='cond-detail-reason'>{reasonText(plan.reason)}</p>}
                 <ValueRow label='出價' value={actionPriceText(plan.action)} />
@@ -295,10 +299,11 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
                     <ul className={s.list}>
                         {intents.map(i => {
                             const last = lastCancel(cancels, i.key);
+                            const hide = mask && i.dispatch !== 'unknown';
                             return (
                                 <li key={i.key} className={s.item}>
-                                    <span className={s.strong}>{orderText(i.order)}</span>
-                                    <span className={s.sub}>{intentText(i)}{i.error ? `：${i.error.message}` : ''}</span>
+                                    <span className={s.strong}>{orderText(i.order, hide)}</span>
+                                    <span className={s.sub}>{intentText(i, hide)}{i.error ? `：${maskBrokerMessage(i.error.message, hide)}` : ''}</span>
                                     {last && !(last.status === 'confirmed' && i.progress.terminal) && <span className={s.strong} data-testid='cond-cancel-state'>{cancelText(last)}</span>}
                                     {canCancelIntent(i) && !cancelPending(last) && (
                                         <button type='button' className={s.button.danger} disabled={action.busy || unknown} onClick={() => setPending({ kind: 'cancelOrder', intent: i })} data-testid='cond-cancel-order'>刪單…</button>
@@ -341,7 +346,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
                 <GroupedSection header='歷程' testId='cond-detail-history'>
                     <ul className={s.list}>
                         {[...detail.history].sort((a, b) => b.seq - a.seq).map(h => (
-                            <li key={h.seq} className={s.item}><span className={s.sub}>{whenText(h.at, now)}</span><span className={s.strong}>{h.text}</span></li>
+                            <li key={h.seq} className={s.item}><span className={s.sub}>{whenText(h.at, now)}</span><span className={s.strong}>{maskQuantitiesIn(h.text, mask)}</span></li>
                         ))}
                     </ul>
                 </GroupedSection>

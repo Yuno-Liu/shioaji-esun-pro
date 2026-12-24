@@ -19,7 +19,7 @@ const m = vi.hoisted(() => ({
     updateQty: vi.fn(),
 }));
 
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }), getTradingState: () => ({ trades: h.trades }) }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: h.trades }), getTradingState: () => ({ trades: h.trades, loading: false, queries: { orders: { updatedAt: 1 } } }), subscribeTradingState: () => () => undefined }));
 // 送出後的結果確認見 order-amend-result.test.tsx；這裡一律不再發通知
 vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve('refused') }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: m.assertLive }));
@@ -38,7 +38,7 @@ vi.mock('../../lib/contracts-cache', () => ({
 vi.mock('../../lib/esun/account-details', () => ({
     useEsunOrderMeta: (t: { order: { id: string } } | null) => (t ? h.meta.get(t.order.id) ?? null : null),
 }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
+vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false, secretMoney: (t: string) => t }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('./route-badge', () => ({
     useOrderRoute: (a: { broker_id: string } | null) => (a ? { esun: false, broker: '永豐', simulation: false } : null),
@@ -67,8 +67,11 @@ import {
     priceProblem,
     qtyReduction,
 } from './order-action-sheet';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { SlideToConfirm } from './slide-to-confirm';
 
+/** 改價／減量都把送出前的檢查交給 lib */
+const gated = { beforeSend: expect.any(Function) };
 const sinopac = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
 const esun = { account_type: 'S', broker_id: '8840', account_id: '0099887' };
 
@@ -128,6 +131,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => view?.unmount());
     view = undefined;
+    resetUnsettledForTest();
     vi.unstubAllGlobals();
 });
 
@@ -232,7 +236,7 @@ describe('OrderActionSheet — 改價', () => {
         expect(m.updatePrice).not.toHaveBeenCalled();
         await confirm();
         expect(m.assertLive).toHaveBeenCalledTimes(1);
-        expect(m.updatePrice).toHaveBeenCalledWith('o1', 1085);
+        expect(m.updatePrice).toHaveBeenCalledWith('o1', 1085, gated);
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'info', title: '改價已送出' }));
         expect(getMobileUi().orderAction).toBeNull();
     });
@@ -259,6 +263,30 @@ describe('OrderActionSheet — 改價', () => {
         expect(getMobileUi().orderAction).not.toBeNull();
     });
 
+    it.each([
+        ['改價', 'price', 'order-action-price', '1085'],
+        ['減量', 'qty', 'order-action-qty', '2'],
+    ] as const)('%s 在 lib 等待期間切到背景或斷線：送出前一刻再檢查，不通過就不送', async (_label, kind, field, value) => {
+        let refused: unknown;
+        const call = kind === 'price' ? m.updatePrice : m.updateQty;
+        // lib：等待之後、送出前一刻呼叫 beforeSend；丟錯就以「確定未送出」結束
+        call.mockImplementation(async (_id: string, _value: number, opts: { beforeSend: () => void }) => {
+            opts.beforeSend(); // 狀態沒變時通過
+            setResumeGateForTest({ state: 'resyncing' });
+            try { opts.beforeSend(); } catch (e) { refused = e; }
+            setResumeGateForTest(null);
+            m.assertLive.mockImplementation(() => { throw notStarted('行情非 LIVE'); });
+            opts.beforeSend();
+            throw new Error('不該送到這裡');
+        });
+        await open('o1', kind);
+        await typeInto(field, value);
+        await confirm();
+        expect(refused).toMatchObject({ mutationNotStarted: true, message: expect.stringContaining('重新同步') });
+        expect(text(byTestId('order-action-feedback')[0]!)).toBe('未送出：行情非 LIVE');
+        expect(getMobileUi().orderAction).not.toBeNull();
+    });
+
     it('stale-data blocks until acknowledged, then passes assertResumeReady with allowStale', async () => {
         m.updatePrice.mockResolvedValue({});
         setResumeGateForTest({ state: 'stale-data', staleAcknowledged: false });
@@ -271,7 +299,7 @@ describe('OrderActionSheet — 改價', () => {
         await rerender();
         expect(slide()!.props.disabled).toBe(false);
         await confirm();
-        expect(m.updatePrice).toHaveBeenCalledWith('o1', 1085);
+        expect(m.updatePrice).toHaveBeenCalledWith('o1', 1085, gated);
     });
 
     it('keeps the sheet open with 未送出 when the lib reports mutationNotStarted', async () => {
@@ -349,6 +377,7 @@ describe('OrderActionSheet — 處理超過 20 秒（lib 改價／減量沒有�
             // 關閉面板（暗化幕／下拉／X 都是 onClose）
             await act(async () => { sheet().props.onClose(); });
             expect(getMobileUi().orderAction).toBeNull();
+            expect(anyUnsettled()).toBe(true); // 請求還在進行：不提示更新版本
             expect(byTestId('order-action-body')).toHaveLength(0);
             // 重新開啟同一筆：改價、減量停用並說明，刪單可用；面板本身可關閉
             await open('o1', 'menu');
@@ -390,7 +419,7 @@ describe('OrderActionSheet — 減量', () => {
         expect(byTestId('order-action-qty')[0]!.props.value).toBe('4');
         await typeInto('order-action-qty', '2');
         await confirm();
-        expect(m.updateQty).toHaveBeenCalledWith('o1', 3);
+        expect(m.updateQty).toHaveBeenCalledWith('o1', 3, gated);
         expect(m.notify).toHaveBeenCalledWith({ kind: 'err', title: '改量失敗或結果未知', body: 'timeout；請手動更新委託確認，勿自動重送' });
         expect(getMobileUi().orderAction).toBeNull();
         expect(m.updateQty).toHaveBeenCalledTimes(1);
@@ -403,7 +432,7 @@ describe('OrderActionSheet — 減量', () => {
         h.trades = [trade('o1', { status: { status: 'PartFilled', deal_quantity: 1 } })]; // 剩餘 5 → 4
         await rerender();
         await confirm();
-        expect(m.updateQty).toHaveBeenCalledWith('o1', 2);
+        expect(m.updateQty).toHaveBeenCalledWith('o1', 2, gated);
     });
 
     it('blocks 減量 while resyncing', async () => {

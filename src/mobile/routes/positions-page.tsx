@@ -1,6 +1,6 @@
 // src/mobile/routes/positions-page.tsx — 持倉（規格 §6.6）
 //
-// - 資料：useTradingState().positions（含帳戶；現價隨即時 tick 更新）；帳戶篩選「全部」或單一帳戶；
+// - 資料：usePacedTradingState().positions（含帳戶；現價與損益隨即時 tick 更新，每秒最多約 4 次；數量等其他改變立即顯示）；帳戶篩選「全部」或單一帳戶；
 //   市場分段「全部／股票／期貨／選擇權」（期權依商品 security_type；商品資料未載入時不歸類）；
 //   排序「券商順序／損益／報酬率／市值／代碼」；依帳戶分組並顯示小計（筆數、市值、損益）。
 //   queries.positions 的對帳原因 banner；「⟳」＝refreshTradingState('positions')，6 秒冷卻。
@@ -27,7 +27,7 @@
 //   現股空單（當沖先賣）＝Sell＋Cash＋daytradeShort，只在 contract.day_trade==='Yes' 時可用，否則停用並說明。
 //   下單面板以「目前選取的帳戶」下單，持倉帳戶不同時先確認切換帳戶；面板內仍需預覽並滑動確認才會送出。
 // - 看圖：navigate({ name: 'trade', code })。
-// - 版面（設計規格 §7.7，流程與 testid 不變）：分組型頁面；PageHeader「持倉」＋⟳；Segmented 市場、PopUpButton 帳戶與排序；
+// - 版面（設計規格 §7.7，流程與 testid 不變）：分組型頁面；PageHeader「持倉」＋遮蔽金額鍵＋⟳；Segmented 市場、PopUpButton 帳戶與排序；
 //   對帳／連線說明用 InlineNote；依帳戶分組（footnote 組標頭＋GroupedSection）；每筆：代碼名稱、條件小膠囊、
 //   「多／空 N 張」實心膠囊、損益 numMd；均價、現價、報酬率／昨餘、成本、市值 numSm；損益條 scaleX（中線為 0）；
 //   動作列［庫存明細］…［平倉］（中性外框，避免與新單買賣鍵混淆）［加碼］［看圖 ›］。
@@ -75,7 +75,7 @@ import { esunStockLegProblem } from '../../lib/order-route';
 import { creditExitLabel, stockExitFor, type CreditExitCond } from '../../lib/stock-exit-cond';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../../lib/trade';
 import { discountText, type TradingCostSettings } from '../../lib/trading-cost-settings';
-import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type TradingQueryStatus } from '../../lib/trading-state';
+import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, type TradingQueryStatus } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Action } from '../../lib/types/order';
 import type { Account, AccountedPosition, Position, StockPosition } from '../../lib/types/portfolio';
@@ -104,11 +104,13 @@ import {
     type PositionSortMode,
 } from '../components/position-metrics';
 import { PositionSummaryCard } from '../components/position-summary';
+import { PrivacyEyeButton } from '../components/privacy-eye-button';
 import { ResumeGateNote } from '../components/resume-gate-note';
 import { RouteBadge } from '../components/route-badge';
 import { CondCloseNote, CondPositionButton } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
+import { usePacedTradingState } from '../hooks/use-paced-trading-state';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { notStarted } from '../lib/errors';
 import { batchSummaryText, runBatchExit, type BatchExitItem, type BatchItemState } from '../lib/batch-exit';
@@ -120,6 +122,8 @@ import { readPositionsView, writePositionsView, type PositionsView } from '../li
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { assertResumeReady, getResumeGate, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { assertNoEnvSwitch, beginOrderDispatch, orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
+import { holdUntilOrdersRead } from '../lib/unsettled';
+import { rejectionFeedback } from '../hooks/use-fill-sound';
 import * as controls from '../styles/controls.css';
 import { srOnly } from '../styles/primitives.css';
 import * as styles from '../styles/positions.css';
@@ -980,12 +984,11 @@ interface CloseSheetProps {
     gateProblem: string | null;
     busy: boolean;
     feedback: { kind: 'cancelled' | 'notSent'; text: string } | null;
-    privMoney: boolean;
     onCancel: () => void;
     onContinue: (plan: ClosePlan) => void;
 }
 
-function CloseSheet({ position, gate, gateProblem, busy, feedback, privMoney, onCancel, onContinue }: CloseSheetProps) {
+function CloseSheet({ position, gate, gateProblem, busy, feedback, onCancel, onContinue }: CloseSheetProps) {
     const contract = useContract(position?.code ?? null);
     const plan = position ? closePlanFor(position, contract) : POSITIONS_TEXT.gone;
     const problem = typeof plan === 'string' ? plan : gateProblem;
@@ -997,7 +1000,8 @@ function CloseSheet({ position, gate, gateProblem, busy, feedback, privMoney, on
                     <GroupedSection>
                         <p className={styles.sheetSummary}>
                             {position.code}{contract?.name ? ` ${contract.name}` : ''} {positionCondText(position, contract)} {sideText(position.direction)}{' '}
-                            {maskMoney(positionQtyText(position), privMoney)}
+                            {/* 正在確認平倉的數量：遮蔽金額時也照實顯示 */}
+                            {positionQtyText(position)}
                             {typeof plan !== 'string' && ` → 市價${closeActionText(plan)}`}
                         </p>
                         {position.account && <p className={styles.sheetRoute}><RouteBadge account={position.account} size='lg' row /></p>}
@@ -1112,7 +1116,7 @@ interface BatchCandidate {
 }
 
 export function PositionsPage() {
-    const trading = useTradingState();
+    const trading = usePacedTradingState();
     const accounts = useAccounts();
     const live = useTradingLive();
     const gate = useResumeGate();
@@ -1313,6 +1317,7 @@ export function PositionsPage() {
             notify({ kind: 'ok', title: POSITIONS_TEXT.closeSent, body: `${code} 市價${closeActionText(plan)} ${secretMoney(qty)}` });
             if (mounted.current) setCloseKey(null);
         } catch (err) {
+            rejectionFeedback(err, plan.contract);
             const outcome = classifyTicketOutcome(err);
             if (outcome === 'cancelled') {
                 if (mounted.current) setCloseFeedback({ kind: 'cancelled', text: POSITIONS_TEXT.cancelled });
@@ -1321,6 +1326,7 @@ export function PositionsPage() {
             } else {
                 // 結果未知：不自動重送、不提供重送鍵；關閉面板並觸發對帳
                 notify({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: `${code} 平倉：${errorText(err)}` });
+                holdUntilOrdersRead();
                 reconcileAfterUnknownOutcome();
                 if (mounted.current) setCloseKey(null);
             }
@@ -1452,9 +1458,9 @@ export function PositionsPage() {
     }
     // 不能開始的原因（預覽面板停用滑塊並顯示）：單筆平倉進行中、另一個批次仍在處理（例如離開本頁前開始的）、下單面板或確認進行中、閘門
     const batchBlock = closing || batchActive || dispatching || switchLocked ? POSITIONS_TEXT.batchBusy : gateProblem;
-    const latestLive = useRef({ positions, live });
+    const latestLive = useRef(live);
     useLayoutEffect(() => {
-        latestLive.current = { positions, live };
+        latestLive.current = live;
     });
 
     const startBatch = async (envs: ReadonlyMap<string, boolean | undefined>) => {
@@ -1486,10 +1492,11 @@ export function PositionsPage() {
         try {
             await runBatchExit(items, {
                 current: (item) => {
-                    const p = latestLive.current.positions.find(x => positionKey(x) === item.key);
+                    // 畫面的持倉有節流：這裡直接讀最新的
+                    const p = getTradingState().positions.find(x => positionKey(x) === item.key);
                     return p ? { position: p, plan: closePlanFor(p, getCachedContract(p.code)) } : null;
                 },
-                gateProblem: () => batchGateProblem(latestLive.current.live, startSeq),
+                gateProblem: () => batchGateProblem(latestLive.current, startSeq),
                 execute: executeClose,
                 stopRequested: () => batchStopRef.current,
                 onState: (i, st) => {
@@ -1500,6 +1507,7 @@ export function PositionsPage() {
         } catch (err) {
             // 執行器本身出錯（不應發生）：還沒處理的列標未送出；送出中的列結果未知並觸發對帳
             notify({ kind: 'err', title: POSITIONS_TEXT.batchFailed, body: errorText(err) });
+            holdUntilOrdersRead();
             reconcileAfterUnknownOutcome();
             if (mounted.current) {
                 setBatch(b => b && {
@@ -1557,6 +1565,7 @@ export function PositionsPage() {
                 title='持倉'
                 actions={(
                     <>
+                        <PrivacyEyeButton />
                         <button
                             type='button'
                             className={styles.headerToggle}
@@ -1773,7 +1782,6 @@ export function PositionsPage() {
                     gateProblem={gateProblem}
                     busy={closing}
                     feedback={closeFeedback}
-                    privMoney={privMoney}
                     onCancel={cancelClose}
                     onContinue={(plan) => { void continueClose(plan); }}
                 />

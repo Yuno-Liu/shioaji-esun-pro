@@ -26,7 +26,7 @@ vi.mock('../lib/stream', () => ({ ensureStream: () => undefined }));
 vi.mock('../lib/trading-state', () => ({
     useTradingState: () => m.trading,
     // lib/esun-env-switch（根層面板測試以真的 runEsunEnvSwitch 驅動）
-    getTradingState: () => ({ queries: {}, trades: [] }),
+    getTradingState: () => m.trading,
     subscribeTradingState: () => () => undefined,
     refreshTradingStateForModeChange: async () => undefined,
 }));

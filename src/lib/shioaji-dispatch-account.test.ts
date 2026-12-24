@@ -75,6 +75,14 @@ it.each([false, undefined])('all placement paths reject unsigned accounts in mod
     expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it('a send answered with Failed is a broker rejection with its order id; a local refusal is not', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...m.trades[0], status: { status: 'Failed', msg: '價格不合法' } })));
+    await expect(placeFuturesOrder(contract, order, m.accounts[0])).rejects.toMatchObject({ mutationNotStarted: true, brokerRejected: true, orderId: 'id', message: '價格不合法' });
+    mode(false);
+    const local = await placeFuturesOrder(contract, order, m.accounts[0]).catch(e => e);
+    expect(local).not.toHaveProperty('brokerRejected');
+});
+
 it('checks mode again at the actual HTTP boundary after request serialization', async () => {
     const account = m.accounts[0]!;
     Object.assign(account, { toJSON: () => { mode(false); return { ...account, toJSON: undefined }; } });
@@ -130,6 +138,24 @@ it.each([cancelOrder, (id: string, opts: { beforeSend: () => void }) => cancelVe
     await expect(cancel('id', { beforeSend })).rejects.toMatchObject({ mutationNotStarted: true, message: '伺服器身分已變更' });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(beforeSend).toHaveBeenCalledOnce();
+});
+
+it.each([
+    ['改價', (opts?: { beforeSend: () => void }) => updateOrderPrice('id', 101, opts), { kind: 'price', price: 101 }],
+    ['減量', (opts?: { beforeSend: () => void }) => updateOrderQty('id', 1, opts), { kind: 'qty', quantity: 1 }],
+] as const)('%s：beforeSend 在送出前一刻檢查，丟錯就不送、不留 intent，之後還能再送', async (_name, call, intent) => {
+    const { takeMutationIntent } = await import('./mutation-intent');
+    m.accounts[0]!.signed = true;
+    const beforeSend = vi.fn(() => { throw new Error('行情非 LIVE'); });
+    await expect(call({ beforeSend })).rejects.toMatchObject({ mutationNotStarted: true, message: '行情非 LIVE' });
+    expect(m.baseline).toHaveBeenCalled(); // 在 lib 的準備（可能要對帳）之後才檢查
+    expect(beforeSend).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(takeMutationIntent('id')).toBeUndefined();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(m.trades[0])));
+    await call();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(takeMutationIntent('id')).toEqual(intent);
 });
 
 it('discards verified cancellation confirmation when the mode changes away and back during dispatch', async () => {

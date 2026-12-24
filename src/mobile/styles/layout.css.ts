@@ -2,7 +2,7 @@
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../../theme.css';
 import * as material from './material.css';
-import { INPUT_FONT_SIZE, REDUCED_MOTION, SAFE_BOTTOM, SAFE_LEFT, SAFE_RIGHT, TOUCH_MIN, Z } from './metrics';
+import { INPUT_FONT_SIZE, REDUCED_MOTION, SAFE_BOTTOM, SAFE_LEFT, SAFE_RIGHT, SAFE_TOP, TOUCH_MIN, Z } from './metrics';
 import { fill, focusRing, hairlineTop } from './primitives.css';
 import { RADIUS, SHELL_VAR, SHELL_VAR_DEFAULTS } from './tokens';
 import { TEXT } from './typography.css';
@@ -148,6 +148,15 @@ export const bottomStack = style([material.bar, hairlineTop, {
 export const accessorySlot = style({
     position: 'relative',
     zIndex: Z.accessory,
+    display: 'flex',
+    flexDirection: 'column',
+});
+
+/** 新版提示：配件槽最上面一列（頁面的交易鍵列 portal 進來後仍在它下面，位置不變） */
+export const updatePrompt = style({
+    order: -1,
+    display: 'grid',
+    padding: `8px calc(${SAFE_RIGHT} + 16px) 8px calc(${SAFE_LEFT} + 16px)`,
 });
 
 /** 面板 portal 目標（面板本身 position:fixed，這個節點高度為 0、不佔版面；不設 z-index 以免形成疊層脈絡） */
@@ -230,6 +239,24 @@ export const tabDot = styleVariants({
     withBadge: [dotBase, { top: '-2px', left: '-3px' }],
 });
 
+/** 條件單可能沒有在監看：右下的「?」，不和右上的筆數、左上的待對帳點重疊 */
+export const tabUnwatched = style({
+    position: 'absolute',
+    bottom: '-3px',
+    left: 'calc(100% - 7px)',
+    width: '14px',
+    height: '14px',
+    borderRadius: '50%',
+    background: vars.color.warning,
+    color: vars.color.warningSolidForeground,
+    fontSize: TEXT.caption.fontSize,
+    fontWeight: 700,
+    lineHeight: '14px',
+    letterSpacing: 0,
+    textAlign: 'center',
+    boxShadow: `0 0 0 1.5px ${vars.color.panel}`,
+});
+
 export const page = style({
     padding: `${vars.space.md} ${vars.space.md} ${vars.space.lg}`,
 });
@@ -265,6 +292,30 @@ export const moduleError = style({
 
 export const moduleErrorText = style({
     margin: 0,
+    color: vars.color.foreground,
+});
+
+/** 錯誤內容（已遮過個資）：讓使用者截圖或照著唸 */
+export const moduleErrorDetail = style({
+    margin: 0,
+    maxWidth: '100%',
+    color: vars.color.mutedForeground,
+    fontSize: TEXT.footnote.fontSize,
+    overflowWrap: 'anywhere',
+});
+
+/** 根層錯誤畫面（components/root-error-boundary.tsx）：殼層已卸載，自己佔滿全頁並可捲動 */
+export const rootError = style({
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: vars.space.md,
+    height: '100%',
+    overflowY: 'auto',
+    padding: `calc(${SAFE_TOP} + 16px) calc(${SAFE_RIGHT} + 24px) calc(${SAFE_BOTTOM} + 16px) calc(${SAFE_LEFT} + 24px)`,
+    textAlign: 'center',
+    background: vars.color.background,
     color: vars.color.foreground,
 });
 

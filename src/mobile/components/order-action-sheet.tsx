@@ -18,6 +18,7 @@
 //   改價／減量與刪單各用一個 runner：改單的結果不會關閉刪單畫面、不會重設刪單滑塊，也不會蓋掉刪單的回饋。
 // - 改價、減量：按鈕在 useTradingLive() 為 false 或 ResumeGate 不允許時停用並說明；滑動完成後、呼叫 lib 前
 //   再同步檢查 assertResumeReady({ allowStale: staleAcknowledged }) 與 assertTradingLive()，丟出就顯示「未送出」且不呼叫 lib。
+//   lib 送出前還有等待（查價格、取鎖、對帳）：同一個檢查由 beforeSend 在送出前一刻再跑一次，丟出一樣是「未送出」。
 //   刪單不受 ResumeGate、LIVE 與風控鎖限制（降低風險的動作；桌面刪單同樣不要求 LIVE）。
 // - 結果：成功 notify；失敗一律 notify({ kind: 'err', ...mutationErrorNotice(err, verb) })。
 //   「未送出」（mutationNotStarted）面板保留可修改後重試；其餘＝結果未知，關閉面板，不自動重送、不提供重送鍵。
@@ -44,7 +45,7 @@ import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/ord
 import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
-import { usePrivacyMode } from '../../lib/privacy';
+import { maskMoney, secretMoney, usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
@@ -59,11 +60,13 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/wo
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { instrumentText, useContractName } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
+import { maskBrokerMessage } from '../lib/mask-quantity';
 import { avgFillPrice, avgPriceDigits, fillProgress, orderBadges } from '../lib/order-fills';
 import { closeOrderAction, getMobileUi, useMobileUi, type OrderActionKind } from '../lib/mobile-store';
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { assertNoEnvSwitch } from '../lib/trading-activity';
+import { holdUntilOrdersRead, isUnsettled, subscribeUnsettled, trackUnsettled, type UnsettledKind } from '../lib/unsettled';
 import * as a from '../styles/order-action.css';
 import * as styles from '../styles/orders.css';
 import { focusRing, pressable } from '../styles/primitives.css';
@@ -103,40 +106,12 @@ export const ORDER_ACTION_SLOW_MS = 20_000;
 
 /** 改價與減量同一類；刪單另計（改單還沒結果時仍可刪單，刪單還沒結果時什麼都不能送） */
 type MutationKind = 'amend' | 'cancel';
-/** qtyConfirm：減量 HTTP 已成功、結果還沒確認（只擋下一次減量，不影響改單與刪單的判斷） */
-type UnsettledKind = MutationKind | 'qtyConfirm';
 
 /** 等待改價／減量結果的上限：更新委託的查詢可能卡住沒有逾時，超過就當結果未知。結果未知時，減量也停用到這個時間為止 */
 export const AMEND_RESULT_MAX_MS = 60_000;
 
-// 已送出但尚未結束的操作（依類別＋委託列識別計數）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，避免重送。
-// promise 結束（成功、失敗或結果未知）時在 finally 歸零；重新整理頁面會清空
-const unsettled = new Map<string, number>();
-const unsettledListeners = new Set<() => void>();
-const unsettledChanged = () => unsettledListeners.forEach(l => l());
-const unsettledKey = (kind: UnsettledKind, rowId: string) => `${kind}:${rowId}`;
-const isUnsettled = (kind: UnsettledKind, rowId: string) => unsettled.has(unsettledKey(kind, rowId));
-
-function trackUnsettled(kind: UnsettledKind, rowId: string): () => void {
-    const key = unsettledKey(kind, rowId);
-    unsettled.set(key, (unsettled.get(key) ?? 0) + 1);
-    unsettledChanged();
-    let done = false;
-    return () => {
-        if (done) return;
-        done = true;
-        const n = (unsettled.get(key) ?? 1) - 1;
-        if (n > 0) unsettled.set(key, n);
-        else unsettled.delete(key);
-        unsettledChanged();
-    };
-}
-
-function subscribeUnsettled(listener: () => void): () => void {
-    unsettledListeners.add(listener);
-    return () => { unsettledListeners.delete(listener); };
-}
-
+// 已送出但尚未結束的操作（lib/unsettled.ts，依類別＋委託列識別）：面板關閉後 promise 仍在進行，重新開啟同一筆委託時據此停用，
+// 避免重送。promise 結束（成功、失敗或結果未知）時在 finally 解除；重新整理頁面會清空，所以這段期間也不提示更新版本
 function useUnsettled(kind: UnsettledKind, rowId: string): boolean {
     const read = () => isUnsettled(kind, rowId);
     return useSyncExternalStore(subscribeUnsettled, read, read);
@@ -310,8 +285,8 @@ export function OrderBadges({ trade }: { trade: Trade }) {
     );
 }
 
-/** 成交進度條（成交量 ÷ 減量後的委託量）；數字另有文字。填色以 ProgressBar 的 scaleX 呈現（不做 width 轉場） */
-export function FillBar({ trade }: { trade: Trade }) {
+/** 成交進度條（成交量 ÷ 減量後的委託量）；數字另有文字，mask 時無障礙名稱也不含數量。填色以 ProgressBar 的 scaleX 呈現（不做 width 轉場） */
+export function FillBar({ trade, mask = false }: { trade: Trade; mask?: boolean }) {
     const p = fillProgress(trade);
     const unit = orderUnitOf(trade);
     const pct = Math.round(p.ratio * 100);
@@ -319,7 +294,7 @@ export function FillBar({ trade }: { trade: Trade }) {
         <span
             className={a.progress}
             role='progressbar'
-            aria-label={`成交進度 ${fmtInt(p.filled)}／${fmtInt(p.effective)} ${unit}`}
+            aria-label={mask ? '成交進度' : `成交進度 ${fmtInt(p.filled)}／${fmtInt(p.effective)} ${unit}`}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={pct}
@@ -350,8 +325,11 @@ export function TradeInstrument({ trade, testId = 'order-instrument' }: { trade:
     );
 }
 
-/** 委託內容（委託頁列與操作面板摘要共用；全部用 span，可放在按鈕內） */
-export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta | null }) {
+/**
+ * 委託內容（委託頁列與操作面板摘要共用；全部用 span，可放在按鈕內）。
+ * mask：遮蔽金額時由委託頁傳入。操作面板（改價、減量、刪單）不傳，數量照實顯示。
+ */
+export function OrderLines({ trade, meta, mask = false }: { trade: Trade; meta: EsunOrderMeta | null; mask?: boolean }) {
     const priv = usePrivacyMode();
     const account = tradeAccountOf(trade);
     // 該筆委託帳戶自己的環境（切換後殘留的舊環境委託不標成目前環境）
@@ -365,6 +343,7 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
     const progress = fillProgress(trade);
     const avg = avgFillText(trade);
     const message = orderMessageText(trade);
+    const qty = (n: number) => (mask ? maskMoney(fmtInt(n), true) : fmtInt(n));
     return (
         <>
             <span className={styles.line}>
@@ -373,25 +352,25 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
                 <OrderBadges trade={trade} />
             </span>
             <span className={styles.line}>
-                <span data-testid='order-price'>{orderPriceText(trade)} × {fmtInt(trade.order.quantity)} {unit}</span>
+                <span data-testid='order-price'>{orderPriceText(trade)} × {qty(trade.order.quantity)} {unit}</span>
                 <span className={styles.sub} data-testid='order-fill'>
-                    成交 {fmtInt(trade.status.deal_quantity)} · 剩餘 {fmtInt(remaining)}
+                    成交 {qty(trade.status.deal_quantity)} · 剩餘 {qty(remaining)}
                 </span>
                 {avg && <span className={styles.sub} data-testid='order-avg'>均價 {avg}</span>}
                 <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
             </span>
             {(progress.filled > 0 || progress.cancelled > 0) && (
                 <span className={styles.line}>
-                    {progress.filled > 0 && <FillBar trade={trade} />}
+                    {progress.filled > 0 && <FillBar trade={trade} mask={mask} />}
                     {progress.cancelled > 0 && (
                         <span className={styles.sub} data-testid='order-cancelled'>
-                            已取消 {fmtInt(progress.cancelled)} · 原始委託 {fmtInt(progress.original)} {unit}
-                            {remaining > 0 ? `（減量後 ${fmtInt(progress.effective)}）` : ''}
+                            已取消 {qty(progress.cancelled)} · 原始委託 {qty(progress.original)} {unit}
+                            {remaining > 0 ? `（減量後 ${qty(progress.effective)}）` : ''}
                         </span>
                     )}
                 </span>
             )}
-            {message && <span className={styles.msg} data-testid='order-msg'>訊息：{message}</span>}
+            {message && <span className={styles.msg} data-testid='order-msg'>訊息：{maskBrokerMessage(message, mask)}</span>}
             <span className={styles.line}>
                 <span className={styles.sub} data-testid='order-route'>
                     {route ? routeBadgeText(route) : '帳戶未知'}
@@ -443,7 +422,8 @@ interface MutationRunner {
     resetKey: number;
     /** 「未送出：…」；null＝無 */
     feedback: string | null;
-    run: <T>(verb: Verb, call: () => Promise<T>, onOk: (value: T) => void, opts: { gated: boolean }) => Promise<void>;
+    /** beforeSend：交給 lib 在送出前一刻（同步）再檢查一次 */
+    run: <T>(verb: Verb, call: (beforeSend: () => void) => Promise<T>, onOk: (value: T) => void, opts: { gated: boolean }) => Promise<void>;
 }
 
 /** keepOpen：結束時使用者已離開送出的那個畫面（例如改價途中改為刪單）→ 不關閉面板 */
@@ -472,22 +452,20 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
         // 同一筆委託仍有未結束的操作（含面板關閉前送出的）：不送。刪單只看前一筆刪單，改單還沒結果時由 lib 等待
         if (busyRef.current || isUnsettled('cancel', rowId) || (kind === 'amend' && isUnsettled('amend', rowId))) return;
         setFeedback(null);
-        // 玉山環境切換中：玉山委託的改價、減量、刪單一律不送（含不受 ResumeGate 限制的刪單）；永豐照常
-        try {
+        const beforeSend = () => {
+            // 玉山環境切換中：玉山委託的改價、減量、刪單一律不送（含不受 ResumeGate 限制的刪單）；永豐照常
             assertNoEnvSwitch(account);
+            if (!opts.gated) return;
+            // 期間可能切到背景或斷線
+            assertResumeReady({ allowStale: getResumeGate().staleAcknowledged });
+            assertTradingLive();
+        };
+        // 滑動完成後、呼叫 lib 前先檢查一次；lib 等待之後、送出前一刻再檢查一次
+        try {
+            beforeSend();
         } catch (err) {
             notSent(err);
             return;
-        }
-        if (opts.gated) {
-            // 滑動完成後、呼叫 lib 前同步再檢查一次（期間可能切到背景或斷線）
-            try {
-                assertResumeReady({ allowStale: getResumeGate().staleAcknowledged });
-                assertTradingLive();
-            } catch (err) {
-                notSent(err);
-                return;
-            }
         }
         busyRef.current = true;
         setBusy(true);
@@ -496,17 +474,20 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
         const closeThis = () => {
             if (seq !== undefined && getMobileUi().orderAction?.seq === seq && !(mounted.current && keepOpen?.())) closeOrderAction();
         };
-        const settled = trackUnsettled(kind, rowId);
+        const settled = trackUnsettled(kind, rowId, ORDER_ACTION_SLOW_MS);
         const slowTimer = setTimeout(() => { if (mounted.current) setSlow(true); }, ORDER_ACTION_SLOW_MS);
         try {
-            const value = await call();
+            const value = await call(beforeSend);
             onOk(value);
             closeThis();
         } catch (err) {
             notify({ kind: 'err', ...mutationErrorNotice(err, verb) });
             // 確定未送出：面板保留可修改後重試；結果未知：關閉面板，不自動重送、不提供重送鍵
             if (isNotStarted(err)) notSent(err);
-            else closeThis();
+            else {
+                holdUntilOrdersRead();
+                closeThis();
+            }
         } finally {
             clearTimeout(slowTimer);
             settled();
@@ -524,8 +505,9 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
 /**
  * 改價／減量送出後確認真的有改到，並通知結果。模組層函式：面板關閉、換頁後仍會通知；絕不 reject。
  * before＝送出前的委託列；since＝送出前的時間；change.quantity 是減少量。
+ * what＝照實的內容：結果未知或無法判斷時使用者要拿來核對，不遮蔽；done＝已生效時的內容（減量的數量可遮蔽）。
  */
-async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<ChangeResult> {
+async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string, done = what): Promise<ChangeResult> {
     const label = change.kind === 'price' ? '改價' : '減量';
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 確認過程出錯或卡住＝不知道有沒有改到
@@ -542,7 +524,7 @@ async function notifyAmendResult(before: Trade, change: MutationIntent, since: n
     // confirmed 也包含委託已結束（全部成交、已刪單）：不能說成已生效
     const row = findTradeRow(getTradingState().trades, orderRowId(before));
     if (row && isWorkingTrade(row)) {
-        notify({ kind: 'ok', title: `${label}已生效`, body: what });
+        notify({ kind: 'ok', title: `${label}已生效`, body: done });
         return result;
     }
     notify({
@@ -803,7 +785,7 @@ function PriceForm({ trade, working, gateReason, gate, runner, onBack, onCancelI
                     onConfirm={() => {
                         const what = `${trade.contract.code} → ${fmtPrice(price)}`;
                         const sentAt = Date.now();
-                        void runner.run('改價', () => updateOrderPrice(tradeId, price), () => {
+                        void runner.run('改價', beforeSend => updateOrderPrice(tradeId, price, { beforeSend }), () => {
                             notify({ kind: 'info', title: '改價已送出', body: `${what}；等待確認` });
                             void notifyAmendResult(trade, { kind: 'price', price }, sentAt, what);
                         }, { gated: true });
@@ -877,22 +859,25 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                         // 以送出當下的剩餘量換算減少量（期間部分成交時仍維持使用者要的「新的剩餘數量」）
                         const before = latest.current;
                         const now = remainingWorkingOrderQuantity(before);
-                        const what = `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}`;
+                        const change = `${now} → ${n} ${unit}`;
+                        const what = `${trade.contract.code} 剩餘 ${change}`;
+                        const done = `${trade.contract.code} 剩餘 ${secretMoney(change)}`; // 通知渲染時依遮蔽金額顯示
                         const sentAt = Date.now();
-                        void runner.run('改量', () => {
+                        void runner.run('改量', beforeSend => {
                             // 上一次減量的結果還沒確認：剩餘量可能是舊的，再送會重複減
                             if (isUnsettled('qtyConfirm', rowId)) return Promise.reject(notStarted(ORDER_ACTION_TEXT.qtyConfirming));
                             const p = newRemainingProblem(n, now);
                             if (p) return Promise.reject(notStarted(p));
-                            return updateOrderQty(tradeId, qtyReduction(now, n));
+                            return updateOrderQty(tradeId, qtyReduction(now, n), { beforeSend });
                         }, () => {
                             // 同步接手：runner 的 amend 鎖在這之後才解除，中間沒有空窗
+                            // qtyConfirm 只擋下一次減量，不影響改單與刪單的判斷
                             const confirmed = trackUnsettled('qtyConfirm', rowId);
                             const deadline = Date.now() + AMEND_RESULT_MAX_MS;
-                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what)
+                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what, done)
                                 .then(result => (result === 'unconfirmed' ? untilQtyChanged(before, deadline) : undefined))
                                 .finally(confirmed);
-                            notify({ kind: 'info', title: '減量已送出', body: `${what}；等待確認` });
+                            notify({ kind: 'info', title: '減量已送出', body: `${done}；等待確認` });
                         }, { gated: true });
                     }}
                 />

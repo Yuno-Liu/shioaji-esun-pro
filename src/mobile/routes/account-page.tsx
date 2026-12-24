@@ -8,6 +8,7 @@
 // - 交割款 30 秒內重用；交易額度共用 useTradingLimits 快取。
 // - 已實現損益、成交明細（玉山）、玉山帳務概覽、永豐預收／圈存只在使用者展開或按「查詢」時讀取，並有冷卻（src/mobile/lib/account-on-demand.ts）。
 // - 玉山資料一律經由 src/lib（esunTradeService 或 shioaji 查詢函式的玉山路由），不自行 fetch。
+// - 頁首右側的眼睛鍵切換「遮蔽金額」（同「顯示」裡的開關）。
 // - 金額以 usePrivacyMoney＋maskMoney 遮蔽，帳號以 maskAccountId／mobileAccountLabel 遮蔽。
 
 import { AccountsCard } from '../components/account/accounts-card';
@@ -24,8 +25,10 @@ import { ReserveCard } from '../components/account/reserve-card';
 import { RiskCard } from '../components/account/risk-card';
 import { ServerCard } from '../components/account/server-card';
 import { TradingCostSection } from '../components/account/trading-cost-section';
+import { PrivacyEyeButton } from '../components/privacy-eye-button';
 import { resetOnDemandForTest } from '../lib/account-on-demand';
 import { resetSettlementCacheForTest } from '../lib/account-settlements';
+import * as styles from '../styles/account.css';
 import * as layout from '../styles/layout.css';
 
 export { formatClock, formatTwd } from '../lib/account-format';
@@ -44,7 +47,10 @@ export function resetAccountPageCacheForTest(): void {
 export function AccountPage() {
     return (
         <section className={layout.page} data-testid='page-account'>
-            <h1 className={layout.pageTitle}>帳戶</h1>
+            <div className={styles.pageHead}>
+                <h1 className={styles.pageHeadTitle}>帳戶</h1>
+                <PrivacyEyeButton />
+            </div>
             <LimitsCard />
             <AccountsCard />
             <FundsSections />

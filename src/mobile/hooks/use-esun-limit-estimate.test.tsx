@@ -9,10 +9,11 @@ import type { Account } from '../../lib/types/portfolio';
 import type { EsunLimitEstimate } from '../lib/esun-limit-estimate';
 import { clearEsunOrderMeta, setEsunOrderMetaSnapshot } from '../../lib/esun/account-details';
 
-const m = vi.hoisted(() => ({ trades: [] as unknown[] }));
+const m = vi.hoisted(() => ({ trades: [] as unknown[], queries: { orders: { updatedAt: 1, needsReconcile: false } } }));
 
 vi.mock('../../lib/trading-state', () => ({
-    useTradingState: () => ({ trades: m.trades, queries: { orders: { updatedAt: 1, needsReconcile: false } } }),
+    getTradingState: () => ({ trades: m.trades, queries: m.queries }),
+    subscribeTradingState: () => () => undefined,
 }));
 vi.mock('../../lib/contracts-cache', () => ({ getCachedContract: () => undefined }));
 

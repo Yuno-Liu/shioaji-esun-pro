@@ -31,7 +31,8 @@
 //
 // 即時尾段（不增加請求）：列收到的已節流成交（排除試撮）以 1 分 K label（分鐘結束）為桶寫入：
 // 同一分鐘取代、新分鐘 append，只接受同一時段、晚於最後一根 K 棒的分鐘。走勢＝K 棒＋尾段，超過
-// SPARK_MAX_POINTS 等距抽樣（保留最後一點）。列不可見或 App 在背景時沒有成交寫入尾段（見下方時間軸）。
+// SPARK_MAX_POINTS 等距抽樣（保留最後一點）。尾段每筆都寫，但每檔最多每 SPARK_REDRAW_MS 重算並通知重畫一次：
+// 第一筆立即、之後合併到間隔結束時補畫，最後一筆一定會畫到。列不可見或 App 在背景時沒有成交寫入尾段（見下方時間軸）。
 //
 // 時間軸（使用者要求「x 軸固定是開盤期間 9 點–13 點半」）：每個點另存它在「實際顯示的時段」內的位置 xs
 // （0＝開盤、1＝收盤；label 是分鐘結束，收盤寬限內的 label 夾在 1），與抽樣後的點一一對應，和點同時重算、
@@ -59,6 +60,8 @@ export const SPARK_RETRY_MS = 15 * 60_000;
 export const SPARK_MAX_POINTS = 120;
 /** 最近一段沒有資料（假日）時往前補找的天數（每段最多補找一次） */
 export const SPARK_FALLBACK_DAYS = 5;
+/** 即時成交造成的重算與重畫，每檔的最短間隔（ms） */
+export const SPARK_REDRAW_MS = 1_000;
 /** 時段鍵時鐘的間隔（ms） */
 export const SPARK_CLOCK_MS = 60_000;
 
@@ -109,6 +112,10 @@ interface Entry {
     holders: number;
     /** 取消已排定的重試（計時器或等流量恢復） */
     cancelRetry: (() => void) | null;
+    /** 最近一次因即時成交重算的時間（ms） */
+    drawnAt: number;
+    /** 已排定的補畫 */
+    redrawTimer: ReturnType<typeof setTimeout> | null;
 }
 
 const entries = new Map<string, Entry>();
@@ -357,6 +364,26 @@ function clearRetry(e: Entry): void {
     e.cancelRetry = null;
 }
 
+function clearRedraw(e: Entry): void {
+    if (e.redrawTimer !== null) clearTimeout(e.redrawTimer);
+    e.redrawTimer = null;
+}
+
+/** 重算並通知；間隔內的合併成一次，在間隔結束時補畫 */
+function redraw(e: Entry): void {
+    if (e.redrawTimer !== null) return;
+    const draw = () => {
+        e.redrawTimer = null;
+        e.drawnAt = Date.now();
+        recompute(e);
+        emit();
+    };
+    const wait = e.drawnAt + SPARK_REDRAW_MS - Date.now();
+    // 時鐘往回調時 wait 會大於間隔：最多等一個間隔
+    if (wait <= 0) draw();
+    else e.redrawTimer = setTimeout(draw, Math.min(wait, SPARK_REDRAW_MS));
+}
+
 function enqueue(e: Entry): void {
     clearRetry(e);
     e.before = e.status;
@@ -413,6 +440,7 @@ function pruneCode(code: string, keep: string): void {
     for (const [key, e] of entries) {
         if (key !== keep && e.code === code && e.status !== 'loading' && e.holders <= 0) {
             clearRetry(e);
+            clearRedraw(e);
             entries.delete(key);
         }
     }
@@ -432,7 +460,7 @@ export function retainSparkline(contract: ContractBase): () => void {
         pruneCode(code, key);
         e = {
             key, code, kind, contract, target: win, win, status: 'idle', before: 'idle', bars: [], tail: [], reference: undefined, series: null,
-            retryAt: 0, quotaUsed: false, fetchedAt: 0, reads: 0, holders: 0, cancelRetry: null,
+            retryAt: 0, quotaUsed: false, fetchedAt: 0, reads: 0, holders: 0, cancelRetry: null, drawnAt: 0, redrawTimer: null,
         };
         entries.set(key, e);
     }
@@ -485,8 +513,7 @@ export function recordSparkTick(code: string, sec: SessionKind, price: number, t
             e.tail.push({ t: label, c: price });
         }
     }
-    recompute(e);
-    emit();
+    redraw(e);
 }
 
 /** 目前時段快取的點（沒有資料時 null） */
@@ -565,7 +592,10 @@ export function sparklineQueueForTest(): { queued: number; inflight: number } {
 /** 測試用：清空快取、佇列、計時與監聽 */
 export function resetSparklinesForTest(): void {
     generation++;
-    for (const e of entries.values()) clearRetry(e);
+    for (const e of entries.values()) {
+        clearRetry(e);
+        clearRedraw(e);
+    }
     entries.clear();
     queue.length = 0;
     inflight = 0;

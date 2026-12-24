@@ -124,6 +124,8 @@ class NginxContainerTest(unittest.TestCase):
         # 連線逾時：TEST-NET-1 位址不會有回應
         cls.port_blackhole = cls.start_nginx(COND_ENGINE_TOKEN=TOKEN, COND_ENGINE_UPSTREAM="http://192.0.2.1:8091")
         cls.port_no_token = cls.start_nginx(COND_ENGINE_UPSTREAM=cls.engine.url)
+        cls.port_login = cls.start_nginx(COND_ENGINE_UPSTREAM=cls.engine.url, COND_ENGINE_TOKEN=TOKEN,
+                                         WEB_ALLOWED_TAILSCALE_LOGIN="me@example.com", WEB_SERVER_NAMES="trade.example.ts.net")
 
     @classmethod
     def remove_containers(cls) -> None:
@@ -321,6 +323,34 @@ class NginxContainerTest(unittest.TestCase):
         # 沒有 token：客戶端自帶的標頭被移除，由引擎拒絕
         self.send(self.port_no_token, "GET", "/cond/v1/state", None, {"X-Cond-Engine-Token": "forged"})
         self.assertNotIn("x-cond-engine-token", self.engine.requests[0]["headers"])
+
+    def test_only_the_allowed_tailscale_login_gets_in(self) -> None:
+        serve = {"Host": "trade.example.ts.net", "X-Forwarded-For": "100.64.0.2", "X-Forwarded-Host": "trade.example.ts.net",
+                 "X-Forwarded-Proto": "https"}
+        paths = ("/mobile.html", "/", "/api/v1/info", "/esun/health", "/cond/v1/status", "/openapi.json")
+        for path in paths:
+            for name, headers, expected in (
+                ("本人", {**serve, "Tailscale-User-Login": "me@example.com"}, 200),
+                ("電腦自己", {}, 200),
+                ("別人", {**serve, "Tailscale-User-Login": "other@example.com"}, 403),
+                ("有標籤的裝置", serve, 403),
+                ("假冒本機 Host", {**serve, "Host": "localhost"}, 403),
+            ):
+                with self.subTest(path=path, name=name):
+                    self.assertEqual(self.send(self.port_login, "GET", path, None, headers)[0], expected)
+        self.assertEqual(self.send(self.port_login, "GET", "/healthz", None, serve)[0], 200)
+        # 沒有設定時不檢查
+        self.assertEqual(self.send(self.port, "GET", "/api/v1/info", None, {"Tailscale-User-Login": "other@example.com"})[0], 200)
+
+    def test_access_log_has_no_query_strings(self) -> None:
+        self.send(self.port, "GET", "/api/v1/info?person_id=A123456789", None,
+                  {"Referer": f"http://127.0.0.1:{self.port}/index.html?secret=B987654321"})
+        time.sleep(0.5)
+        log = subprocess.run(["docker", "logs", self.containers[0]], capture_output=True, text=True, check=True).stdout
+        (line,) = [ln for ln in log.splitlines() if "/index.html" in ln]
+        self.assertRegex(line, r'"GET /api/v1/info HTTP/1\.1" 200 \d+ rt=[\d.]+ urt=[\d.]+ ')
+        self.assertNotIn("A123456789", log)
+        self.assertNotIn("B987654321", log)
 
     def test_unknown_host_is_dropped(self) -> None:
         for path in ("/cond/v1/state", UNSUBSCRIBE):

@@ -223,7 +223,55 @@ class PowerShellCondTokenTest(PowerShellDeployScriptTest):
 
 # up 只處理這三個服務；--no-deps 讓 compose 不會連帶重建 esun-bridge
 SERVICES_UP = "--no-deps shioaji-pro-web shioaji-server cond-engine"
+PULL_BUILD = "compose build --pull shioaji-pro-web shioaji-server cond-engine"
+# 建好後直接啟動，不可再建置一次（第二次沒有 --pull，可能用回本機的舊基礎映像）
+PULLED_UP = f"compose up -d --no-build {SERVICES_UP}"
 BRIDGE_UP = "--no-deps --no-recreate esun-bridge"
+
+
+
+COND_OK = '{"ok":true,"ready":true,"safeMode":false}'
+COND_SAFE_MODE = '{"ok":true,"ready":false,"safeMode":true}'
+
+
+class _ConfigDirCases:
+    """玉山設定檔與憑證放在獨立目錄（ESUN_CONFIG_HOST_DIR、ESUN_CERTS_HOST_DIR）；bash 與 PowerShell 共用。"""
+
+    dir: str
+
+    def run_up(self, env_file: str, expect: int = 0) -> list[str]:  # pragma: no cover - 由子類別實作
+        """執行 up，回傳 docker 參數。"""
+        raise NotImplementedError
+
+    def path(self, *parts: str) -> str:
+        return os.path.join(self.dir, *parts)
+
+    def test_default_directories_are_unchanged(self) -> None:
+        _write(self.path("esun-config.ini.example"), "[Core]\n")
+        self.run_up("WEB_PORT=8080\n")
+        self.assertTrue(os.path.isdir(self.path("certs")))
+        self.assertEqual(_read(self.path("esun-config.ini")), "[Core]\n")
+
+    def test_dedicated_directory_is_used_and_project_root_stays_clean(self) -> None:
+        os.makedirs(self.path("private", "esun", "certs"))
+        _write(self.path("esun-config.ini.example"), "[Core]\n")
+        env = "ESUN_CONFIG_HOST_DIR=./private/esun\nESUN_CERTS_HOST_DIR=./private/esun/certs\n"
+        # 沒有任何設定檔：範本建立在指定的目錄
+        self.run_up(env)
+        self.assertTrue(os.path.isfile(self.path("private", "esun", "esun-config.ini")))
+        # 已有專用設定檔：未編輯的範本移除，不再建立
+        _write(self.path("private", "esun", "esun-config.simulation.ini"), "[Core]\nEntry = x\n")
+        self.run_up(env)
+        self.assertEqual(sorted(os.listdir(self.path("private", "esun"))), ["certs", "esun-config.simulation.ini"])
+        self.assertFalse(os.path.exists(self.path("esun-config.ini")))
+
+    def test_missing_directory_stops_before_docker_creates_it(self) -> None:
+        for name in ("ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR"):
+            calls = self.run_up(f"{name}=./typo\n", expect=1)
+            self.assertFalse([c for c in calls if c.startswith("compose up")], calls)
+            self.assertIn("找不到目錄 ./typo", self.output)
+            self.assertFalse(os.path.exists(self.path("typo")))
+
 
 # 以函式替身取代 docker、curl、sleep 後執行 deploy-docker.sh 的 main，只記錄 docker 參數
 BASH_FLOW_HARNESS = r"""
@@ -235,16 +283,21 @@ docker() {
             [ -z "${MOCK_PS_FAILS:-}" ] || return 1
             printf '%s' "${MOCK_BRIDGE_STATUS:-}" ;;
         "compose up"*) [ -z "${MOCK_UP_FAILS:-}" ] || return 1 ;;
+        "compose build"*) [ -z "${MOCK_BUILD_FAILS:-}" ] || return 1 ;;
+        "compose exec -T cond-engine node -e "*)
+            printf '%s' "${MOCK_COND_HEALTH:-}"
+            [ -n "${MOCK_COND_HEALTH:-}" ] && [ -z "${MOCK_WEB_UNREACHABLE:-}" ] ;;
     esac
 }
-curl() { return 1; }
+# 從主機連不到任何網址（等同 nginx 開了 Basic Auth，全部回 401）
+curl() { return 22; }
 sleep() { :; }
-main "$DEPLOY_ACTION"
+main $DEPLOY_ACTION
 """
 
 
 @unittest.skipUnless(BASH, "需要 bash")
-class BashDeployFlowTest(unittest.TestCase):
+class BashDeployFlowTest(_ConfigDirCases, unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = self._tmp.name
@@ -256,7 +309,8 @@ class BashDeployFlowTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_main(self, action: str = "up", expect: int = 0, **mock: str) -> list[str]:
-        cleared = ("WEB_PORT", "GIT_REVISION", "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_BRIDGE_TOKEN")
+        cleared = ("WEB_PORT", "GIT_REVISION", "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_BRIDGE_TOKEN",
+                   "ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR")
         env = {k: v for k, v in os.environ.items() if k not in cleared}
         env.update(DEPLOY_PROJECT_ROOT=self.dir, DEPLOY_SH=SH_SCRIPT.replace("\\", "/"), DEPLOY_ACTION=action,
                    MOCK_DOCKER_LOG=self.log.replace("\\", "/"), **mock)
@@ -265,7 +319,11 @@ class BashDeployFlowTest(unittest.TestCase):
         res = subprocess.run([BASH, "-c", BASH_FLOW_HARNESS], env=env, capture_output=True, text=True, encoding="utf-8")
         self.output = res.stdout + res.stderr
         self.assertEqual(res.returncode, expect, self.output)
-        return _read(self.log).splitlines()
+        return _read(self.log).splitlines() if os.path.exists(self.log) else []
+
+    def run_up(self, env_file: str, expect: int = 0) -> list[str]:
+        _write(self.env_file, env_file)
+        return self.run_main(expect=expect)
 
     def test_up_names_services_and_leaves_existing_bridge_alone(self) -> None:
         for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
@@ -284,6 +342,30 @@ class BashDeployFlowTest(unittest.TestCase):
         calls = self.run_main(MOCK_PS_FAILS="1")
         self.assertFalse([c for c in calls if c.endswith("esun-bridge")], calls)
         self.assertIn("無法查詢 esun-bridge", self.output)
+
+    def test_safe_mode_fails_the_final_check(self) -> None:
+        for action in ("up", "status"):
+            self.run_main(action, expect=1, MOCK_COND_HEALTH=COND_SAFE_MODE)
+            self.assertIn("條件單引擎在安全模式", self.output)
+            self.assertNotIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+            self.run_main(action, MOCK_COND_HEALTH=COND_OK)
+            self.assertIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+            # 引擎留在 web 舊的網路時 nginx 連不到它：不可顯示正常；安全模式仍要報
+            self.run_main(action, MOCK_COND_HEALTH=COND_OK, MOCK_WEB_UNREACHABLE="1")
+            self.assertIn("條件單引擎 (/cond/healthz): 無法連線", self.output)
+            self.run_main(action, expect=1, MOCK_COND_HEALTH=COND_SAFE_MODE, MOCK_WEB_UNREACHABLE="1")
+
+    def test_pull_is_opt_in_and_builds_before_touching_containers(self) -> None:
+        self.assertFalse([c for c in self.run_main() if "--pull" in c])
+        calls = self.run_main("up --pull", MOCK_BRIDGE_STATUS="Up")
+        self.assertEqual([c for c in calls if c.startswith(("compose up", "compose build"))], [PULL_BUILD, PULLED_UP])
+        calls = self.run_main("up --pull", expect=1, MOCK_BUILD_FAILS="1")
+        self.assertEqual(calls[-1], PULL_BUILD)
+
+    def test_unknown_options_do_nothing(self) -> None:
+        for action in ("restart --pull", "up --pul", "down --pull"):
+            self.assertEqual(self.run_main(action, expect=1), [])
+            self.assertIn("使用方式", self.output)
 
     def test_failed_up_stops_before_touching_the_bridge(self) -> None:
         calls = self.run_main(expect=1, MOCK_UP_FAILS="1")
@@ -315,7 +397,7 @@ class BashDeployFlowTest(unittest.TestCase):
 # 腳本會改動、且必須在結束時還原的行程環境變數
 MANAGED_ENV = (
     "ESUN_BRIDGE_UPSTREAM", "WEB_PORT", "ESUN_SERVER_HOST", "ESUN_SERVER_PORT", "ESUN_BRIDGE_TOKEN",
-    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "GIT_REVISION",
+    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "ESUN_CONFIG_DIR", "GIT_REVISION",
 )
 
 # 在同一個 pwsh 行程（等同同一個 PowerShell 視窗）內依序執行整支 deploy-docker.ps1。
@@ -336,9 +418,14 @@ function global:Add-MockRecord([string]$kind, $argList) {
 function global:docker {
     Add-MockRecord 'docker' $args
     $global:LASTEXITCODE = 0
+    if ($args[1] -eq 'build' -and $env:MOCK_BUILD_FAILS) { $global:LASTEXITCODE = 1; return }
     if ($args[0] -eq 'ps') {
         if ($env:MOCK_PS_FAILS) { $global:LASTEXITCODE = 1; return }
         if ($env:MOCK_BRIDGE_STATUS) { $env:MOCK_BRIDGE_STATUS }
+    }
+    if ((@($args) -join ' ') -like 'compose exec -T cond-engine node -e *') {
+        if ($env:MOCK_COND_HEALTH) { $env:MOCK_COND_HEALTH }
+        if (-not $env:MOCK_COND_HEALTH -or $env:MOCK_WEB_UNREACHABLE) { $global:LASTEXITCODE = 1 }
     }
 }
 function global:python {
@@ -357,6 +444,7 @@ function global:Start-Process { Add-MockRecord 'start-process' $args; return [ps
 function global:Get-NetTCPConnection { return $null }
 function global:Get-CimInstance { return $null }
 function global:Start-Sleep { }
+# 從主機連不到任何網址（等同 nginx 開了 Basic Auth，全部回 401）
 function global:Invoke-WebRequest { throw 'mock offline' }
 function global:Invoke-RestMethod { throw 'mock offline' }
 
@@ -377,7 +465,7 @@ foreach ($step in (Get-Content -Raw -Encoding utf8 $env:DEPLOY_STEPS | ConvertFr
 
 
 @unittest.skipUnless(PWSH, "需要 pwsh")
-class PowerShellDeployFlowTest(unittest.TestCase):
+class PowerShellDeployFlowTest(_ConfigDirCases, unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = self._tmp.name
@@ -392,7 +480,7 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         with open(steps_file, "w", encoding="utf-8") as f:
             json.dump(steps, f, ensure_ascii=False)
         cleared = set(MANAGED_ENV) | {"WEB_SERVER_NAMES", "ESUN_HOST_BRIDGE_BIND", "MOCK_ESUN_SDK_MISSING",
-                                      "COND_ENGINE_SEND", "COND_ENGINE_TOKEN"}
+                                      "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR"}
         env = {k: v for k, v in os.environ.items() if k.upper() not in cleared}
         env.update(
             DEPLOY_PROJECT_ROOT=self.dir, DEPLOY_PS_SCRIPT=PS_SCRIPT, DEPLOY_ENV_FILE=self.env_file,
@@ -432,6 +520,66 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         expected = expected or {}
         for name in MANAGED_ENV:
             self.assertEqual(result["envAfter"][name], expected.get(name), name)
+
+    def run_up(self, env_file: str, expect: int = 0) -> list[str]:
+        (result,) = self.run_steps([{"params": {"Action": "up"}, "envFile": env_file}])
+        self.assertEqual(result["exit"], expect, self.output)
+        return [r["args"] for r in self.records(result, "docker")]
+
+    def test_safe_mode_fails_the_final_check(self) -> None:
+        steps = [{"params": {"Action": action}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"} for action in ("up", "status")]
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_SAFE_MODE})], [1, 1])
+        self.assertIn("條件單引擎在安全模式", self.output)
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_OK})], [0, 0])
+        self.assertIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+        # 引擎留在 web 舊的網路時 nginx 連不到它：不可顯示正常；安全模式仍要報
+        lost = {"MOCK_WEB_UNREACHABLE": "1"}
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_OK, **lost})], [0, 0])
+        self.assertIn("條件單引擎 (/cond/healthz): 無法連線", self.output)
+        self.assertNotIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_SAFE_MODE, **lost})], [1, 1])
+
+    def test_pull_is_opt_in_and_builds_before_touching_containers(self) -> None:
+        def docker(params: dict, expect: int = 0, **mock: str) -> list[str]:
+            (result,) = self.run_steps([{"params": params, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"}], shell_env={"MOCK_BRIDGE_STATUS": "Up", **mock})
+            self.assertEqual(result["exit"], expect, self.output)
+            return [r["args"] for r in self.records(result, "docker") if r["args"].startswith(("compose up", "compose build"))]
+
+        self.assertEqual(docker({"Action": "up"}), [f"compose up -d --build {SERVICES_UP}"])
+        self.assertEqual(docker({"Action": "up", "Pull": True}), [PULL_BUILD, PULLED_UP])
+        self.assertEqual(docker({"Action": "up", "Pull": True}, expect=1, MOCK_BUILD_FAILS="1"), [PULL_BUILD])
+        self.assertEqual(docker({"Action": "up", "Pull": True, "NoBuild": True}, expect=1), [])
+        self.assertEqual(docker({"Action": "restart", "Pull": True}, expect=1), [])
+
+    def test_host_bridge_reads_dedicated_config_directory(self) -> None:
+        os.makedirs(self.path("private"))
+        plain, dedicated = self.run_steps([
+            {"params": {"Action": "up", "HostBridge": True}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"},
+            {"params": {"Action": "up", "HostBridge": True}, "envFile": "ESUN_BRIDGE_TOKEN=tok\nESUN_CONFIG_HOST_DIR=./private\n"},
+        ])
+        self.assertIsNone(self.start_process(plain)["env"]["ESUN_CONFIG_DIR"])
+        self.assertTrue(os.path.samefile(self.start_process(dedicated)["env"]["ESUN_CONFIG_DIR"], self.path("private")))
+        self.assert_env_restored(dedicated)
+
+    def test_host_bridge_refuses_certs_it_would_not_use(self) -> None:
+        # 宿主機橋接只找設定檔目錄底下的 certs；設在別處時會默默用到專案 certs 裡的舊憑證
+        for parts in (("certs",), ("private", "certs"), ("keys",)):
+            os.makedirs(self.path(*parts))
+        params = {"Action": "up", "HostBridge": True}
+        same, default, elsewhere, project = self.run_steps([
+            {"params": params, "envFile": "ESUN_CONFIG_HOST_DIR=./private\nESUN_CERTS_HOST_DIR=./private/certs/\n"},
+            {"params": params, "envFile": "ESUN_CERTS_HOST_DIR=./certs\n"},
+            {"params": params, "envFile": "ESUN_CONFIG_HOST_DIR=./private\nESUN_CERTS_HOST_DIR=./keys\n"},
+            {"params": params, "envFile": "ESUN_CERTS_HOST_DIR=./keys\n"},
+        ])
+        for result in (same, default):
+            self.assertEqual(result["exit"], 0, self.output)
+            self.start_process(result)
+        for result in (elsewhere, project):
+            self.assertEqual(result["exit"], 1, self.output)
+            self.assertEqual(self.records(result, "start-process"), [])
+            self.assertFalse([r for r in self.records(result, "docker") if r["args"].startswith("compose up")])
+        self.assertIn("ESUN_CERTS_HOST_DIR 是 ./keys", self.output)
 
     def test_full_container_up_leaves_existing_bridge_alone(self) -> None:
         for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
@@ -615,8 +763,18 @@ class ComposeAndDocsTest(unittest.TestCase):
     def test_esun_bridge_service_is_unchanged(self) -> None:
         # 改了這個區段（連註解），下一次未指定服務的 docker compose up 就可能重建連著玉山正式環境的 bridge。
         # 確定要改時：排在收盤後重建 bridge 的那次更新，並同時更新這個雜湊
-        digest = hashlib.sha256(self.service_block("esun-bridge").rstrip("\n").encode("utf-8")).hexdigest()
+        # ESUN_CERTS_HOST_DIR 沒有設定時展開後與原本相同，compose 不會重建；設定後才會（docs/fork/esun.md 的搬移步驟）
+        block = self.service_block("esun-bridge").rstrip("\n")
+        self.assertEqual(block.count("${ESUN_CERTS_HOST_DIR:-./certs}"), 1)
+        block = block.replace("${ESUN_CERTS_HOST_DIR:-./certs}", "./certs")
+        digest = hashlib.sha256(block.encode("utf-8")).hexdigest()
         self.assertEqual(digest, "c18931adbfb61272a47b95120b187801458d4c3693b0bd8d9938980f9611e62d")
+
+    def test_web_and_sidecar_cannot_gain_privileges(self) -> None:
+        for name in ("shioaji-pro-web", "shioaji-server"):
+            block = self.service_block(name)
+            self.assertIn("\n    security_opt:\n      - no-new-privileges:true\n", block, name)
+            self.assertGreaterEqual(int(re.search(r"(?m)^    pids_limit: (\d+)$", block).group(1)), 256, name)
 
     def test_cond_engine_container(self) -> None:
         block = self.service_block("cond-engine")
@@ -659,6 +817,41 @@ class ComposeAndDocsTest(unittest.TestCase):
         self.assertIn("docker compose up -d --no-deps --force-recreate shioaji-server cond-engine", text)
         self.assertIn("docker compose stop cond-engine", text)
 
+    def test_safe_mode_recovery_starts_with_orders_already_sent(self) -> None:
+        # 沒寫完的紀錄可能是送單結果，委託已經在券商；說它沒有生效會讓使用者重複賣出
+        text = _read(os.path.join(REPO_ROOT, "docs", "fork", "conditional-orders.md"))
+        section = text.split("**安全模式怎麼恢復**", 1)[1].split("### ", 1)[0]
+        self.assertNotIn("一定還沒有生效", section)
+        self.assertRegex(section, r"\n1\. \*\*先到券商查今天的委託與成交\*\*")
+
+    def test_optional_security_settings_are_listed(self) -> None:
+        for parts in (("README.md",), ("docs", "fork", "esun.md")):
+            text = _read(os.path.join(REPO_ROOT, *parts))
+            for name in ("WEB_ALLOWED_TAILSCALE_LOGIN", "ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR"):
+                self.assertIn(f"| `{name}` |", text, parts)
+
+    @unittest.skipUnless(shutil.which("node"), "需要 node")
+    def test_cond_health_probe_reports_engine_and_web(self) -> None:
+        # 兩支腳本用同一段程式：印出引擎狀態；web 連不到時仍印出，但回報失敗
+        found = [re.search(r'cond-engine node -e "([^"]+)"', _read(p)) for p in (SH_SCRIPT, PS_SCRIPT)]
+        assert found[0] and found[1]
+        probe = found[0].group(1)
+        self.assertEqual(probe, found[1].group(1))
+        stub = (
+            "globalThis.fetch=async u=>{const s=JSON.parse(process.env.STUB)[u]??0;"
+            "if(!s)throw Error('offline');return {ok:s===200,status:s,text:async()=>'BODY'}};"
+        )
+        engine, web = "http://127.0.0.1:8091/cond/healthz", "http://127.0.0.1:8080/healthz"
+        for replies, code, out in (({engine: 200, web: 200}, 0, "BODY"), ({engine: 200}, 1, "BODY"),
+                                   ({web: 200}, 1, ""), ({engine: 421, web: 200}, 1, "")):
+            res = subprocess.run(["node", "-e", stub + probe], capture_output=True, text=True,
+                                 env=dict(os.environ, PORT="8080", STUB=json.dumps(replies)))
+            self.assertEqual((res.returncode, res.stdout.strip()), (code, out), replies)
+
+    def test_sidecar_never_mounts_esun_directories(self) -> None:
+        self.assertIn("\n      - ./certs:/app/certs:ro\n", self.service_block("shioaji-server"))
+        self.assertNotIn("ESUN_", self.service_block("shioaji-server"))
+
     def test_restart_policies(self) -> None:
         # web 與 sidecar 共用網路命名空間，必須同為 always：Docker Desktop 正常關閉會先停容器，
         # unless-stopped 之後不會再啟動（2026-11-13 兩次重啟後整組停著）。只改一邊會留下半套服務
@@ -677,16 +870,62 @@ class ComposeAndDocsTest(unittest.TestCase):
 
     def test_sidecar_healthcheck_also_checks_web(self) -> None:
         block = self.service_block("shioaji-server")
-        test = re.search(r"^      test: (.+)$", block, re.M)
-        self.assertIsNotNone(test)
-        self.assertIn("http://127.0.0.1:21322/api/v1/info", test.group(1))
-        self.assertIn("http://127.0.0.1:${PORT:-8080}/healthz", test.group(1))
+        test = self.sidecar_healthcheck()
+        self.assertIn("http://127.0.0.1:21322/api/v1/info", test)
+        self.assertIn("http://127.0.0.1:${PORT:-8080}/healthz", test)
+        # 啟動時清掉上一次的計數，重啟後不會馬上又結束
+        self.assertIn("sh -c 'rm -f /tmp/web-failures;", block)
         self.assertIn("docker compose up -d --no-deps --force-recreate shioaji-server",
                       _read(os.path.join(REPO_ROOT, "docs", "fork", "esun.md")))
+
+    def sidecar_healthcheck(self) -> str:
+        m = re.search(r"^      test:\n        - CMD-SHELL\n        - \|\n((?:          .*\n)+)", self.service_block("shioaji-server"), re.M)
+        self.assertIsNotNone(m)
+        return re.sub(r"(?m)^ {10}", "", m.group(1))
+
+    @unittest.skipUnless(BASH, "需要 bash")
+    def test_sidecar_leaves_dead_network_namespace(self) -> None:
+        """依序模擬健康檢查：每一步是（自己正常, web 正常）；run 回傳在第幾步結束 PID 1，以及每一步的結束碼。"""
+        # kill 一律換成假的，測試不可真的送出訊號
+        script = self.sidecar_healthcheck().replace("${PORT:-8080}", "8080").replace("$$", "$").replace("kill ", "mock_kill ")
+        self.assertNotRegex(script, r"(?<!mock_)kill ")
+
+        def run(steps: list[tuple[bool, bool]]) -> tuple[list[int], list[int]]:
+            with tempfile.TemporaryDirectory() as tmp:
+                state, killed = (os.path.join(tmp, n).replace("\\", "/") for n in ("count", "killed"))
+                body = script.replace("/tmp/web-failures", state).replace("/proc/1/fd/1", "/dev/null")
+                lines = [f"mock_kill() {{ echo \"$STEP $*\" >> '{killed}'; }}", "sleep() { :; }", f"check() (\n{body})"]
+                for i, (own, web) in enumerate(steps, 1):
+                    ok = "|".join(p for p, up in (("*21322*", own), ("*8080*", web)) if up) or "none"
+                    lines.append(f"STEP={i}; curl() {{ case \"$*\" in {ok}) return 0;; esac; return 7; }}; check; echo $?; wait")
+                script_file = os.path.join(tmp, "steps.sh")
+                _write(script_file, "\n".join(lines) + "\n")
+                res = subprocess.run([BASH, script_file.replace("\\", "/")], capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(res.stderr, "")
+                kills = _read(killed).splitlines() if os.path.exists(killed) else []
+                self.assertTrue(all(k.split(" ", 1)[1] in ("-TERM 1", "-KILL -1") for k in kills), kills)
+                return [int(k.split()[0]) for k in kills if k.endswith("-TERM 1")], [int(x) for x in res.stdout.split()]
+
+        up, lost, own_down = (True, True), (True, False), (False, False)
+        self.assertEqual(run([up] + [lost] * 8), ([9], [0] + [1] * 8))
+        # 結束後要再連上一次才重新計算，不會一直重啟
+        self.assertEqual(run([up] + [lost] * 30)[0], [9])
+        # 中途恢復（部署、web 正常重啟）就重新計算
+        self.assertEqual(run([up] + [lost] * 7 + [up] + [lost] * 7)[0], [])
+        # 啟動後從沒連上過 web、或自己沒有回應（例如沒有設定金鑰）都不結束
+        self.assertEqual(run([lost] * 30)[0], [])
+        self.assertEqual(run([up] + [own_down] * 30)[0], [])
 
     def test_web_build_passes_git_revision(self) -> None:
         self.assertRegex(self.service_block("shioaji-pro-web"),
                          r"(?m)^      args:\n(?:        #.*\n)*        GIT_REVISION: \$\{GIT_REVISION:-unknown\}$")
+
+    def test_dependency_audit_never_runs_on_pull_requests(self) -> None:
+        text = _read(os.path.join(REPO_ROOT, ".github", "workflows", "dependency-audit.yml")).replace("\r\n", "\n")
+        triggers = re.search(r"(?m)^on:\n((?:  .*\n)+)", text).group(1)
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["schedule", "workflow_dispatch"])
+        self.assertIn("\npermissions:\n  contents: read\n\n", text)
+        self.assertEqual(text.count("permissions:"), 1)
 
     def test_linux_host_bridge_gateway_ip_note(self) -> None:
         # nginx 的 resolver 不讀 /etc/hosts：Linux Docker Engine 的模式 B 要改用 gateway IP

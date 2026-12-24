@@ -21,6 +21,7 @@ const h = vi.hoisted(() => {
         quote: undefined as unknown,
         oddQuote: undefined as unknown,
         snapshot: undefined as unknown,
+        snapshotLoading: false,
         live: true,
         route: { esun: false, broker: '永豐', simulation: true } as { esun: boolean; broker: string; simulation: boolean | undefined } | null,
         privMoney: false,
@@ -34,12 +35,14 @@ const h = vi.hoisted(() => {
         },
         limitsAccount: undefined as unknown,
         ladder: null as Record<string, unknown> | null,
+        quoteOptions: [] as ({ oddLot?: boolean; same?: unknown } | undefined)[],
     };
 });
 const m = vi.hoisted(() => ({
     submit: vi.fn(),
     notify: vi.fn(),
     reconcile: vi.fn(),
+    rejection: vi.fn(),
     risk: vi.fn((): string | null => null),
     esunLeg: vi.fn((): string | null => null),
 }));
@@ -50,14 +53,17 @@ vi.mock('../../lib/contracts-cache', () => ({
     getCachedContract: (code: string) => ((h.contract as { code: string } | null)?.code === code ? h.contract : undefined),
 }));
 vi.mock('../../hooks/use-stream', () => ({
-    useQuote: (code: string | null, opts?: { oddLot?: boolean }) => (code ? (opts?.oddLot ? h.oddQuote : h.quote) : undefined),
+    useQuote: (code: string | null, opts?: { oddLot?: boolean; same?: unknown }) => (h.quoteOptions.push(opts), code ? (opts?.oddLot ? h.oddQuote : h.quote) : undefined),
     useTradingLive: () => h.live,
     useStreamStatus: () => 'live',
 }));
-// 市場快照（沒有真實成交時的價格來源）：測試直接決定快照內容，不讀取任何 API
-vi.mock('../../hooks/use-display-book', () => ({
-    useSnapshotBaseline: (_code: string, _supplied: unknown, contract: unknown) => ({ snapshot: h.snapshot, contract }),
-}));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
+// 面板重讀的市場快照：測試直接決定內容，不讀 API（何時重讀見 hooks/use-ticket-continuity.test.ts）
+vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: h.snapshot, loading: h.snapshotLoading }) }));
 vi.mock('../../lib/account-store', () => ({
     useAccounts: () => ({ accounts: [], selectedStock: h.selected.S, selectedFutures: h.selected.F, loaded: true, loadError: false }),
 }));
@@ -76,10 +82,12 @@ vi.mock('../../lib/trade', () => {
     return { notify: m.notify, OrderConfirmCancelled };
 });
 vi.mock('../../lib/order-outcome', () => ({ reconcileAfterUnknownOutcome: m.reconcile }));
+vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: m.rejection }));
 vi.mock('../../lib/privacy', () => ({
     usePrivacyMode: () => false,
     usePrivacyMoney: () => h.privMoney,
     maskMoney: (text: string, priv: boolean) => (priv ? '•••••' : text),
+    secretMoney: (text: string) => (h.privMoney ? '•••••' : text),
 }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: m.submit }));
@@ -89,9 +97,18 @@ vi.mock('./route-badge', () => ({
 }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: (a: Account) => `${a.broker_id}-${a.account_id}` }));
 // 持倉與委託（信用提醒、五檔的「我的委託」標示）：測試直接決定內容
-vi.mock('../../lib/trading-state', () => ({
-    useTradingState: () => ({ trades: h.trades, positions: h.positions, queries: { positions: { updatedAt: h.positionsLoaded ? 1 : null }, orders: { updatedAt: 1, needsReconcile: false } } }),
-}));
+vi.mock('../../lib/trading-state', () => {
+    // 內容沒變時沿用同一份（同 lib）
+    let state: Record<string, unknown> | undefined;
+    const get = () => {
+        const updatedAt = h.positionsLoaded ? 1 : null;
+        if (state?.trades !== h.trades || state.positions !== h.positions || (state.queries as { positions: { updatedAt: unknown } }).positions.updatedAt !== updatedAt) {
+            state = { trades: h.trades, positions: h.positions, queries: { positions: { updatedAt }, orders: { updatedAt: 1, needsReconcile: false } } };
+        }
+        return state;
+    };
+    return { useTradingState: get, getTradingState: get, subscribeTradingState: () => () => undefined };
+});
 // 交易額度：只替換讀取的 hook，availableLimitFor／limitsLookEmpty 用真的
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: vi.fn() }));
 vi.mock('../hooks/use-trading-limits', async (importOriginal) => ({
@@ -112,10 +129,12 @@ vi.mock('./depth-ladder', () => ({
 import { OrderConfirmCancelled } from '../../lib/trade';
 import { ODD_LOT_WAITING } from '../../lib/odd-lot';
 import { NOT_SENT_TITLE, OUTCOME_UNKNOWN_TITLE, TICKET_TEXT } from '../hooks/use-mobile-ticket';
+import { sameBest } from '../hooks/use-paced-quote';
 import { notStarted } from '../lib/errors';
 import { closeTicket, getMobileUi, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { resetBrokerCostSettings, setBrokerFeeSettings } from '../lib/broker-cost-settings';
 import { getResumeGate, setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import {
     ACCOUNT_LOCK_NOTE,
     blurFocusedField,
@@ -201,6 +220,7 @@ beforeEach(() => {
     h.quote = { tick: { close: '100' }, bidask: { bid_price: ['99.5'], ask_price: ['100.5'] } };
     h.oddQuote = { tick: { close: '100.5' }, bidask: { bid_price: ['100'], ask_price: ['101'] } };
     h.snapshot = undefined;
+    h.snapshotLoading = false;
     h.live = true;
     h.route = { esun: false, broker: '永豐', simulation: true };
     h.privMoney = false;
@@ -219,6 +239,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => view?.unmount());
     view = undefined;
+    resetUnsettledForTest();
     vi.unstubAllGlobals();
 });
 
@@ -427,6 +448,40 @@ describe('OrderTicketSheet — 價格來源（B1）與試撮（B2）', () => {
         expect(byTestId('ticket-price-source')).toHaveLength(0);
     });
 
+    it('正在取得最新價：價格欄留空並說明、不能預覽；點平盤就能預覽；讀不到時才帶參考價', async () => {
+        h.quote = undefined;
+        h.snapshotLoading = true;
+        await open({ code: '2330', action: 'Buy' });
+        expect(priceInput().props.value).toBe('');
+        expect(text(one('ticket-price-awaiting'))).toContain('正在取得最新價…');
+        expect(byTestId('ticket-price-source')).toHaveLength(0);
+        expect(preview().props.disabled).toBe(true);
+        h.snapshotLoading = false;
+        await rerender();
+        expect(priceInput().props.value).toBe('100');
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+        expect(text(one('ticket-price-source'))).toContain('沒有可用的成交與快照');
+        expect(preview().props.disabled).toBe(false);
+        h.snapshotLoading = true; // 重新連線後又在讀
+        await rerender();
+        expect(text(one('ticket-price-source'))).toContain('正在取得最新價');
+        expect(text(one('ticket-price-source'))).not.toContain('沒有可用的');
+    });
+
+    it('正在取得最新價時點平盤：可以預覽，之後不改掉', async () => {
+        h.quote = undefined;
+        h.snapshotLoading = true;
+        await open({ code: '2330', action: 'Buy' });
+        await click('平盤');
+        expect(priceInput().props.value).toBe('100');
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+        expect(preview().props.disabled).toBe(false);
+        h.snapshotLoading = false;
+        h.snapshot = { code: '2330', close: 98 };
+        await rerender();
+        expect(priceInput().props.value).toBe('100');
+    });
+
     it('does not upgrade the reference price after the user changed the price', async () => {
         h.quote = undefined;
         await open({ code: '2330', action: 'Buy' });
@@ -627,10 +682,22 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         const n = m.notify.mock.calls[0]![0];
         expect(n.kind).toBe('ok');
         expect(n.title).toBe('委託已送出');
+        expect(n.body).toContain('2330 1 張・');
         expect(n.body).toContain('#1234');
         expect(getMobileUi().ticket).toBeNull();
         // 面板關閉（元件卸載）後，同一個擷取結果失效：確認中被關閉的舊流程不會再送
         expect(m.submit.mock.calls[0]![1].isContextCurrent()).toBe(false);
+    });
+
+    it('遮蔽金額：「委託已送出」的通知不顯示數量', async () => {
+        h.privMoney = true;
+        m.submit.mockResolvedValue({ status: { status: 'Submitted' }, order: { id: 'o1', seqno: '1234' } });
+        await open({ code: '2330', action: 'Buy' });
+        await pressPreview();
+        const { title, body } = m.notify.mock.calls[0]![0];
+        expect(title).toBe('委託已送出');
+        expect(body).toContain('2330 •••••・');
+        expect(body).not.toContain('1 張');
     });
 
     it('cancelled: shows 已取消 and keeps the ticket open', async () => {
@@ -650,6 +717,9 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         expect(text(one('ticket-feedback'))).toBe('未送出：風控鎖單中');
         expect(getMobileUi().ticket).not.toBeNull();
         expect(m.reconcile).not.toHaveBeenCalled();
+        expect(anyUnsettled()).toBe(false);
+        // 是不是券商拒單（要不要出聲）由 rejectionFeedback 判斷
+        expect(m.rejection).toHaveBeenCalledWith(expect.objectContaining({ message: '風控鎖單中' }), expect.objectContaining({ code: '2330' }));
     });
 
     it('unknown outcome: amber guidance, closes the ticket, no resend button', async () => {
@@ -659,10 +729,36 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         expect(m.notify).toHaveBeenCalledWith({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: 'timeout' });
         expect(OUTCOME_UNKNOWN_TITLE).toContain('勿重送');
         expect(m.reconcile).toHaveBeenCalledTimes(1);
+        // 讀到較晚的委託之前不提示更新版本
+        expect(anyUnsettled()).toBe(true);
         expect(getMobileUi().ticket).toBeNull();
         expect(byTestId('order-ticket-sheet')).toHaveLength(0);
         expect(buttons().some(b => /重送|再送/.test(text(b)))).toBe(false);
         expect(m.submit).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(['MKT', 'LMT'])('等最新價時預覽 %s 後取消：確認中不改價；市價取消後才帶入，限價取消後不改', async type => {
+        let cancel!: () => void;
+        m.submit.mockImplementation(() => new Promise((_r, reject) => { cancel = () => reject(new OrderConfirmCancelled()); }));
+        h.quote = undefined;
+        h.snapshotLoading = type === 'MKT';
+        await open({ code: '2330', action: 'Buy' });
+        await choosePriceType(type);
+        await act(async () => { void preview().props.onClick(); });
+        expect(m.submit).toHaveBeenCalledOnce();
+        const before = type === 'MKT' ? '市價' : '100'; // 限價：帶入的是參考價
+        h.snapshotLoading = false;
+        h.snapshot = { code: '2330', close: 98 };
+        await rerender();
+        const shown = () => (byTestId('ticket-price')[0]?.props.value ?? '');
+        expect(shown()).toBe(before);
+        h.snapshot = { code: '2330', close: 97 };
+        await rerender();
+        expect(shown()).toBe(before);
+        await act(async () => { cancel(); });
+        await choosePriceType('LMT');
+        expect(shown()).toBe(type === 'MKT' ? '97' : '100'); // 用取消當時的，不是確認中先帶的
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
     });
 
     it('while sending: preview disabled, no duplicate submit, sheet not dismissible', async () => {
@@ -985,6 +1081,35 @@ describe('OrderTicketSheet — 盤中零股絕不以整股價格帶入（T1、#2
         expect(priceInput().props.value).toBe('101');
     });
 
+    it('等最新價時切到盤中零股：加減鍵從平盤起算；切回整股照樣等', async () => {
+        h.quote = undefined;
+        h.oddQuote = undefined;
+        h.snapshotLoading = true;
+        await open({ code: '2330', action: 'Buy' });
+        await click('零股');
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+        await click('整股');
+        expect(text(one('ticket-price-awaiting'))).toContain('正在取得最新價');
+        await click('零股');
+        await act(async () => { root().findAll(n => n.type === Stepper && n.props.testId === 'ticket-price')[0]!.props.onStep(1); });
+        expect(priceInput().props.value).toBe('100');
+    });
+
+    it.each(['從盤中零股開啟', '自動帶入的價被清空'])('%s，切回整股：先等最新價，等不到帶參考價', async how => {
+        h.quote = undefined;
+        h.oddQuote = undefined;
+        if (how === '從盤中零股開啟') await open({ code: '2330', action: 'Buy', lot: 'IntradayOdd' });
+        else { await open({ code: '2330', action: 'Buy' }); await click('零股'); }
+        h.snapshotLoading = true;
+        await click('整股');
+        expect(priceInput().props.value).toBe('');
+        expect(text(one('ticket-price-awaiting'))).toContain('正在取得最新價');
+        h.snapshotLoading = false;
+        await rerender();
+        expect(priceInput().props.value).toBe('100');
+        expect(text(one('ticket-price-source'))).toContain('參考價');
+    });
+
     it('帶入盤中零股開啟：不以整股成交帶價', async () => {
         h.oddQuote = undefined;
         await open({ code: '2330', action: 'Buy', lot: 'IntradayOdd' });
@@ -1114,6 +1239,14 @@ describe('OrderTicketSheet — 帶入價格的過期基準是 openTicket 當下�
 });
 
 describe('OrderTicketSheet — 內嵌五檔與信用提醒', () => {
+    it('表單只跟著成交價與買賣一重繪（整股與零股行情都用 sameBest）', async () => {
+        h.quoteOptions.length = 0;
+        await open({ code: '2330', action: 'Buy' });
+        const same = h.quoteOptions.filter(o => o?.same !== undefined);
+        expect(same.length).toBeGreaterThan(0);
+        expect(same.every(o => o!.same === sameBest)).toBe(true);
+    });
+
     it('五檔點價位：帶入價格並改成限價、視為已確認（不決定買賣）', async () => {
         await open({ code: '2330', action: 'Buy' });
         expect(h.ladder).toMatchObject({ variant: 'ticket', oddLot: false, code: '2330' });

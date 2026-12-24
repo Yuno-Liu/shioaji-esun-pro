@@ -1,9 +1,8 @@
 // src/mobile/components/cond/wizard-fields.tsx — 建立面板共用的輸入：欄位、條件卡、商品搜尋（延遲載入）
 
 import { useId, useState } from 'react';
-import { useQuote } from '../../../hooks/use-stream';
-import type { QuoteState } from '../../../lib/stream';
 import type { ContractInfo } from '../../../lib/types/contract';
+import { usePacedQuote, type PacedQuote } from '../../hooks/use-paced-quote';
 import { useProductSearch, suggestionSubText } from '../../hooks/use-product-search';
 import { fmtInt } from '../../lib/num-format';
 import { pressableRow } from '../../styles/primitives.css';
@@ -83,15 +82,18 @@ export function DateTimeField({ type, label, value, onChange, problem, min, max,
 
 // ---- 條件 ----
 
-export function lastPriceOf(q: QuoteState | undefined): number | null {
+/** 訂閱中斷過的成交（tradeOld）不算 */
+export function lastPriceOf(q: PacedQuote | undefined): number | null {
+    if (q?.tradeOld) return null;
     const t = q?.lastTrade ?? (q?.tick && !q.tick.simtrade ? q.tick : undefined);
     const p = Number(t?.close);
     return Number.isFinite(p) && p > 0 ? p : null;
 }
 
 /** 目前的數值（只供設定時參考，判斷以伺服器為準） */
-export function currentText(l: LeafForm, q: QuoteState | undefined, contract: ContractInfo | undefined): string | null {
+export function currentText(l: LeafForm, q: PacedQuote | undefined, contract: ContractInfo | undefined): string | null {
     const last = lastPriceOf(q);
+    const tick = q?.tradeOld ? undefined : q?.tick;
     switch (l.kind) {
         case 'price': return last === null ? null : `目前 ${priceText(last)} 元`;
         case 'changePct': {
@@ -112,10 +114,10 @@ export function currentText(l: LeafForm, q: QuoteState | undefined, contract: Co
             return book.bidTotal > 0 && book.askTotal > 0 ? `目前 ${(book.bidTotal / book.askTotal).toFixed(2)} 倍` : null;
         }
         case 'dayExtreme': {
-            const v = Number(l.f.extreme === 'low' ? q?.tick?.low : q?.tick?.high);
+            const v = Number(l.f.extreme === 'low' ? tick?.low : tick?.high);
             return v > 0 ? `今天${l.f.extreme === 'low' ? '最低' : '最高'} ${priceText(v)} 元` : null;
         }
-        case 'dayVolume': return q?.tick ? `目前 ${fmtInt(q.tick.total_volume)} 張` : null;
+        case 'dayVolume': return tick ? `目前 ${fmtInt(tick.total_volume)} 張` : null;
         default: return null;
     }
 }
@@ -158,7 +160,7 @@ export function LeafCard({ leaf, exit, contract, code, problems, days, onChange,
     onRemove: (() => void) | null;
 }) {
     const spec = LEAF_SPECS[leaf.kind];
-    const quote = useQuote(code);
+    const quote = usePacedQuote(code);
     const last = lastPriceOf(quote);
     const current = currentText(leaf, quote, contract);
     const book = leaf.kind === 'bookLevel' || leaf.kind === 'bookDrop';

@@ -726,7 +726,7 @@ export class EsunTradeService {
         const retCode = esunRetCode(res);
         if (isEsunFailureCode(retCode)) {
             // 券商明確拒單：委託沒有成立
-            throw mutationNotStartedError(`玉山證券下單失敗：${formatEsunErrorMessage(retCode, esunRetMessage(res))}`);
+            throw Object.assign(mutationNotStartedError(`玉山證券下單失敗：${formatEsunErrorMessage(retCode, esunRetMessage(res))}`), { brokerRejected: true as const });
         }
         if (!esunOrderId(res)) {
             // 已受理卻沒有委託編號：無法追蹤，結果視為未知（不可重送）

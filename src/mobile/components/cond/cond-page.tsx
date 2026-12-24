@@ -11,8 +11,8 @@ import { useEffect, useState } from 'react';
 import { condApi } from '../../../cond/client/api';
 import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import type { PlanView } from '../../../cond/core/model';
+import { usePrivacyMoney } from '../../../lib/privacy';
 import { useRiskSettings } from '../../../lib/risk';
-import { taipeiClock } from '../../lib/taipei-clock';
 import { EmptyState } from '../../ui/empty-state';
 import { GroupedSection } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
@@ -23,7 +23,7 @@ import { ActionNoteView, useCondAction, type ActionNote } from './cond-action';
 import { CondDetailSheet } from './cond-detail-sheet';
 import { openCondWizard } from './cond-link';
 import { resumeAllNote } from './cond-outcome';
-import { actionText, groupPlans, nameOf, planStatusText, reasonText, rulesText, validityText, type PlanGroup } from './cond-text';
+import { actionText, groupPlans, nameOf, planStatusText, reasonText, rulesText, validityText, whenText, type PlanGroup } from './cond-text';
 import * as s from './cond.css';
 import { createProblem, engineHeadline, engineNotes, engineReady, envLabel, isUnknown, NOT_READY_TITLE, unprotectedText } from './engine-view';
 
@@ -77,6 +77,7 @@ function ResumeAllSheet({ open, snapshot, onClose, onNote }: { open: boolean; sn
 
 function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; onOpen: (id: string) => void }) {
     const { plan } = view;
+    const privMoney = usePrivacyMoney();
     const conflict = plan.reason === 'browserConflict';
     return (
         <li>
@@ -86,7 +87,7 @@ function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: numb
                     <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)}</span>
                 </span>
                 <span className={s.strong}>{rulesText(plan.rule.all)}</span>
-                <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action)}</span>
+                <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action, privMoney)}</span>
                 {plan.reason && <span className={s.strong} data-testid='cond-plan-reason'>{reasonText(plan.reason)}{conflict ? '。點開處理' : ''}</span>}
                 {plan.alert && <span className={s.strong} data-testid='cond-plan-alert'>{reasonText(plan.alert)}</span>}
                 <span className={s.sub}>{validityText(plan.validity, now)}</span>
@@ -196,7 +197,7 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
                 ? !failed && <div className={s.inset}><Skeleton label='條件單載入中…' rows={4} testId='cond-loading' /></div>
                 : (
                     <>
-                        {failed && total > 0 && <p className={s.foot} data-testid='cond-stale-list'>上次（{taipeiClock(snapshot.dataAt)}）讀到的內容，不是目前狀態：</p>}
+                        {failed && total > 0 && <p className={s.foot} data-testid='cond-stale-list'>上次（{snapshot.dataAt ? whenText(snapshot.dataAt, now) : '—'}）讀到的內容，不是目前狀態：</p>}
                         {total === 0 && !failed && <EmptyState icon={ListChecks} title={COND_PAGE_TEXT.empty} description={COND_PAGE_TEXT.emptyBody} testId='cond-empty' />}
                         {total > 0 && GROUPS.map(g => (groups[g.id].length > 0 || g.empty) && (
                             <GroupedSection key={g.id} header={header(g.id, g.title)} testId={`cond-group-${g.id}`}>

@@ -23,6 +23,7 @@ import {
     SPARK_RETRY_MS,
     sparkKey,
     sparklineQueueForTest,
+    SPARK_REDRAW_MS,
     sparkSessionClosed,
     sparkTarget,
     subscribeSparklines,
@@ -222,12 +223,15 @@ describe('retainSparkline：快取、即時尾段與補讀', () => {
         expect(pts()).toHaveLength(20);
         expect(pts().at(-1)).toBe(119);
         recordSparkTick('2330', 'STK', 125, w('2026-11-04T09:19:30')); // label 09:20＝最後一根 → 更新它
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
         expect(pts()).toHaveLength(20);
         expect(pts().at(-1)).toBe(125);
         recordSparkTick('2330', 'STK', 130, w('2026-11-04T09:20:30')); // label 09:21 → append
         recordSparkTick('2330', 'STK', 131, w('2026-11-04T09:20:50')); // 同一分鐘 → 取代
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
         expect(pts()).toHaveLength(21);
         expect(pts().at(-1)).toBe(131);
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
         recordSparkTick('2330', 'STK', 132, w('2026-11-04T09:21:05'));
         expect(pts()).toHaveLength(22);
         const snapshot = pts();
@@ -235,7 +239,34 @@ describe('retainSparkline：快取、即時尾段與補讀', () => {
         recordSparkTick('2330', 'STK', 1, w('2026-11-03T13:00:00')); // 前一段
         recordSparkTick('2330', 'STK', 0, w('2026-11-04T09:22:00'));
         recordSparkTick('2330', 'STK', 132, w('2026-11-04T09:21:30')); // 同價不變
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
         expect(pts()).toBe(snapshot);
+    });
+
+    it('即時成交很密：每檔每秒最多通知重畫一次，間隔結束時補畫最後一筆；不同檔互不等待', async () => {
+        at('2026-11-04T09:20:10');
+        m.fetchKbars.mockImplementation(async () => kbars(minutes('2026-11-04T09:01', 20)));
+        retainSparkline(stk('2330'));
+        retainSparkline(stk('2317'));
+        await flush();
+        const listener = vi.fn();
+        subscribeSparklines(listener);
+        const t = w('2026-11-04T09:20:30');
+        recordSparkTick('2330', 'STK', 130, t); // 第一筆立即
+        expect(listener).toHaveBeenCalledTimes(1);
+        for (let i = 1; i <= 9; i++) {
+            vi.advanceTimersByTime(100);
+            recordSparkTick('2330', 'STK', 130 + i, t);
+        }
+        expect(listener).toHaveBeenCalledTimes(1);
+        expect(getSparklinePoints('2330')!.at(-1)).toBe(130);
+        recordSparkTick('2317', 'STK', 50, t);
+        expect(listener).toHaveBeenCalledTimes(2);
+        vi.advanceTimersByTime(100);
+        expect(listener).toHaveBeenCalledTimes(3);
+        expect(getSparklinePoints('2330')!.at(-1)).toBe(139);
+        vi.advanceTimersByTime(5 * SPARK_REDRAW_MS); // 沒有新成交就不再重畫
+        expect(listener).toHaveBeenCalledTimes(3);
     });
 
     it('盤中讀過的商品：收盤後重新 retain 補讀一次（每段最多 2 次）', async () => {
@@ -373,6 +404,7 @@ describe('時間軸位置 xs（橫軸固定為交易時段）', () => {
         expect(xs()).toHaveLength(21);
         expect(xs()!.at(-1)).toBeCloseTo(21 / 270, 10);
         recordSparkTick('IX0001', 'IND', 131, w('2026-11-04T09:20:50')); // 同一分鐘：位置不變
+        vi.advanceTimersByTime(SPARK_REDRAW_MS);
         expect(xs()).toHaveLength(21);
         expect(xs()!.at(-1)).toBeCloseTo(21 / 270, 10);
     });

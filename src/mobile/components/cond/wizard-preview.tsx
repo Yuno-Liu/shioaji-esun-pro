@@ -1,6 +1,7 @@
 // src/mobile/components/cond/wizard-preview.tsx — 建立的最後一步：向伺服器取得預覽、逐項勾選提醒、滑動啟用（延遲載入）
 //
 // - 只在這裡送出 arm，而且只由滑動確認觸發；sending 以 ref 同步擋下重複送出。
+// - 這是啟用前的最後確認：遮蔽金額時，數量、最多花費與可賣張數仍照實顯示。
 // - 網路失敗的草稿請求用同一個 requestId 再試（伺服器回同一份）；過期或內容不符則換新的 requestId，並清掉已勾選的提醒。
 // - 啟用結果不明：鎖住滑動，先重新讀取清單。清單裡有這個條件就算成功；讀到了但沒有，才能由使用者再滑一次。
 
@@ -11,6 +12,7 @@ import { condNow, refreshCond } from '../../../cond/client/store';
 import type { ApiResponse, PlanInput, WarningCode } from '../../../cond/core/model';
 import { fmtInt } from '../../lib/num-format';
 import { taipeiClock } from '../../lib/taipei-clock';
+import { trackUnsettled } from '../../lib/unsettled';
 import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
 import { Skeleton } from '../../ui/skeleton';
@@ -56,6 +58,8 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
     useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
     const busy = phase === 'sending' || phase === 'checking';
     useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
+    const unsure = phase === 'unsure';
+    useEffect(() => (unsure ? trackUnsettled('cond', '') : undefined), [unsure]);
 
     // 同一次預覽的內容不變：父層以 key 重掛才會換 input
     const latest = useRef({ input, replaces });
@@ -111,6 +115,7 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
     const arm = async () => {
         if (sending.current || !draft || !planId) return;
         sending.current = true;
+        const settled = trackUnsettled('cond', '');
         setPhase('sending');
         setNote(null);
         try {
@@ -139,6 +144,7 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
             setNote({ tone: 'danger', text: `沒有啟用：${condFailureText(f)}` });
             setResetKey(k => k + 1);
         } finally {
+            settled();
             sending.current = false;
         }
     };

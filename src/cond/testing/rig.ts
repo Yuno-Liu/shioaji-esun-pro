@@ -65,11 +65,11 @@ export class Rig {
     }
 
     /** 啟動一個引擎，並等到開始收行情。running: false 時只啟動、不等待 */
-    async boot(over: { core?: Core; env?: Record<string, string | undefined>; sendDelayMs?: number; running?: boolean } = {}): Promise<Engine> {
+    async boot(over: { core?: Core; env?: Record<string, string | undefined>; sendDelayMs?: number; running?: boolean; onWebLost?: () => void } = {}): Promise<Engine> {
         const engine = new Engine({
             config: this.config(over.env), core: over.core ?? this.options.core ?? realCore, clock: this.clock,
             log: createLogger(line => this.logs.push(line), () => this.clock.now()),
-            sendDelayMs: over.sendDelayMs ?? this.options.sendDelayMs ?? 0, takeoverSettleMs: 0,
+            sendDelayMs: over.sendDelayMs ?? this.options.sendDelayMs ?? 0, takeoverSettleMs: 0, onWebLost: over.onWebLost,
         });
         this.engine = engine;
         this.engines.push(engine);

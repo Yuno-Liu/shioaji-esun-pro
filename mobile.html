@@ -44,67 +44,130 @@
         <!-- 手機版不載入 Google Fonts：使用系統字型，減少外部請求（規格 §4.4、§10） -->
         <title>Shioaji Pro — 手機交易</title>
         <!--
-            white-screen guard（複製自 index.html #4）：ES5 only — must parse on
-            the oldest WebView. If the bundle dies before React mounts, show the
-            error instead of a blank page. Never fires once #root has content.
+            載入畫面的樣式（元素在 body，#root 之外）：不放進 #root，因為下面的啟動保護以「#root 是不是空的」判斷失敗。
+            固定定位、不佔版面；沒有動畫。顏色同 src/lib/theme-palette.ts 的深色／淺色背景與文字。
+            React 第一次掛載後由 components/root-error-boundary.tsx 移除；啟動失敗時由下面的程式移除。
+        -->
+        <style>
+            #boot-loading {
+                position: fixed;
+                top: 0;
+                right: 0;
+                bottom: 0;
+                left: 0;
+                z-index: 1;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                background: #000000;
+                color: #d5dbe8;
+                font: 600 16px system-ui, -apple-system, 'PingFang TC', 'Noto Sans TC', sans-serif;
+            }
+            @media (prefers-color-scheme: light) {
+                html:not([data-boot-theme='dark']) #boot-loading {
+                    background: #eef0f3;
+                    color: #1c2433;
+                }
+            }
+            html[data-boot-theme='light'] #boot-loading {
+                background: #eef0f3;
+                color: #1c2433;
+            }
+        </style>
+        <!--
+            啟動保護（改自 index.html #4）：只能用 ES5，舊 WebView 也要能解析。整頁只留這一段 inline script。
+            1) 依 App 儲存的主題設定載入畫面的深淺色（沒有設定時跟隨系統）。
+            2) React 掛載前出錯（#root 還是空的）時顯示說明與［重新整理］，不留空白畫面：
+               程式執行錯誤走 window.onerror 與 unhandledrejection；JS 檔下載失敗是資源錯誤，不會冒泡，要在 capture 階段監聽。
         -->
         <script>
             (function () {
+                try {
+                    var theme = JSON.parse(localStorage.getItem('sj-pro-theme') || 'null');
+                    if (theme && theme.mode) {
+                        var base = theme.mode === 'custom' ? theme.custom && theme.custom.base : theme.mode;
+                        document.documentElement.setAttribute('data-boot-theme', base === 'light' ? 'light' : 'dark');
+                    }
+                } catch (e) {
+                    // 讀不到設定：跟隨系統
+                }
+
                 var shown = false;
                 function rootIsEmpty() {
                     var root = document.getElementById('root');
                     return !root || root.childNodes.length === 0;
                 }
-                function showBootError(message) {
-                    // defer + re-check so a benign early rejection racing
-                    // React's first commit doesn't flash a false error page
+                function showBootError(message, loadFailed) {
+                    // 錯誤可能早於 body 解析完成
+                    if (!document.body) {
+                        document.addEventListener('DOMContentLoaded', function () {
+                            showBootError(message, loadFailed);
+                        });
+                        return;
+                    }
+                    // 稍等再確認一次：避免和 React 第一次掛載同時發生的無害錯誤閃出錯誤畫面
                     setTimeout(function () {
-                        renderBootError(message);
+                        renderBootError(message, loadFailed);
                     }, 250);
                 }
-                function renderBootError(message) {
-                    if (shown || !rootIsEmpty() || !document.body) return;
+                function block(tag, style, text) {
+                    var el = document.createElement(tag);
+                    el.setAttribute('style', style);
+                    el.appendChild(document.createTextNode(text));
+                    return el;
+                }
+                function renderBootError(message, loadFailed) {
+                    if (shown || !rootIsEmpty()) return;
                     shown = true;
+                    var loading = document.getElementById('boot-loading');
+                    if (loading) loading.parentNode.removeChild(loading);
                     var box = document.createElement('div');
+                    box.id = 'boot-error';
+                    box.setAttribute('role', 'alert');
                     box.setAttribute(
                         'style',
                         'position:fixed;top:0;left:0;right:0;bottom:0;' +
                             'background:#101418;color:#e6e9ec;' +
-                            'font-family:Menlo,Monaco,monospace;font-size:13px;' +
-                            'padding:32px;box-sizing:border-box;overflow:auto;' +
-                            'z-index:2147483647;line-height:1.6',
+                            'font-family:system-ui,-apple-system,sans-serif;font-size:16px;' +
+                            'padding:64px 24px 32px;box-sizing:border-box;overflow:auto;' +
+                            'z-index:2147483647;line-height:1.6'
                     );
-                    var title = document.createElement('div');
-                    title.setAttribute(
-                        'style',
-                        'font-size:16px;font-weight:bold;color:#ff6b6b;' +
-                            'margin-bottom:12px',
+                    box.appendChild(
+                        block(
+                            'div',
+                            'font-size:20px;font-weight:bold;margin-bottom:12px',
+                            loadFailed ? 'App 沒有載入完成' : 'App 沒有成功開啟'
+                        )
                     );
-                    title.appendChild(
-                        document.createTextNode(
-                            'Shioaji Pro 啟動失敗 (startup failed)',
-                        ),
+                    box.appendChild(
+                        block(
+                            'div',
+                            'margin-bottom:20px',
+                            (loadFailed
+                                ? '有檔案下載失敗，可能是網路不穩，或電腦端正在更新。請確認網路後按「重新整理」。'
+                                : '啟動時發生錯誤，請按「重新整理」。一直出現時，請把下面的錯誤內容截圖保存。') +
+                                '已經送出的委託不受影響。'
+                        )
                     );
-                    var msg = document.createElement('pre');
-                    msg.setAttribute(
-                        'style',
-                        'white-space:pre-wrap;word-break:break-word;' +
-                            'background:#1a2026;border:1px solid #2a323a;' +
-                            'border-radius:6px;padding:12px;margin:0 0 16px 0;' +
-                            'color:#ffd166',
+                    var button = block(
+                        'button',
+                        'min-height:48px;padding:0 24px;border:0;border-radius:12px;' +
+                            'background:#e5e5e5;color:#171717;font-size:16px;font-weight:bold',
+                        '重新整理'
                     );
-                    msg.appendChild(document.createTextNode(message));
-                    var hint = document.createElement('div');
-                    hint.setAttribute('style', 'color:#9aa4ad');
-                    hint.appendChild(
-                        document.createTextNode(
-                            '請將上方錯誤訊息截圖回報至 ' +
-                                'github.com/Sinotrade/shioaji-pro-app/issues',
-                        ),
+                    button.setAttribute('type', 'button');
+                    button.onclick = function () {
+                        location.reload();
+                    };
+                    box.appendChild(button);
+                    box.appendChild(
+                        block(
+                            'pre',
+                            'white-space:pre-wrap;word-break:break-word;margin:24px 0 0;' +
+                                'color:#9aa4ad;font-size:12px',
+                            message
+                        )
                     );
-                    box.appendChild(title);
-                    box.appendChild(msg);
-                    box.appendChild(hint);
                     document.body.appendChild(box);
                 }
                 window.onerror = function (message, source, line, col, error) {
@@ -121,35 +184,34 @@
                     if (error && error.stack) {
                         text += '\n' + String(error.stack);
                     }
-                    // bundle may fail before DOM is ready on old engines
-                    if (document.body) {
-                        showBootError(text);
-                    } else if (window.addEventListener) {
-                        window.addEventListener('DOMContentLoaded', function () {
-                            showBootError(text);
-                        });
-                    }
+                    showBootError(text, false);
                     return false;
                 };
-                if (window.addEventListener) {
-                    window.addEventListener(
-                        'unhandledrejection',
-                        function (event) {
-                            var reason =
-                                event && event.reason
-                                    ? event.reason.stack ||
-                                      event.reason.message ||
-                                      String(event.reason)
-                                    : 'Unhandled promise rejection';
-                            showBootError(String(reason));
-                        },
-                    );
-                }
+                window.addEventListener(
+                    'error',
+                    function (event) {
+                        var target = event.target;
+                        if (target && target.tagName === 'SCRIPT') {
+                            showBootError('下載失敗：' + target.src, true);
+                        }
+                    },
+                    true
+                );
+                window.addEventListener('unhandledrejection', function (event) {
+                    var reason =
+                        event && event.reason
+                            ? event.reason.stack ||
+                              event.reason.message ||
+                              String(event.reason)
+                            : 'Unhandled promise rejection';
+                    showBootError(String(reason), false);
+                });
             })();
         </script>
     </head>
     <body>
         <div id="root"></div>
+        <div id="boot-loading" role="status">載入中…</div>
         <script type="module" src="/src/mobile/main.tsx"></script>
     </body>
 </html>

@@ -1,6 +1,7 @@
 // vite.fork.config.ts — fork 擁有：不修改上游 vite.config.ts，加入手機入口（mobile.html）
 // 建置：pnpm exec vite build --config vite.fork.config.ts（Dockerfile 使用）
 // 規格：docs/fork/mobile-trading-spec.md §4.3
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig, loadEnv, mergeConfig, normalizePath, type ConfigEnv, type Plugin, type UserConfig } from 'vite';
@@ -34,6 +35,57 @@ function mobileManifestPlugin(): Plugin {
         },
         generateBundle() {
             this.emitFile({ type: 'asset', fileName: MOBILE_MANIFEST_FILE, source: source() });
+        },
+    };
+}
+
+/**
+ * 手機頁的內容安全政策（docs/fork/mobile.md「nginx 安全設定」）：只能執行自己的程式，只能連自己與公司資料網站。
+ * 直接寫進建置出來的 mobile.html，桌面頁與開發伺服器不受影響。frame-ancestors 不能寫在 meta，仍由 nginx 標頭送出。
+ * 新增外部來源時要改這裡（vite.fork.config.test.ts 會比對公司資料的網址）。
+ */
+const COMPANY_DATA_ORIGIN = 'https://sinotrade.github.io';
+
+/** 直接寫在 HTML 裡的 script 的雜湊。瀏覽器解析時會把 CRLF 換成 LF，雜湊也要以 LF 計算（Windows 的工作目錄是 CRLF） */
+function inlineScriptHashes(html: string): string[] {
+    return [...html.replace(/\r\n?/g, '\n').matchAll(/<!--[\s\S]*?-->|<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)]
+        .filter(([, attrs]) => attrs !== undefined && !/\ssrc\s*=/i.test(attrs))
+        .map(([, , body]) => `'sha256-${createHash('sha256').update(body!, 'utf8').digest('base64')}'`);
+}
+
+/** 緊接在 charset 之後插入政策：之後的所有內容都受限制 */
+export function withMobileCsp(html: string): string {
+    const policy = [
+        "default-src 'self'",
+        ['script-src', "'self'", ...inlineScriptHashes(html)].join(' '),
+        // React 與圖表套件會直接設定元素的 style
+        "style-src 'self' 'unsafe-inline'",
+        `img-src 'self' data: ${COMPANY_DATA_ORIGIN}`,
+        `connect-src 'self' ${COMPANY_DATA_ORIGIN}`,
+        "object-src 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+    ].join('; ');
+    const charset = /<meta\s+charset=[^>]*>/i;
+    // 找不到就讓建置失敗，不可默默產出沒有政策的頁面
+    if (!charset.test(html)) throw new Error('mobile.html 沒有 <meta charset>，無法加入內容安全政策');
+    return html.replace(charset, tag => `${tag}\n        <meta http-equiv="Content-Security-Policy" content="${policy}" />`);
+}
+
+function mobileCspPlugin(): Plugin {
+    return {
+        name: 'shioaji-mobile-csp',
+        apply: 'build',
+        // approval.html 是另外一次建置（vite.config.ts），那次沒有手機頁
+        applyToEnvironment: environment => environment.name === 'client',
+        generateBundle: {
+            // 排在 Vite 產生 HTML 之後，雜湊才是最終內容的
+            order: 'post',
+            handler(_options, bundle) {
+                const page = bundle['mobile.html'];
+                if (page?.type !== 'asset') throw new Error('建置結果沒有 mobile.html，無法加入內容安全政策');
+                page.source = withMobileCsp(String(page.source));
+            },
         },
     };
 }
@@ -127,7 +179,7 @@ export default defineConfig(async (env: ConfigEnv) => {
     const vars = loadEnv(env.mode, process.cwd(), '');
     // mergeConfig 會深層合併：rolldownOptions.input 保留 main、approval，再加上 mobile；plugins 陣列串接
     const merged = mergeConfig(base, {
-        plugins: [mobileManifestPlugin()],
+        plugins: [mobileManifestPlugin(), mobileCspPlugin()],
         define: buildRevisionDefine(env.command),
         server: {
             proxy: {

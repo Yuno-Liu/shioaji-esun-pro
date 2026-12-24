@@ -5,12 +5,15 @@
 // 兩個層次要分清楚：
 // - getEngineList()：這個頁面最近一次成功讀到的清單與它是否還可信（failed、safeMode、時間）。exit-guard 只看這個，
 //   不可信時一律放行，所以停用伺服器後不會擋住瀏覽器的停損停利。
-// - engineSeen()：這個瀏覽器最近 7 天連上過。只用來決定要不要顯示「尚未暫停」這類文字與輪詢的間隔。
+// - engineSeen()：這個瀏覽器最近 7 天連上過，或最近讀到的條件還在有效期限內。只用來決定要不要顯示入口、
+//   「尚未暫停」這類文字與輪詢的間隔。
 
 import type { ContractRef, PositionKey } from '../core/model';
 
 const SEEN_KEY = 'sj-cond-engine-seen';
 const SEEN_TTL_MS = 7 * 24 * 3600_000;
+/** 還沒結束的條件中最晚的有效期限（毫秒）；沒有就不存 */
+const OPEN_UNTIL_KEY = 'sj-cond-open-until';
 
 export interface EngineList {
     /** 請求送出的時間：清單內容至少和這個時間一樣新 */
@@ -34,24 +37,28 @@ let contacted = false;
 let refresh: (() => void) | null = null;
 const listeners = new Set<() => void>();
 
-function readSeen(): number | null {
+function readTime(key: string): number | null {
     try {
-        const at = Number(globalThis.localStorage?.getItem(SEEN_KEY));
+        const at = Number(globalThis.localStorage?.getItem(key));
         return Number.isFinite(at) && at > 0 ? at : null;
     } catch {
         return null;
     }
 }
-let seenAt = readSeen();
+let seenAt = readTime(SEEN_KEY);
+let openUntil = readTime(OPEN_UNTIL_KEY);
 
+function writeTime(key: string, at: number | null): void {
+    try {
+        if (at === null) globalThis.localStorage?.removeItem(key);
+        else globalThis.localStorage?.setItem(key, String(at));
+    } catch {
+        // 不能寫入時只影響重新整理後的入口與說明文字
+    }
+}
 function writeSeen(at: number | null): void {
     seenAt = at;
-    try {
-        if (at === null) globalThis.localStorage?.removeItem(SEEN_KEY);
-        else globalThis.localStorage?.setItem(SEEN_KEY, String(at));
-    } catch {
-        // 不能寫入時只影響重新整理後的說明文字
-    }
+    writeTime(SEEN_KEY, at);
 }
 
 function emit(): void {
@@ -70,12 +77,25 @@ export function noteEngineContact(now = Date.now()): void {
 export function noteEngineAbsent(): void {
     if (contacted || seenAt === null) return;
     writeSeen(null);
+    noteOpenPlans(null);
     emit();
+}
+
+/** 讀到清單後記下還沒結束的條件最晚到什麼時候；沒有就傳 null */
+export function noteOpenPlans(until: number | null): void {
+    if (until === openUntil) return;
+    openUntil = until;
+    writeTime(OPEN_UNTIL_KEY, until);
+}
+
+/** 上次讀到的條件還沒結束，而且還在有效期限內（重新整理後、連不到伺服器時也知道） */
+export function hasKnownOpenPlans(now = Date.now()): boolean {
+    return openUntil !== null && now < openUntil;
 }
 
 /** 這個瀏覽器最近連上過條件單伺服器 */
 export function engineSeen(now = Date.now()): boolean {
-    return contacted || (seenAt !== null && now - seenAt < SEEN_TTL_MS);
+    return contacted || (seenAt !== null && now - seenAt < SEEN_TTL_MS) || hasKnownOpenPlans(now);
 }
 
 /** 成功的 leases 回應 */
@@ -136,6 +156,7 @@ export function resetEngineLinkForTest(): void {
     pause = null;
     contacted = false;
     refresh = null;
-    seenAt = readSeen();
+    seenAt = readTime(SEEN_KEY);
+    openUntil = readTime(OPEN_UNTIL_KEY);
     listeners.clear();
 }

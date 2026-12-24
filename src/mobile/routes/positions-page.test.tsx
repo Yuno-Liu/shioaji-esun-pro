@@ -15,16 +15,20 @@ const m = vi.hoisted(() => {
     }
     return {
         OrderConfirmCancelled,
+        rejection: vi.fn(),
         live: true,
         gate: { state: 'ready', since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null } as {
             state: 'ready' | 'resyncing' | 'stale-data' | 'failed'; since: number; checks: null; staleAcknowledged: boolean; resumeSeq: number; message: string | null;
         },
         trading: {} as Record<string, unknown>,
+        /** 畫面上的（節流中還沒跟上時和 trading 不同）；未設定時同 trading */
+        shown: undefined as Record<string, unknown> | undefined,
         accounts: {} as { accounts: unknown[]; selectedStock: unknown; selectedFutures: unknown },
         contracts: {} as Record<string, unknown>,
         /** useContract 呼叫次數（每個持倉列每次渲染呼叫一次；稽核 P2 重繪範圍） */
         contractCalls: new Map<string, number>(),
         privMoney: false,
+        setPrivacyMoney: vi.fn(),
         locked: false,
         ydNotice: undefined as string | undefined,
         /** useServerInfo()：永豐環境（出清預覽的環境標籤）；null＝未確認 */
@@ -107,6 +111,7 @@ vi.mock('../../lib/privacy', () => ({
     maskAccountId: (id: string) => id,
     maskMoney: (t: string, p: boolean) => (p ? '•••••' : t),
     secretMoney: (t: string | number) => String(t),
+    setPrivacyMoney: m.setPrivacyMoney,
     usePrivacyMode: () => false,
     usePrivacyMoney: () => m.privMoney,
 }));
@@ -121,7 +126,9 @@ vi.mock('../../lib/trading-state', () => ({
     refreshTradingState: m.refreshTradingState,
     useTradingState: () => m.trading,
     getTradingState: () => m.trading,
+    subscribeTradingState: () => () => undefined,
 }));
+vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: m.rejection }));
 vi.mock('../components/route-badge', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../components/route-badge')>()),
     RouteBadge: () => null,
@@ -135,6 +142,8 @@ vi.mock('../hooks/use-mobile-ticket', () => ({
     classifyTicketOutcome: (err: unknown) =>
         err instanceof m.OrderConfirmCancelled ? 'cancelled' : (err as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true ? 'not-sent' : 'unknown',
 }));
+// 顯示的節流見 hooks/use-paced-trading-state.test.ts
+vi.mock('../hooks/use-paced-trading-state', () => ({ usePacedTradingState: () => m.shown ?? m.trading }));
 vi.mock('../hooks/use-resume-gate', () => ({ useResumeGate: () => m.gate }));
 vi.mock('../lib/resume-gate-runtime', () => ({
     getResumeGate: () => m.gate,
@@ -176,6 +185,7 @@ import { BATCH_STOPPED, batchExitAbortReason, decideBatchConfirm, isBatchExitAct
 import { resetTradingLimitsForTest } from '../hooks/use-trading-limits';
 import { POSITIONS_VIEW_KEY, readPositionsView } from '../lib/positions-view';
 import { addOnBlockReason, addOnPlanFor, batchGateProblem, batchLegs, batchSelectReason, closeBeforeSend, closePlanFor, COMPACT_TEXT, executeClose, POSITIONS_TEXT, PositionsPage, REFRESH_COOLDOWN_MS, reconcileText, yesterdayText, type ClosePlan } from './positions-page';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { beginOrderDispatch, ENV_SWITCH_NOT_SENT, orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
 
 const stockAcc = { account_type: 'S', broker_id: '9A95', account_id: '1234567', person_id: 'A', signed: true, username: '' };
@@ -200,7 +210,7 @@ const tradingLimits = (over: Record<string, number> = {}) => ({
 });
 
 function setPositions(positions: AccountedPosition[], query: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
-    m.trading = { positions, queries: { positions: { updatedAt: 1, needsReconcile: false, error: null, reasons: [], ...query } }, ...extra };
+    m.trading = { positions, queries: { positions: { updatedAt: 1, needsReconcile: false, error: null, reasons: [], ...query }, orders: { updatedAt: null } }, ...extra };
 }
 
 let view: ReactTestRenderer | undefined;
@@ -224,7 +234,9 @@ const inRow = (code: string, id: string) => rowOf(code).find(n => n.props['data-
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    resetUnsettledForTest();
     m.live = true;
+    m.shown = undefined;
     m.gate = { state: 'ready', since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null };
     m.accounts = { accounts: [stockAcc, stockAcc2, futAcc], selectedStock: stockAcc, selectedFutures: futAcc };
     m.contracts = { '2330': stk2330, TXFL6: txf };
@@ -662,7 +674,29 @@ describe('摘要、篩選、排序與分組', () => {
     });
 });
 
+describe('頁首遮蔽金額鍵', () => {
+    it.each([[false, true], [true, false]])('目前 %s：aria-pressed 相同，點一下切換設定', async (on, next) => {
+        m.privMoney = on;
+        await render();
+        const eye = one('privacy-eye');
+        expect(eye.props['aria-label']).toBe('遮蔽金額');
+        expect(eye.props['aria-pressed']).toBe(on);
+        await click(eye);
+        expect(m.setPrivacyMoney).toHaveBeenLastCalledWith(next);
+    });
+});
+
 describe('平倉', () => {
+    it('遮蔽金額：列上的數量遮蔽，平倉說明的數量照實顯示', async () => {
+        m.privMoney = true;
+        await render();
+        expect(textOf(rowOf('2330'))).toContain('•••••');
+        await click(inRow('2330', 'position-close'));
+        const summary = textOf(one('position-close-sheet'));
+        expect(summary).toContain('3張');
+        expect(summary).not.toContain('•••••');
+    });
+
     it('說明面板未按「繼續」不呼叫 lib；取消關閉面板', async () => {
         await render();
         await click(inRow('2330', 'position-close'));
@@ -847,6 +881,8 @@ describe('平倉', () => {
         expect(m.placeQuickOrder).toHaveBeenCalledTimes(1);
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: expect.stringContaining('勿重送') }));
         expect(m.reconcileAfterUnknownOutcome).toHaveBeenCalledTimes(1);
+        expect(anyUnsettled()).toBe(true);
+        expect(m.rejection).toHaveBeenCalledWith(expect.objectContaining({ message: 'timeout' }), txf);
         expect(all('position-close-sheet')).toHaveLength(0);
     });
 
@@ -1966,6 +2002,24 @@ describe('多選市價出清（§7.7、§10 S10）', () => {
         expect(isBatchExitActive()).toBe(false);
     });
 
+    it('每筆送出前讀最新的持倉，不讀畫面上還沒更新的：執行中數量改變的那一筆略過', async () => {
+        fakeLib();
+        await render();
+        await click(one('position-select-mode'));
+        await click(one('position-select-all'));
+        await click(one('position-clear-out'));
+        await waitFor('batch-exit-sheet');
+        m.placeStockExitByShares.mockImplementationOnce(async () => {
+            sent.push('first');
+            m.shown = m.trading; // 畫面停在舊的
+            setPositions(mixed().map(p => (p.id === 4 ? { ...p, quantity: 1000 } : p)) as AccountedPosition[]);
+            return [];
+        });
+        await act(async () => { slide()!.props.onConfirm(); });
+        await waitFor('batch-exit-summary');
+        expect(sent).toEqual(['first', '2317 Buy 1000', 'TXFL6 Sell 2']);
+    });
+
     it('已核准、送出中按「停止剩餘」：這筆照常送完，其餘未送出', async () => {
         fakeLib();
         let release!: () => void;
@@ -2113,6 +2167,7 @@ describe('多選市價出清（§7.7、§10 S10）', () => {
         expect(m.placeStockExitByShares).toHaveBeenCalledTimes(1);
         expect(m.placeQuickOrder).not.toHaveBeenCalled();
         expect(m.reconcileAfterUnknownOutcome).toHaveBeenCalledTimes(1);
+        expect(anyUnsettled()).toBe(true);
         expect(all('batch-exit-status').map(textOf)[0]).toBe('結果未知（network）');
         expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', title: '結果未知：請到委託頁按『更新』核對，勿重送' });
         expect(all('batch-exit-retry')).toHaveLength(0);

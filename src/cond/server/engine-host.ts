@@ -152,6 +152,8 @@ export class EngineHost {
             this.deps.log.info('journalRotated', { seq: journal.seq });
         } catch {
             this.enterSafeMode('writeFailed');
+            return;
         }
+        if (!journal.prune(now)) this.deps.log.warn('archivePruneFailed');
     }
 }

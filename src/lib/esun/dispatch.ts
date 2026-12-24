@@ -257,22 +257,24 @@ function assertAccountListed(account: Account) {
 // ---- 改價／改量 ----
 
 /** updateOrderPrice 的玉山分支：登記 intent 後送出，回傳的 Trade 只代表「已送出」 */
-export function updateEsunOrderPrice(tradeId: string, trade: Trade, account: Account, price: number): Promise<Trade> {
+export function updateEsunOrderPrice(tradeId: string, trade: Trade, account: Account, price: number, beforeSend?: () => void): Promise<Trade> {
     assertDispatchable(account);
     return esunTradeService.updateOrderPrice(trade, price, account, {
         beforeDispatch: () => {
             assertDispatchable(account);
+            beforeSend?.();
             noteMutationIntent(tradeId, { kind: 'price', price });
         },
     });
 }
 
 /** updateOrderQty 的玉山分支：`quantity` 為減少量（上游語意） */
-export function updateEsunOrderQty(tradeId: string, trade: Trade, account: Account, quantity: number): Promise<Trade> {
+export function updateEsunOrderQty(tradeId: string, trade: Trade, account: Account, quantity: number, beforeSend?: () => void): Promise<Trade> {
     assertDispatchable(account);
     return esunTradeService.updateOrderQty(trade, quantity, account, {
         beforeDispatch: () => {
             assertDispatchable(account);
+            beforeSend?.();
             noteMutationIntent(tradeId, { kind: 'qty', quantity });
         },
     });

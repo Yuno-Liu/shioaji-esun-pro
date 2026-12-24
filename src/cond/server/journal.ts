@@ -183,14 +183,20 @@ export class Journal {
         this.fd = null;
         fs.renameSync(this.file, path.join(this.archive, `journal-${String(seq).padStart(12, '0')}.jsonl`));
         this.open();
-        this.prune(at);
     }
 
-    private prune(now: number): void {
-        for (const name of fs.readdirSync(this.archive)) {
-            const file = path.join(this.archive, name);
-            if (now - fs.statSync(file).mtimeMs > ARCHIVE_DAYS * DAY_MS) fs.rmSync(file, { force: true });
-        }
+    /** 清掉過期的封存檔。封存檔不影響目前的紀錄：刪不掉的留到下次，回傳是否全部成功 */
+    prune(now: number): boolean {
+        let ok = true;
+        try {
+            for (const name of fs.readdirSync(this.archive)) {
+                const file = path.join(this.archive, name);
+                try {
+                    if (now - fs.statSync(file).mtimeMs > ARCHIVE_DAYS * DAY_MS) fs.rmSync(file, { force: true });
+                } catch { ok = false; }
+            }
+        } catch { ok = false; }
+        return ok;
     }
 
     close(): void {

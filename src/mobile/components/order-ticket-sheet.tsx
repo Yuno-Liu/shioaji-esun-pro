@@ -30,7 +30,6 @@ import { ODD_LOT_MAX_SHARES, ODD_LOT_WAITING, orderQtyUnit, SHARES_PER_LOT } fro
 import { FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason, PRICE_TYPE_LABEL, priceTypeDisabledReason, priceTypesFor } from '../../lib/order-conditions';
 import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
 import { manualStockCreditHint } from '../../lib/stock-exit-cond';
-import { useTradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { FuturesOCType, FuturesPriceType, OrderType } from '../../lib/types/order';
 import {
@@ -46,6 +45,7 @@ import {
     type PriceSource,
     type TicketFields,
 } from '../hooks/use-mobile-ticket';
+import { useTradingExceptPrices } from '../hooks/use-trading-view';
 import { closeTicket, US_NO_TRADE_TEXT, useMobileUi, type TicketRequest } from '../lib/mobile-store';
 import { isUsKey } from '../lib/product-key';
 import { formatNumber, formatToTick } from '../lib/num-format';
@@ -83,6 +83,7 @@ export const ACCOUNT_LOCK_NOTE = '面板開啟期間不能切換帳戶；要換�
 export const WAITING_TRADE = '等待成交';
 /** 還沒收到這個時段的行情，不知道開盤了沒（最多 SESSION_PROOF_WAIT_MS） */
 export const WAITING_QUOTE = '等待行情';
+export const AWAITING_PRICE_NOTE = '正在取得最新價…；也可以自己輸入，或點漲停、跌停、平盤';
 /** 選擇權夜盤：漲停、跌停、平盤快捷價停用的原因 */
 export const NO_SESSION_VALUES_NOTE = '漲跌停與參考價是日盤的，選擇權夜盤沒有提供';
 
@@ -206,7 +207,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
     const t = useMobileTicket(ticket, contract);
     const priv = usePrivacyMode();
     const privMoney = usePrivacyMoney();
-    const trading = useTradingState();
+    const trading = useTradingExceptPrices();
     const [priceBlurred, setPriceBlurred] = useState(false);
     const [lockNoteOpen, setLockNoteOpen] = useState(false);
     const [flashKey, setFlashKey] = useState(0);
@@ -386,6 +387,9 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                     flashKey={flashKey}
                 />
             </div>
+            {!market && t.priceAwaiting && (
+                <InlineNote tone='info' testId='ticket-price-awaiting'>{AWAITING_PRICE_NOTE}</InlineNote>
+            )}
             {!market && t.priceSource === 'previous' && (
                 <InlineNote tone='warn' testId='ticket-price-source'>
                     {`帶入價為${PRICE_SOURCE_LABEL.previous}（還沒有收到這個時段的行情），請確認價格`}
@@ -394,7 +398,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
             {!market && (t.priceSource === 'snapshot' || t.priceSource === 'reference') && (
                 <InlineNote tone='info' testId='ticket-price-source'>
                     {t.priceSource === 'reference'
-                        ? `帶入價為${PRICE_SOURCE_LABEL.reference}（尚無成交與快照），請確認價格`
+                        ? `帶入價為${PRICE_SOURCE_LABEL.reference}（${t.snapshotLoading ? '正在取得最新價' : '沒有可用的成交與快照'}），請確認價格`
                         : `帶入價為${PRICE_SOURCE_LABEL.snapshot}（尚無即時成交）`}
                 </InlineNote>
             )}

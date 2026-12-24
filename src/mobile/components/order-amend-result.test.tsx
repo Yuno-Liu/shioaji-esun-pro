@@ -17,7 +17,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => ({ trades: m.trades }),
-    getTradingState: () => ({ trades: m.trades }),
+    getTradingState: () => ({ trades: m.trades, loading: false, queries: { orders: { updatedAt: 1 } } }),
     reconcileOrdersOnce: m.reconcile,
     subscribeTradingState: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; },
 }));
@@ -30,17 +30,20 @@ vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPri
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => undefined, ensureContract: () => Promise.resolve(undefined) }));
 vi.mock('../../lib/esun/account-details', () => ({ useEsunOrderMeta: () => null }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
 vi.mock('./route-badge', () => ({ useRowRoute: () => null, useOrderRoute: () => null, routeBadgeText: () => '' }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'acct' }));
 
+import { plainText, revealText, setPrivacyMoney } from '../../lib/privacy';
 import type { AppNotice } from '../../lib/trade';
 import { closeOrderAction, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { AMEND_RESULT_MAX_MS, ORDER_ACTION_TEXT, OrderActionSheet } from './order-action-sheet';
 import { SlideToConfirm } from './slide-to-confirm';
 import { noticeToastKind } from './toast-host';
 
+/** 改價／減量都把送出前的檢查交給 lib */
+const gated = { beforeSend: expect.any(Function) };
 const sinopac = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
 const esun = { account_type: 'S', broker_id: '8840', account_id: '0099887' };
 type Kind = 'price' | 'qty';
@@ -57,6 +60,7 @@ function row(account: typeof sinopac, status: Record<string, unknown> = {}, orde
 let view: ReactTestRenderer | undefined;
 const slide = () => view!.root.findAll(n => n.type === SlideToConfirm)[0]!;
 const notices = () => m.notify.mock.calls.map(c => c[0] as AppNotice);
+const plain = () => notices().map(n => ({ ...n, body: plainText(n.body ?? '') }));
 const titles = () => notices().map(n => n.title);
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
@@ -87,6 +91,9 @@ afterEach(async () => {
     await tick(AMEND_RESULT_MAX_MS); // 結束還在等的確認，不留到下一個測試
     await act(async () => view?.unmount());
     view = undefined;
+    resetUnsettledForTest();
+    m.listeners.clear();
+    setPrivacyMoney(false);
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -116,13 +123,25 @@ describe.each([
 
     it('減量：以減少量和送出前的已取消量判斷，只減一部分不算', async () => {
         await send('qty');
-        expect(m.updateQty).toHaveBeenCalledWith('o1', 2);
+        expect(m.updateQty).toHaveBeenCalledWith('o1', 2, gated);
         m.trades = [row(account, { cancel_quantity: 2 })];
         await tick(1_000);
         expect(titles()).toEqual(['減量已送出']);
         m.trades = [row(account, { cancel_quantity: 3 })];
         await tick(1_000);
-        expect(notices().slice(1)).toEqual([{ kind: 'ok', title: '減量已生效', body: '2330 剩餘 4 → 2 張' }]);
+        expect(plain().slice(1)).toEqual([{ kind: 'ok', title: '減量已生效', body: '2330 剩餘 4 → 2 張' }]);
+        // 通知之後才打開遮蔽金額：數量帶遮蔽標記，渲染時會遮
+        expect(notices().map(n => revealText(n.body!, { priv: false, privMoney: true }))).toEqual(['2330 剩餘 •••••；等待確認', '2330 剩餘 •••••']);
+    });
+
+    it('遮蔽金額：減量已送出、已生效的通知遮蔽數量；結果未知要核對，照實顯示', async () => {
+        setPrivacyMoney(true);
+        await send('qty');
+        expect(notices()[0]!.body).toBe('2330 剩餘 •••••；等待確認');
+        await tick(30_000);
+        expect(notices()[1]).toMatchObject({ kind: 'err', title: '減量結果未知' });
+        expect(notices()[1]!.body).toContain('2330 剩餘 4 → 2 張');
+        expect(m.updateQty).toHaveBeenCalledTimes(1);
     });
 
     it.each<[Kind, string]>([['price', '改價'], ['qty', '減量']])('%s 一直沒變：更新委託一次後通知結果未知（琥珀色），不重送', async (kind, label) => {
@@ -175,6 +194,7 @@ it('送出失敗（結果未知）：沿用原本的通知，不啟動結果確�
     await send('price');
     await tick(30_000);
     expect(titles()).toEqual(['改價失敗或結果未知']);
+    expect(anyUnsettled()).toBe(true); // 讀到較晚的委託之前不提示更新版本
     expect(m.reconcile).not.toHaveBeenCalled();
 });
 
@@ -212,7 +232,7 @@ describe.each([['永豐', sinopac], ['玉山', esun]])('%s：減量等待確認�
         await type('order-action-qty', '1');
         expect(slide().props.disabled).toBe(false);
         await confirm();
-        expect(m.updateQty.mock.calls).toEqual([['o1', 2], ['o1', 1]]);
+        expect(m.updateQty.mock.calls).toEqual([['o1', 2, gated], ['o1', 1, gated]]);
     });
 
     it('改單鎖解除時已經接手：送出成功的通知發出當下就擋住', async () => {
@@ -240,7 +260,7 @@ describe.each([['永豐', sinopac], ['玉山', esun]])('%s：減量等待確認�
         await type('order-action-price', '1085');
         expect(slide().props.disabled).toBe(false);
         await confirm();
-        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('o1', 1085);
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('o1', 1085, gated);
         await open('cancel');
         expect(slide().props.disabled).toBe(false);
         m.cancelOrder.mockResolvedValue(row(account, { status: 'Cancelled', cancel_quantity: 5 }));

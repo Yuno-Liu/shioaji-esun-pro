@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({
     startCondMobile: vi.fn(),
     initTheme: vi.fn(),
     ensureStream: vi.fn(),
+    trading: { trades: [] },
     useTradingState: vi.fn(() => ({ trades: [] })),
     risk: { confirmManualOrders: false },
     setRiskSettings: vi.fn(),
@@ -27,8 +28,8 @@ vi.mock('../../lib/risk', () => ({
     setRiskSettings: (next: object) => { m.setRiskSettings(next); Object.assign(m.risk, next); },
     subscribeRiskSettings: m.subscribeRiskSettings,
 }));
-vi.mock('../../lib/stream', () => ({ ensureStream: m.ensureStream }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState }));
+vi.mock('../../lib/stream', () => ({ ensureStream: m.ensureStream, setReconnectRefreshWait: () => undefined }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState, getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
 // 交易殼層的元件各自連到 src/lib：這裡以空元件隔離，只驗證殼層是否被掛載
 vi.mock('../components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('../components/toast-host', () => ({ ToastHost: () => null }));

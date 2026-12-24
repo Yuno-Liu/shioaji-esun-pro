@@ -13,15 +13,18 @@ async function main(): Promise<void> {
     const log = consoleLogger();
     const config = readConfig(process.env);
     if (!config.token) log.warn('tokenMissing');
-    const engine = new Engine({ config, core, clock: systemClock, log });
+    const engine = new Engine({ config, core, clock: systemClock, log, onWebLost: () => shutdown() });
     const server = new ApiServer(engine);
+    let stopping = false;
+    const shutdown = () => {
+        if (stopping) return;
+        stopping = true;
+        void engine.drain().then(() => { engine.stop(); return server.close(); }).then(() => process.exit(0));
+    };
     await engine.start();
     await server.listen(config.host, config.port);
     log.info('listening', { port: config.port, version: config.version });
 
-    const shutdown = () => {
-        void engine.drain().then(() => { engine.stop(); return server.close(); }).then(() => process.exit(0));
-    };
     process.once('SIGTERM', shutdown);
     process.once('SIGINT', shutdown);
 }
