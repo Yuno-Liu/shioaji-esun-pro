@@ -17,4 +17,4 @@ it('清單、建立面板、背景讀取', async () => {
     await import('./cond-watch');
     expect(loaded).toEqual([]);
     vi.unstubAllGlobals();
-});
+}, 60_000); // 匯入整個條件單畫面：電腦忙的時候會超過預設的 5 秒

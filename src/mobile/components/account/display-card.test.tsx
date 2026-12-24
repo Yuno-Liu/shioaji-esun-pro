@@ -33,7 +33,7 @@ vi.mock('../../../lib/privacy', () => ({
 }));
 vi.mock('../../../lib/shioaji', () => m.send);
 vi.mock('../../../lib/sounds', () => ({ soundEnabled: () => false, setSoundEnabled: vi.fn() }));
-vi.mock('../../lib/fill-audio', () => ({ unlockFillAudio: vi.fn(() => true), playFillSound: vi.fn(() => true) }));
+vi.mock('../../lib/fill-audio', () => ({ unlockFillAudio: vi.fn(() => true), playFillSound: vi.fn(() => true), playAlertSound: vi.fn(() => true) }));
 
 import { getMobileUiSettings, resetMobileUiSettingsForTest } from '../../lib/ui-settings';
 import { getWatchLimitRow, getWatchLogo, getWatchSparklineEnabled, resetWatchPrefsForTest, WATCH_LIMIT_ROW_KEY, WATCH_LOGO_KEY, WATCH_SPARK_KEY } from '../../lib/watch-prefs';
