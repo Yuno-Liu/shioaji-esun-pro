@@ -47,7 +47,7 @@ describe('reorderRequest', () => {
         rememberTicketLot(contract, true);
         const opened = { price: null, seq: 1 } as const;
         expect(opensInOddLot({ code: '2330', action: 'Buy', source: 'button', ...opened }, contract)).toBe(true);
-        expect(opensInOddLot({ ...reorderRequest(trade({ order: { quantity: 5 } }))!, ...opened }, contract)).toBe(false);
+        expect(opensInOddLot({ action: null, source: 'other', ...reorderRequest(trade({ order: { quantity: 5 } }))!, ...opened }, contract)).toBe(false);
     });
 
     it('零股、期貨的倉別與範圍市價照原本的', () => {
