@@ -21,7 +21,7 @@ vi.mock('../../lib/contracts-cache', () => ({ getCachedContract: (c: string) => 
 
 import { loadFuturesLists, resetFuturesListsForTest } from './futures-lists';
 import {
-    groupStockFutures, loadHasDerivs, loadStockFutures, loadWarrants, peekHasDerivs, peekStockFutures, peekWarrants, primeKnownWarrant,
+    groupStockFutures, keepWarrantList, loadHasDerivs, loadStockFutures, loadWarrants, peekHasDerivs, peekStockFutures, peekWarrants, primeKnownWarrant,
     resetStockDerivsForTest, SEEN_KEY, WARRANT_STOCKS, warrantContract, warrantMark,
 } from './stock-derivs';
 
@@ -115,6 +115,19 @@ describe('權證', () => {
         expect(peekWarrants('1103')).toBeUndefined();
     });
 
+    it('重新連線的通知：已經是今天的清單不重讀，前一天的要重讀；真正的變更一律重讀', async () => {
+        const reconnect = () => m.contract.forEach(l => l({ action: 'RECONNECT', base_changed: true, security_type: null }));
+        await loadWarrants('2330');
+        reconnect();
+        expect(peekWarrants('2330')).toBeUndefined();
+        m.warrants.mockResolvedValue(WARRANTS_2330.map(w => ({ ...w, update_date: '2026-12-25' })));
+        await loadWarrants('2330');
+        reconnect();
+        expect(peekWarrants('2330')).toBeDefined();
+        m.contract.forEach(l => l({ action: 'MAINTENANCE', base_changed: true, security_type: null }));
+        expect(peekWarrants('2330')).toBeUndefined();
+    });
+
     it('格式全部看不懂時是失敗，不說成沒有權證', async () => {
         m.warrants.mockResolvedValueOnce([{ code: '030156' }]);
         await expect(loadWarrants('2330')).rejects.toThrow('格式');
@@ -166,6 +179,21 @@ describe('交易頁的權證資料', () => {
         // 已經有完整資料：不蓋掉
         primeKnownWarrant('030157');
         expect(m.prime).toHaveBeenCalledTimes(1);
+    });
+
+    it('重新連線清掉清單、或清單被擠掉之後：畫面上還沒開過的那一檔仍有名稱與標的', async () => {
+        await loadWarrants('2330');
+        m.contract.forEach(l => l({ action: 'RECONNECT', base_changed: true, security_type: null }));
+        expect(peekWarrants('2330')).toBeUndefined();
+        m.cache.set('030157', bare);
+        primeKnownWarrant('030157');
+        expect(m.cache.get('030157')).toMatchObject({ name: '台積電永豐64購16', underlying_code: '2330' });
+        // 從清單點過一檔，之後看了別的股票：上一檔／下一檔走到沒開過的
+        keepWarrantList((await loadWarrants('2330')));
+        m.warrants.mockResolvedValue([WARRANTS_2330[0]!]);
+        for (let i = 0; i < WARRANT_STOCKS; i++) await loadWarrants(`110${i}`);
+        primeKnownWarrant('054460');
+        expect(m.cache.get('054460')).toMatchObject({ underlying_code: '2330', strike_price: 1874.06 });
     });
 
     it('今天的參考價與漲跌停保留', async () => {
