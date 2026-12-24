@@ -16,7 +16,7 @@ import { InlineNote } from '../ui/inline-note';
 import { BottomSheet } from './bottom-sheet';
 
 /** 改名沒有完成；確切原因（結果未確認、名稱重複、清單載入中）由 hook 的通知說明 */
-export const RENAME_UNFINISHED = '改名還沒有完成，原因請看通知。要接著完成時，名稱不用改，再按一次「儲存」。';
+export const RENAME_UNFINISHED = '改名還沒有完成，原因請看通知。通知寫「清單名稱重複」時，請換一個名稱；其他情況名稱不用改，再按一次「儲存」。';
 
 /** 清單名稱長度上限（字元） */
 export const LIST_NAME_MAX = 20;

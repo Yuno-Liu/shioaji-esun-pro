@@ -314,7 +314,7 @@ describe('編輯模式：重新命名與刪除清單', () => {
         await type(' 長線 ');
         await submit();
         expect(m.renameCurrentList).toHaveBeenCalledWith('長線');
-        expect(textOf(one('watch-list-name-error'))).toBe('改名還沒有完成，原因請看通知。要接著完成時，名稱不用改，再按一次「儲存」。');
+        expect(textOf(one('watch-list-name-error'))).toBe('改名還沒有完成，原因請看通知。通知寫「清單名稱重複」時，請換一個名稱；其他情況名稱不用改，再按一次「儲存」。');
         expect(sheet('watch-list-sheet').props.open).toBe(true);
         expect(editing()).toBe(true);
         await submit();
@@ -355,6 +355,23 @@ describe('編輯模式：重新命名與刪除清單', () => {
         } finally {
             m.wl = before;
         }
+    });
+
+    it('別處剛建了同名的清單、一直改不成：畫面說明換一個名稱，照著做就完成', async () => {
+        m.renameCurrentList.mockImplementation(async name => name !== '長線');
+        await render();
+        await edit();
+        await openListSheet('watch-list-rename');
+        await type('長線');
+        for (let i = 0; i < 2; i++) {
+            await submit();
+            expect(textOf(one('watch-list-name-error'))).toContain('通知寫「清單名稱重複」時，請換一個名稱');
+            expect(sheet('watch-list-sheet').props.open).toBe(true);
+        }
+        await type('長線二');
+        await submit();
+        expect(m.renameCurrentList.mock.calls).toEqual([['長線'], ['長線'], ['長線二']]);
+        expect(sheet('watch-list-sheet').props.open).toBe(false);
     });
 
     it('名稱沒變：不呼叫 renameCurrentList，直接關閉', async () => {
