@@ -135,6 +135,11 @@ function StatusLines() {
                     {`${st.failed} 個合約的即時報價沒有訂閱成功，先顯示快照。`}
                 </InlineNote>
             ) : null}
+            {st.stalled > 0 ? (
+                <InlineNote tone='warn' role='status' testId='chain-sub-stalled'>
+                    {`${st.stalled} 個合約的即時報價停住了，先顯示快照。最快每分鐘重新訂閱一次。`}
+                </InlineNote>
+            ) : null}
             {st.error ? (
                 <InlineNote tone='warn' role='status' testId='chain-read-error'>
                     {`${st.error}。${st.readAt ? `淡字停在 ${taipeiClock(st.readAt)} 或更早。` : ''}`}

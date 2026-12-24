@@ -2,7 +2,7 @@
 // - 同時最多 24 筆、只訂五檔、一筆一筆隔開送；換範圍時前一批真的退訂後才補新的；離開、收盤全部放掉。
 // - 訂閱失敗：停下來、說明、保留快照，不一直重送；重試與重新連線才再訂。
 // - 快照：合併成一次、最快 10 秒一次；失敗越隔越久；收盤後不再讀。
-// - 即時的條件：斷線、試撮、別的裝置退訂時不當即時。
+// - 即時的條件：斷線、試撮、別的裝置退訂、太久沒有確認過時不當即時；停住的一分鐘重送一次。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase, ContractInfo } from '../../../lib/types/contract';
 import type { Snapshot } from '../../../lib/types/market';
@@ -76,7 +76,8 @@ vi.mock('../../../lib/quote-quota', async importOriginal => {
 });
 
 import { markOldFrame, noteAllFeedsBroken } from '../../../lib/book-continuity';
-import { createChainFeed, MAX_SUBS, SNAPSHOT_GAP_MS, SUB_GAP_MS, type ChainFeed } from './chain-feed';
+import { pinQuote } from '../../../lib/quote-ownership';
+import { CLOCK_MS, createChainFeed, MAX_SUBS, RESEND_GAP_MS, SNAPSHOT_GAP_MS, SUB_GAP_MS, type ChainFeed } from './chain-feed';
 import { buildRows, contractsFrom, LIVE_CAP, NEAR_SPAN } from './chain-model';
 import { centeredRange } from '../../../lib/option-window';
 import type { ChainContract } from '../../../lib/option-expiry';
@@ -103,6 +104,7 @@ const setStatus = (status: string) => {
 };
 
 let feed: ChainFeed;
+let unpin: (() => void)[] = [];
 const wantAt = (center: number) => feed.setWant({
     probe: rows[0]!.call!, underlying: 'IX0001',
     live: contractsFrom(rows, { first: center - 6, last: center + 5 }, center),
@@ -131,6 +133,7 @@ afterEach(async () => {
     // 沒有結果的請求會擋住 quote-ownership 的佇列，不留給下一個測試
     m.hung.splice(0).forEach(end => end());
     feed.stop();
+    unpin.splice(0).forEach(end => end());
     await run(20_000);
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -163,6 +166,29 @@ describe('訂閱的數量與速度', () => {
     it('一直換範圍也不超過 24 筆', async () => {
         start();
         for (const d of [3, 9, 15, -6, -14, 0, 20]) { await run(1_700); wantAt(ATM + d); }
+        await run(20_000);
+        expect(m.peak).toBeLessThanOrEqual(MAX_SUBS);
+        expect(m.broker.size).toBe(MAX_SUBS);
+    });
+
+    it('條件單釘住的合約捲走後仍開著：不佔這一頁的名額，新的範圍全部訂得到', async () => {
+        const pinned = [rows[ATM]!.call!, rows[ATM]!.put!, rows[ATM + 1]!.call!];
+        unpin = pinned.map(c => pinQuote(c, 'BidAsk'));
+        start();
+        await run(12_000);
+        wantAt(ATM - 20);
+        await run(30_000);
+        const wanted = contractsFrom(rows, { first: ATM - 26, last: ATM - 15 }, ATM - 20).map(c => c.code);
+        expect([...m.broker].sort()).toEqual([...wanted, ...pinned.map(c => c.code)].sort());
+    });
+
+    it('退到背景時計時器停住、退訂還沒送出，換到別的範圍也不超過 24 筆', async () => {
+        start();
+        await run(12_000);
+        feed.setActive(false);
+        vi.setSystemTime(Date.now() + 5 * 60_000);
+        wantAt(ATM + 20);
+        feed.setActive(true);
         await run(20_000);
         expect(m.peak).toBeLessThanOrEqual(MAX_SUBS);
         expect(m.broker.size).toBe(MAX_SUBS);
@@ -247,8 +273,12 @@ describe('訂閱失敗', () => {
         setStatus('down');
         expect(feed.getStatus().streaming).toBe(false);
         expect(feed.view(code(0))).toMatchObject({ quote: 'snapshot', bid: 99 });
+        await run(5 * 60_000);
+        const calls = m.calls.length;
         setStatus('live');
-        await run(1_000);
+        // 重新連線會重訂一遍，這裡不另外重送
+        await run(25_000);
+        expect(m.calls).toHaveLength(calls);
         expect(feed.view(code(0)).quote).toBe('snapshot');
         book(code(0), '107', '108');
         await run(REPAINT);
@@ -287,10 +317,113 @@ describe('即時與快照', () => {
         await run(2 * SNAPSHOT_GAP_MS + 500);
         expect(feed.view(code(0))).toMatchObject({ quote: 'snapshot', bid: 99, ask: 101 });
         expect(feed.view(code(1)).quote).toBe('live');
-        expect(m.calls.slice(calls).map(c => c.code)).toEqual([code(0)]);
+        expect(m.calls.slice(calls).map(c => c.code).filter(c => c === code(0) || c === code(1))).toEqual([code(0)]);
         book(code(0), '98', '100');
         await run(REPAINT);
         expect(feed.view(code(0))).toMatchObject({ quote: 'live', bid: 98 });
+    });
+
+    it('快照讀不到、五檔也停住（別的裝置退訂了）：30 秒後不再當即時，並一筆一筆重送；收到新的就恢復', async () => {
+        for (const end of ['error', 'quota'] as const) {
+            start();
+            await run(9_000);
+            if (end === 'quota') { m.quota = 'used'; m.snapshots.mockResolvedValue([]); }
+            else m.snapshots.mockRejectedValue(new Error('500'));
+            book(code(0), '105', '106');
+            await run(25_000);
+            expect(feed.view(code(0)).quote).toBe('live');
+            const calls = m.calls.length;
+            await run(11_000);
+            expect(feed.view(code(0))).toMatchObject({ quote: 'snapshot', bid: 99, ask: 101 });
+            await run(10_000);
+            const sent = m.calls.slice(calls);
+            expect(sent.filter(c => c.code === code(0))).toHaveLength(1);
+            expect(Math.min(...sent.slice(1).map((c, i) => c.at - sent[i]!.at))).toBeGreaterThanOrEqual(SUB_GAP_MS);
+            // 同一個合約最快一分鐘一次
+            await run(120_000);
+            const times = m.calls.slice(calls).filter(c => c.code === code(0)).map(c => c.at);
+            expect(times.length).toBeGreaterThanOrEqual(2);
+            expect(Math.min(...times.slice(1).map((at, i) => at - times[i]!))).toBeGreaterThanOrEqual(RESEND_GAP_MS);
+            book(code(0), '107', '108');
+            await run(REPAINT);
+            expect(feed.view(code(0))).toMatchObject({ quote: 'live', bid: 107 });
+            feed.stop();
+            await run(20_000);
+            feed = createChainFeed();
+            m.snapshots.mockReset().mockImplementation(async (list: ContractBase[]) => answer(list));
+        }
+    });
+
+    it('報價沒變、快照相同：一直是即時，不重送', async () => {
+        start();
+        await run(9_000);
+        book(code(0), '99', '101');
+        const before = m.calls.filter(c => c.code === code(0)).length;
+        await run(120_000);
+        expect(feed.view(code(0))).toMatchObject({ quote: 'live', bid: 99 });
+        expect(m.calls.filter(c => c.code === code(0))).toHaveLength(before);
+    });
+
+    it('停住的合約：一分鐘內再停一次、重送失敗，之後都會再送，並說明有幾個停住', async () => {
+        const resent = () => m.calls.filter(c => c.code === code(0)).length - 1;
+        start();
+        await run(9_000);
+        book(code(0), '80', '82');
+        await run(22_000);
+        expect(resent()).toBe(1);
+        // 恢復後馬上又停住：還不到一分鐘
+        book(code(0), '81', '83');
+        await run(25_000);
+        expect(feed.view(code(0)).quote).toBe('snapshot');
+        expect(resent()).toBe(1);
+        expect(feed.getStatus()).toMatchObject({ stalled: 1, failed: 0 });
+        m.fails = true;
+        await run(40_000);
+        expect(resent()).toBe(2);
+        await run(35_000);
+        expect(feed.getStatus().stalled).toBe(1);
+        m.fails = false;
+        await run(30_000);
+        expect(resent()).toBe(3);
+        book(code(0), '98', '100');
+        await run(CLOCK_MS);
+        expect(feed.view(code(0)).quote).toBe('live');
+        expect(feed.getStatus().stalled).toBe(0);
+    });
+
+    it('退到背景時計時器停住、沒有真的退訂：回來後之前的五檔不當即時，收到新的才是', async () => {
+        start();
+        await run(12_000);
+        book(code(0), '105', '106');
+        await run(REPAINT);
+        expect(feed.view(code(0)).quote).toBe('live');
+        m.snapshots.mockImplementation(() => new Promise(() => undefined));
+        for (const away of [5 * 60_000, 5_000]) {
+            feed.setActive(false);
+            vi.setSystemTime(Date.now() + away);
+            feed.setActive(true);
+            const seen = new Set<string>();
+            for (let i = 0; i < 40; i++) { await run(200); seen.add(feed.view(code(0)).quote); }
+            expect(m.calls.filter(c => c.code === code(0))).toHaveLength(1); // 真的沒有退訂過
+            expect(seen.has('live')).toBe(false);
+            book(code(0), '107', '108');
+            await run(REPAINT);
+            expect(feed.view(code(0))).toMatchObject({ quote: 'live', bid: 107 });
+        }
+    });
+
+    it('訂閱之前 store 裡已經有的五檔（別的畫面留下的）：快照確認過才當即時', async () => {
+        unpin = [pinQuote(rows[ATM]!.call!, 'BidAsk')];
+        await run(1_000);
+        book(code(0), '99', '101');
+        let reply = () => undefined as void;
+        m.snapshots.mockImplementation((list: ContractBase[]) => new Promise(resolve => { reply = () => resolve(answer(list)); }));
+        start();
+        await run(6_000);
+        expect(feed.view(code(0)).quote).toBe('none');
+        reply();
+        await run(100);
+        expect(feed.view(code(0))).toMatchObject({ quote: 'live', bid: 99 });
     });
 
     it('一格最多每 250 毫秒通知一次，內容沒變不通知，別格不受影響', async () => {
@@ -372,6 +505,20 @@ describe('快照', () => {
         expect(feed.view(code(0)).at).toBeGreaterThanOrEqual(Date.parse('2026-12-28T13:45:00+08:00'));
         await run(120_000);
         expect(m.snapshots).toHaveBeenCalledTimes(times);
+    });
+
+    it('收盤後的回覆一直缺一個合約：也只再讀一次就停', async () => {
+        vi.setSystemTime(Date.parse('2026-12-28T13:44:30+08:00'));
+        start();
+        await run(1_000);
+        m.snapshots.mockImplementation(async (list: ContractBase[]) => answer(list).filter(s => s.code !== code(1)));
+        await run(60_000);
+        const times = m.snapshots.mock.calls.length;
+        await run(180_000);
+        expect(m.snapshots).toHaveBeenCalledTimes(times);
+        // 之前讀到的留著，時間也是之前的
+        expect(feed.view(code(1))).toMatchObject({ quote: 'snapshot', bid: 99 });
+        expect(feed.view(code(1)).at).toBeLessThan(Date.parse('2026-12-28T13:45:00+08:00'));
     });
 
     it('伺服器沒有給的合約說沒有資料；離開 10 分鐘後回來不顯示之前的', async () => {

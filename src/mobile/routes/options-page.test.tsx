@@ -302,6 +302,22 @@ describe('沒有資料與說明', () => {
         expect(m.held.size).toBe(24);
     });
 
+    it('即時報價停住：改用快照並說明，收到新的就消失', async () => {
+        saveOptionExpiry('TXO:2027-01-20');
+        await open();
+        await run(9_000);
+        await book('TXO37400A7', '80', '82');
+        await run(1_000);
+        expect(cell(37400).props['data-quote']).toBe('live');
+        await run(30_000);
+        expect(cell(37400).props['data-quote']).toBe('snapshot');
+        expect(text(hosts('chain-sub-stalled')[0]!)).toBe('1 個合約的即時報價停住了，先顯示快照。最快每分鐘重新訂閱一次。');
+        await book('TXO37400A7', '119', '121');
+        await run(5_000);
+        expect(cell(37400).props['data-quote']).toBe('live');
+        expect(hosts('chain-sub-stalled')).toHaveLength(0);
+    });
+
     it('快照讀不到：不標價平、不顯示價格，說明原因', async () => {
         m.snapshots.mockRejectedValue(new Error('500'));
         await open();

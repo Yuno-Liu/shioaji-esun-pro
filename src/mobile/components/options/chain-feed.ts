@@ -6,8 +6,10 @@
 // - 離開、退到背景、換到期日、不在交易時段都放掉。
 // 其他列的價格和全部的成交價來自一次合併的快照，最快 10 秒一次，只查畫面附近的履約價。
 //
-// 即時的條件：訂閱成功、連線中、這份五檔是訂閱之後收到的、不是試撮、在交易時段內。少一項就改用快照（附讀取時間）。
-// 別的裝置可能把同一個合約退訂，這裡的連線還在卻收不到新的：兩次快照都和手上同一份五檔不同，就不當即時，並重送訂閱。
+// 即時的條件：訂閱成功、連線中、不是試撮、在交易時段內，而且最近 30 秒內確認過這份五檔是現在的（少一項就改用快照，附讀取時間）：
+// 訂閱之後收到新的一份，或快照的買賣價和它相同，都算確認。訂閱當下 store 裡已經有的那一份，沒有確認過就不算。
+// 別的裝置可能把同一個合約退訂，這裡的連線還在卻收不到新的。兩次快照都和手上同一份不同（停住了），或 30 秒沒有確認過，
+// 就重送訂閱：一筆一筆送，同一個合約最快一分鐘一次，直到恢復為止。
 //
 // 每一格自己訂閱自己的內容（subscribe／view），密集的報價只重繪那一格，不經過頁面。
 
@@ -20,7 +22,8 @@ import { getQuote, getRegisteredSubscriptions, getStreamStatus, subscribeQuoteSt
 import type { ContractBase, ContractInfo } from '../../../lib/types/contract';
 import type { Snapshot, SseBidAsk } from '../../../lib/types/market';
 import { inSession } from '../../lib/price-alert-rules';
-import { bookDiffers, chainSession, LIVE_CAP, NO_VIEW, pickReference, sameView, sideView, type ChainReference, type ChainSession, type SideView } from './chain-model';
+import { BOOK_QUIET_MS } from '../../lib/quiet-book';
+import { bookMatches, chainSession, LIVE_CAP, NO_VIEW, pickReference, sameView, sideView, type ChainReference, type ChainSession, type SideView } from './chain-model';
 
 /** 這一頁同時最多幾筆訂閱（12 檔 × 買賣權） */
 export const MAX_SUBS = LIVE_CAP * 2;
@@ -32,6 +35,10 @@ const MANY_DROPS = 8;
 const DROP_WINDOW_MS = 7_000;
 /** 訂閱等多久沒有結果就算失敗 */
 export const SUB_WAIT_MS = 10_000;
+/** 重送最多等多久：成交與五檔各一次 */
+const RESEND_WAIT_MS = 2 * SUB_WAIT_MS;
+/** 放掉之後這麼久還開著的，是別的畫面或條件單在用，不再算這一頁的（要比釋放寬限加退訂、退訂失敗 10 秒後再退都久） */
+export const LEAVE_WAIT_MS = 12_000;
 /** 連續幾筆失敗就停下來 */
 const HALT_AFTER = 3;
 /** 兩次快照至少隔多久 */
@@ -45,7 +52,7 @@ export const CLOCK_MS = 5_000;
 /** 離開後再回來，這麼久以前的快照不再顯示 */
 export const KEEP_MS = 10 * 60_000;
 /** 同一個合約重送訂閱至少隔多久 */
-const RESEND_GAP_MS = 60_000;
+export const RESEND_GAP_MS = 60_000;
 
 type SubState = 'off' | 'opening' | 'on' | 'failed';
 
@@ -60,10 +67,15 @@ interface Cell {
     timer?: ReturnType<typeof setTimeout>;
     /** 等 timer 的期間又收到新的 */
     waiting?: boolean;
+    /** 手上這份五檔，與最近一次確認它是現在的時間 */
+    book?: SseBidAsk;
+    provenAt: number;
     /** 連續幾次快照和手上這份五檔不同 */
     differs: number;
-    differBook?: SseBidAsk;
-    lost: boolean;
+    /** 從什麼時候確定停住了；收到新的才恢復 */
+    lostAt: number | null;
+    /** 這次訂閱（或重新連線）的時間 */
+    since: number;
     resentAt: number;
     view: SideView;
 }
@@ -73,6 +85,8 @@ export interface FeedStatus {
     streaming: boolean;
     /** 沒有訂閱成功的合約數 */
     failed: number;
+    /** 訂閱過、但報價停住了的合約數（會自動重送） */
+    stalled: number;
     /** 快照讀取失敗的說明 */
     error: string | null;
     /** 最近一次成功的快照 */
@@ -96,6 +110,8 @@ export function createChainFeed() {
     const refListeners = new Set<() => void>();
     /** 已經放掉、但還沒真的退訂的（釋放有寬限） */
     const leaving = new Set<string>();
+    /** leaving 最近一次增減的時間 */
+    let leavingAt = 0;
     let want: FeedWant | null = null;
     let active = false;
     let offStatus: (() => void) | undefined;
@@ -104,6 +120,8 @@ export function createChainFeed() {
     let opening: { cell: Cell; since: number } | null = null;
     let heldAt = Number.NEGATIVE_INFINITY;
     let badRun = 0;
+    /** 重送訂閱還沒有結果：什麼時候送的 */
+    let resending = Number.NEGATIVE_INFINITY;
     /** 最近放掉的時間 */
     let drops: number[] = [];
     let snapTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,24 +138,38 @@ export function createChainFeed() {
     let reference: ChainReference | null = null;
     /** 讀過一次基準了（成功或失敗） */
     let refTried = false;
-    let status: FeedStatus = { session: 'closed', streaming: false, failed: 0, error: null, readAt: null };
+    let status: FeedStatus = { session: 'closed', streaming: false, failed: 0, stalled: 0, error: null, readAt: null };
 
     const open = (now = Date.now()) => !!want && inSession(want.probe, now);
     const streaming = () => getStreamStatus() === 'live';
 
     function cellOf(c: ContractInfo): Cell {
         let cell = cells.get(c.code);
-        if (!cell) cells.set(c.code, cell = { c, askedAt: null, askedOpen: false, sub: 'off', differs: 0, lost: false, resentAt: 0, view: NO_VIEW });
+        if (!cell) cells.set(c.code, cell = { c, askedAt: null, askedOpen: false, sub: 'off', provenAt: Number.NEGATIVE_INFINITY, differs: 0, lostAt: null, since: 0, resentAt: 0, view: NO_VIEW });
         return cell;
     }
 
+    /** 收到新的一份就是現在的 */
+    function track(cell: Cell): SseBidAsk | undefined {
+        const book = getQuote(cell.c.code)?.bidask;
+        if (book !== cell.book) {
+            cell.book = book;
+            cell.provenAt = Date.now();
+            cell.lostAt = null;
+            cell.differs = 0;
+        }
+        return book;
+    }
+    /** 這次訂閱手上的五檔；不保證是現在的 */
+    function heldBook(cell: Cell): SseBidAsk | undefined {
+        if (cell.sub !== 'on' || !streaming() || !open() || !isFeedOpen(cell.c.code, 'BidAsk', false)) return undefined;
+        const book = track(cell);
+        return !book || isOldFrame(book) || book.simtrade ? undefined : book;
+    }
     /** 確定還在更新的即時五檔 */
     function liveBook(cell: Cell): SseBidAsk | undefined {
-        if (cell.sub !== 'on' || !streaming() || !open() || !isFeedOpen(cell.c.code, 'BidAsk', false)) return undefined;
-        const book = getQuote(cell.c.code)?.bidask;
-        if (!book || isOldFrame(book) || book.simtrade) return undefined;
-        if (cell.lost && book !== cell.differBook) cell.lost = false;
-        return cell.lost ? undefined : book;
+        const book = heldBook(cell);
+        return cell.lostAt === null && Math.abs(Date.now() - cell.provenAt) < BOOK_QUIET_MS ? book : undefined;
     }
     function refresh(cell: Cell) {
         const next = sideView(cell.c, liveBook(cell), cell.snap, cell.askedAt, Date.now());
@@ -154,6 +186,8 @@ export function createChainFeed() {
             streaming: streaming(),
             // 連續失敗停下來時，還沒訂的也算
             failed: want && active && open(now) ? want.live.filter(c => { const sub = cells.get(c.code)?.sub; return sub === 'failed' || (badRun >= HALT_AFTER && sub !== 'on'); }).length : 0,
+            // 剛停住的先不說：重送之後多半馬上恢復
+            stalled: want && active && open(now) && streaming() ? want.live.filter(c => { const at = cells.get(c.code)?.lostAt ?? null; return at !== null && Math.abs(now - at) >= CLOCK_MS; }).length : 0,
             error: status.error,
             readAt: status.readAt,
         };
@@ -178,16 +212,19 @@ export function createChainFeed() {
         cell.sub = sub;
         clearTimeout(cell.timer);
         cell.timer = undefined;
-        cell.lost = false;
+        cell.lostAt = null;
         cell.differs = 0;
+        cell.provenAt = Number.NEGATIVE_INFINITY;
         if (release) {
             leaving.add(cell.c.code);
+            leavingAt = Date.now();
             drops.push(Date.now());
             release();
         }
         refresh(cell);
     }
     function onQuote(cell: Cell) {
+        track(cell);
         if (cell.timer !== undefined) { cell.waiting = true; return; }
         cell.waiting = false;
         refresh(cell);
@@ -202,9 +239,21 @@ export function createChainFeed() {
         cell.sub = 'opening';
         heldAt = Date.now();
         opening = { cell, since: heldAt };
+        cell.since = heldAt;
+        // 之前留下的那一份不算：放掉到重新訂閱之間可能漏了好幾分鐘（退到背景時計時器會停，不一定真的退訂過）
+        cell.book = getQuote(code)?.bidask;
+        cell.provenAt = Number.NEGATIVE_INFINITY;
         const offQuote = subscribeQuoteStore(code, () => onQuote(cell));
         const release = retainQuote(cell.c, 'BidAsk');
         cell.release = () => { offQuote(); release(); };
+    }
+    /** 停住了，或太久沒有確認過：該再送一次訂閱 */
+    const needsResend = (cell: Cell, now: number) => cell.sub === 'on' && Math.abs(now - cell.resentAt) >= RESEND_GAP_MS
+        && (cell.lostAt !== null || Math.abs(now - Math.max(cell.provenAt, cell.since)) >= BOOK_QUIET_MS);
+    function resend(cell: Cell) {
+        resending = heldAt = cell.resentAt = Date.now();
+        // 失敗也不會有新的五檔：一分鐘後還沒恢復就再送
+        void resendContractQuotes(cell.c).catch(() => undefined).finally(() => { resending = Number.NEGATIVE_INFINITY; });
     }
     /** 訂閱失敗時 lib 也會標成有結果了，要看有沒有登記到 */
     const registered = (code: string) => getRegisteredSubscriptions().some(s => s.code === code && s.quote_type === 'BidAsk' && s.intraday_odd !== true);
@@ -220,7 +269,9 @@ export function createChainFeed() {
             if (cell.release) { drop(cell); dropped = true; }
             else if (cell.sub === 'failed') cell.sub = 'off';
         }
-        for (const code of leaving) if (!isFeedHeld(code, 'BidAsk', false)) leaving.delete(code);
+        const now = Date.now();
+        for (const code of leaving) if (!isFeedHeld(code, 'BidAsk', false)) { leaving.delete(code); leavingAt = now; }
+        if (Math.abs(now - leavingAt) >= LEAVE_WAIT_MS) leaving.clear();
         if (opening) {
             const { cell, since } = opening;
             const settled = isFeedOpen(cell.c.code, 'BidAsk', false);
@@ -237,16 +288,22 @@ export function createChainFeed() {
             }
             publish();
         }
-        if (badRun >= HALT_AFTER || !streaming()) return undefined;
+        if (!streaming()) return undefined;
         // 放掉和新訂不在同一次做：quote-ownership 每次變動都對一次帳，連著兩次會把失敗的重送一遍
         if (dropped) return again();
-        const next = live.find(c => (cells.get(c.code)?.sub ?? 'off') === 'off');
-        if (!next) return undefined;
-        const held = [...cells.values()].filter(c => c.release).length;
-        const others = [...leaving].filter(code => code !== next.code).length;
-        drops = drops.filter(at => Math.abs(Date.now() - at) < DROP_WINDOW_MS);
+        const next = badRun < HALT_AFTER ? live.find(c => (cells.get(c.code)?.sub ?? 'off') === 'off') : undefined;
+        const silent = next ? undefined : live.map(cellOf).find(cell => needsResend(cell, now));
+        if (!next && !silent) return undefined;
+        drops = drops.filter(at => Math.abs(now - at) < DROP_WINDOW_MS);
         const gap = drops.length > MANY_DROPS ? AFTER_DROP_GAP_MS : SUB_GAP_MS;
-        if (held + others < MAX_SUBS && Math.abs(Date.now() - heldAt) >= gap) hold(cellOf(next));
+        // 重送還沒有結果時不送下一筆：排在它後面等，會被誤認成訂閱失敗
+        if (Math.abs(now - heldAt) < gap || Math.abs(now - resending) < RESEND_WAIT_MS) return again();
+        if (silent) resend(silent);
+        else if (next) {
+            const held = [...cells.values()].filter(c => c.release).length;
+            const others = [...leaving].filter(code => code !== next.code).length;
+            if (held + others < MAX_SUBS) hold(cellOf(next));
+        }
         return again();
     }
     function again() {
@@ -308,31 +365,24 @@ export function createChainFeed() {
             if (futureAsked) futureTried = true;
             refListeners.forEach(l => l());
             publish();
+            if (active && pumpTimer === undefined) pump(); // 有停住的就重送
             planRead();
         }
     }
 
     function apply(cell: Cell, snap: Snapshot | undefined, asked: number, askedOpen: boolean, bookThen: SseBidAsk | undefined) {
+        cell.askedOpen = askedOpen;
         // 回覆裡沒有這個合約：留著之前的（帶著之前的時間）
+        if (snap || cell.askedAt === null) cell.askedAt = asked;
         if (snap) {
             cell.snap = snap;
-            cell.askedAt = asked;
-            cell.askedOpen = askedOpen;
-            const book = liveBook(cell);
-            if (book && book === bookThen && bookDiffers(cell.c, book, snap)) {
-                cell.differs = cell.differBook === book ? cell.differs + 1 : 1;
-                cell.differBook = book;
-                if (cell.differs >= 2) {
-                    cell.lost = true;
-                    if (asked - cell.resentAt >= RESEND_GAP_MS) {
-                        cell.resentAt = asked;
-                        void resendContractQuotes(cell.c).catch(() => undefined);
-                    }
-                }
-            } else if (!cell.lost) cell.differs = 0;
-        } else if (cell.askedAt === null) {
-            cell.askedAt = asked;
-            cell.askedOpen = askedOpen;
+            const book = heldBook(cell);
+            // 讀取期間收到新的一份就不比
+            if (book && book === bookThen && cell.lostAt === null) {
+                const same = bookMatches(cell.c, book, snap);
+                if (same) { cell.differs = 0; cell.provenAt = asked; }
+                else if (same === false && ++cell.differs >= 2) cell.lostAt = Date.now();
+            }
         }
         refresh(cell);
     }
@@ -375,11 +425,14 @@ export function createChainFeed() {
             return;
         }
         forgetOld();
+        leavingAt = Date.now(); // 在背景時退訂可能停住了，從現在重新等
         badRun = 0;
         readFails = 0;
         let was = streaming();
         offStatus = subscribeStatusStore(() => {
             const live = streaming();
+            // 重新連線會把登記的全部重訂一遍，從現在起算 30 秒再看
+            if (live && !was) for (const cell of cells.values()) cell.since = Date.now();
             refreshAll();
             if (live && !was) retry();
             else publish();

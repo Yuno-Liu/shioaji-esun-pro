@@ -4,7 +4,7 @@ import type { ChainContract, OptionExpiry } from '../../../lib/option-expiry';
 import type { Snapshot, SseBidAsk } from '../../../lib/types/market';
 import { janContracts } from './chain-test-data';
 import {
-    bookDiffers, buildRows, chainSession, contractsFrom, expiryLabel, guessIndex, LIVE_CAP, liveWindow, nearestIndex, pickReference, quoteText, referenceText,
+    bookMatches, buildRows, chainSession, contractsFrom, expiryLabel, guessIndex, LIVE_CAP, liveWindow, nearestIndex, pickReference, quoteText, referenceText,
     sideAriaLabel, sideView, tradeText,
 } from './chain-model';
 
@@ -77,9 +77,10 @@ describe('一格的內容', () => {
             .toBe('買權 37,400，價內，沒有買價，賣價 1,550，10:31:00 的快照，成交 1540，開啟交易頁');
     });
     it('五檔與快照不同；快照兩邊都空時不判斷', () => {
-        expect(bookDiffers(c, book('1535', 1, '1550', 1), snap())).toBe(false);
-        expect(bookDiffers(c, book('1530', 1, '1550', 1), snap())).toBe(true);
-        expect(bookDiffers(c, book('1530', 1, '1550', 1), snap({ buy_price: 0, sell_price: 0 }))).toBe(false);
+        expect(bookMatches(c, book('1535', 1, '1550', 1), snap())).toBe(true);
+        expect(bookMatches(c, book('1530', 1, '1550', 1), snap())).toBe(false);
+        expect(bookMatches(c, book('1530', 1, '1550', 1), snap({ buy_price: 0, sell_price: 0 }))).toBeNull();
+        expect(bookMatches(c, book('0', 0, '0', 0), snap({ buy_price: 0, sell_price: 0 }))).toBe(true);
     });
 });
 

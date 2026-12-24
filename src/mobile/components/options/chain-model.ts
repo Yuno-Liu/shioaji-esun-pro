@@ -138,12 +138,12 @@ export function sideView(c: ContractInfo, book: SseBidAsk | undefined, snap: Sna
 export const sameView = (a: SideView, b: SideView): boolean =>
     a === b || (a.quote === b.quote && a.bid === b.bid && a.ask === b.ask && a.trade === b.trade && a.last === b.last && a.at === b.at);
 
-/** 即時五檔的買一賣一和快照不同（快照兩邊都沒有價時看不出來，不算） */
-export function bookDiffers(c: ContractInfo, book: SseBidAsk, snap: Snapshot): boolean {
+/** 即時五檔的買一賣一和快照是否相同；快照兩邊都沒有價、五檔有價時看不出來，回傳 null */
+export function bookMatches(c: ContractInfo, book: SseBidAsk, snap: Snapshot): boolean | null {
     const bid = positive(snap.buy_price), ask = positive(snap.sell_price);
-    if (bid === null && ask === null) return false;
     const best = displayBook(c.code, undefined, book, c.target_code);
-    return (best?.bids[0]?.price ?? null) !== bid || (best?.asks[0]?.price ?? null) !== ask;
+    if ((best?.bids[0]?.price ?? null) === bid && (best?.asks[0]?.price ?? null) === ask) return true;
+    return bid === null && ask === null ? null : false;
 }
 
 /** 價格文字：照原值，不吸附跳動單位（級距表還沒載入時會吸錯） */
