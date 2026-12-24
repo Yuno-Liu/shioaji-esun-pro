@@ -144,9 +144,12 @@ function follow(account: AccountRef, code: string, action: Action, units: number
     const loaded = import('./trading-state').then(s => { store = s; }).catch(() => undefined);
     void import('./trigger-engine').then(e => { engine = e; }).catch(() => undefined);
     const state = () => store!.getTradingState();
+    const rows = () => state().positions.filter(p => p.account && keyOf(p.account, p.code) === keyOf(account, code)
+        && condOf(account, 'cond' in p ? p.cond : undefined) === cond);
+    /** 待對帳, or shares that may be gone already: the quantity proves nothing */
+    const unsure = () => rows().some(p => p.reconcileReason || p.doubtful);
     /** held in the direction this order takes away from */
-    const held = () => state().positions.filter(p => p.account && keyOf(p.account, p.code) === keyOf(account, code)
-        && condOf(account, 'cond' in p ? p.cond : undefined) === cond)
+    const held = () => rows()
         .reduce((n, p) => n + (p.direction === action ? -p.quantity : p.quantity), 0);
     let at = 0;
     let before = 0;
@@ -175,11 +178,12 @@ function follow(account: AccountRef, code: string, action: Action, units: number
     };
     const qty = (n: number) => secretMoney(account.account_type === 'S' ? fmtStockLots(n) : `${n} 口`);
     /** The positions still show `lots`, and nothing else can have closed them. */
-    const stillHeld = (lots: number) => held() >= lots && !!engine
+    const stillHeld = (lots: number) => held() >= lots && !unsure() && !!engine
         && !closesOf(account, code, cond).some(([other, c]) => other !== id && (!c.done || c.done >= at))
-        && !engine.getExits().some(e => keyOf(e.account, e.orderCode) === keyOf(account, code) && e.action === action
+        // stop exits sell cash (or futures), never 融資 or 融券
+        && !(cond === 'Cash' && engine.getExits().some(e => keyOf(e.account, e.orderCode) === keyOf(account, code) && e.action === action
             // its fill may be a moment ahead of the positions
-            && (engine!.holdsLots(e) || (e.filled > 0 && e.at >= at - 10_000)));
+            && (engine!.holdsLots(e) || (e.filled > 0 && e.at >= at - 10_000))));
     const tell = () => {
         const now = legs!.filter(l => refused(l) && !told.has(l.orderId));
         if (!now.length) return;
@@ -203,7 +207,7 @@ function follow(account: AccountRef, code: string, action: Action, units: number
             : whole || all ? '' : `另外 ${qty(rest)} ${fills() >= rest ? '已成交' : '請看委託與成交回報'}。`;
         notify({ kind: 'err', title, body: still
             ? `${what}${whole ? '完全沒有成交，部位還在；' : `這部分還沒平掉。${other}`}請核對持倉後再處理`
-            : `${what}可能已由前一筆平倉處理，${other}請核對持倉` });
+            : `${what}${unsure() ? '持倉資料還在核對，' : '可能已由前一筆平倉處理，'}${other}請核對持倉` });
     };
     const look = () => {
         // closed, then opened again, must not look like a fill that is missing

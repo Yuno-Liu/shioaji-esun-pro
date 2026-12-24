@@ -83,6 +83,31 @@ describe('per condition', () => {
         publish({ trades: [row('1', 2, REFUSED)] });
         expect(said().map(s => s[0])).toEqual([`${what.startsWith('cash') ? '' : what.slice(0, 2)}平倉沒有成立 2330`]);
     });
+    it.each([
+        ['cash 待對帳', undefined, { reconcileReason: '有成交待確認' }],
+        ['融資 with shares that may be gone', M, { doubtful: 1000 }],
+    ] as const)('%s: does not say that the position is still there, and gives the reason', async (_n, cond, flag) => {
+        m.state = { positions: [{ ...pos(2000, cond), ...flag }], trades: [row('1', 2)] };
+        await closing('1', 2, 'Sell', cond);
+        publish({ trades: [row('1', 2, REFUSED)] });
+        const [[title, body]] = said() as [readonly [string, string]];
+        expect(title).toBe(`${cond ? '融資' : ''}平倉沒有成立 2330`);
+        expect(body).toContain('持倉資料還在核對，請核對持倉');
+        expect(body).not.toMatch(/部位還在|前一筆/);
+    });
+    it('a flag on the row of another condition changes nothing', async () => {
+        m.state = { positions: [pos(2000, M), { ...pos(1000), reconcileReason: '有成交待確認' }], trades: [row('1', 2)] };
+        await closing('1', 2, 'Sell', M);
+        publish({ trades: [row('1', 2, REFUSED)] });
+        expect(said().map(s => s[0])).toEqual(['融資平倉失敗，部位還在 2330']);
+    });
+    it.each([['融資', M, '融資平倉失敗，部位還在 2330'], ['cash', undefined, '平倉沒有成立 2330']] as const)('a stop exit that is out sells cash: %s', async (_n, cond, title) => {
+        m.exits = [{ id: 'e', at: T0, account: S, orderCode: '2330', action: 'Sell', status: 'working', quantity: 1, filled: 0 }];
+        m.state = { positions: [pos(2000), pos(2000, M)], trades: [row('1', 2)] };
+        await closing('1', 2, 'Sell', cond);
+        publish({ trades: [row('1', 2, REFUSED)] });
+        expect(said().map(s => s[0])).toEqual([title]);
+    });
     it('cash and 融資 of one stock at once: the fill of one does not hide or end the other', async () => {
         m.state = { positions: [pos(1000), pos(2000, M)], trades: [row('c', 1), row('m', 2)] };
         await closing('c', 1, 'Sell');

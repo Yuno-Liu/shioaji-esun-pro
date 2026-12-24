@@ -110,7 +110,7 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 | `src/hooks/use-watchlist.ts` `loadList` | `showReady`：第一次載入時先顯示查到的列並查價；`firstLoadSeq`：載入中的商品異動延到載入完 | 一檔商品很慢時，整份清單只有一列、沒有價格 |
 | `src/hooks/use-watchlist.ts` `waitingLists`、`RECOVER_GAPS_MS` | 開啟（或重試）時一直讀不到清單，之後自己再讀：先只發一個讀取，讀到清單才 `retryLoad({ auto: true })`；最多 6 次、間隔 30 秒～5 分鐘，連線恢復、回到前景、網路恢復、商品檔更新時重新計次（兩次至少隔 10 秒）。讀到空的不採用、不建預設清單；403 與存檔失敗不自動重讀 | 券商晚一點才連上時，桌面與手機的自選清單都會自己回來 |
 | `src/lib/trade.ts` `placeStockExitByShares` | （使用者 2026-12-25 同意）可選的 `onAnswered`：每一筆得到回應後立刻同步交出該筆委託，零股那筆失敗時也拿得到整張那筆。丟出的錯誤不理會。送哪些單、順序、內容、檢查與錯誤都不變；沒給就和上游一樣 | 整張送出、零股失敗後，整張又被券商退回時，手機只有一般的「委託失敗」，沒說部位還在 |
-| `src/lib/close-guard.ts` | （同上，使用者 2026-12-25 同意）只新增：`trackClose`、`closeIsOut` 可帶信用條件（沒帶＝現股），持倉與在途紀錄依條件分開；別的視窗傳來沒有條件的紀錄算現股；反手仍等任何條件的平倉，`lockClose` 仍以商品為單位。`TrackedClose.sent` 可另帶沒有委託可追蹤的零股部分（`CloseRest`；`stockRest` 由錯誤判斷），結果不明時整段追蹤時間都算在途，通知也只說一部分失敗。桌面的呼叫處還沒有使用，行為不變；測試在 `close-guard.test.ts` | 桌面之後要說明融資、融券平倉與零股沒送成的情況時，會把別種部位或沒送出的股數算錯 |
+| `src/lib/close-guard.ts` | （同上，使用者 2026-12-25 同意）只新增：`trackClose`、`closeIsOut` 可帶信用條件（沒帶＝現股），持倉與在途紀錄依條件分開；別的視窗傳來沒有條件的紀錄算現股；反手仍等任何條件的平倉，`lockClose` 仍以商品為單位。`TrackedClose.sent` 可另帶沒有委託可追蹤的零股部分（`CloseRest`；`stockRest` 由錯誤判斷），結果不明時整段追蹤時間都算在途，通知也只說一部分失敗。持倉標示待對帳或可能已賣出時，不說部位還在；停損出場單只影響現股與期貨的說明。桌面的呼叫處見下一列；測試在 `close-guard.test.ts` | 桌面說明融資、融券平倉與零股沒送成的情況時，會把別種部位或沒送出的股數算錯 |
 | `src/components/bottom-dock-positions.tsx`、`src/components/flash-order.tsx` | （使用者 2026-12-25 同意）只接上面兩項說明：持倉面板的融資、融券平倉帶信用條件登記追蹤（通知寫「融資平倉」「融券平倉」）；整張已送出、零股沒有時，用 `onAnswered` 收到的委託與 `stockRest` 交給 `trackClose`。送出的委託不變 |
 
 ## 伺服器條件單的接點與重用清單
