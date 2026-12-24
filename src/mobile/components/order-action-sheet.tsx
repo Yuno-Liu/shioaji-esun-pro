@@ -48,7 +48,8 @@ import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib
 import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
 import { maskMoney, secretMoney, usePrivacyMode } from '../../lib/privacy';
-import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
+import { endedInPart } from '../../lib/order-status-label';
+import { bookNo, isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
 import { CANCEL_WAIT_MS, CANCEL_WAITING_NOTICE, cancellationSummary, maskIdentifiers } from '../../lib/trade-mutations';
@@ -279,6 +280,11 @@ export function orderMessageText(trade: Trade): string | null {
     return raw ? maskIdentifiers(raw) : null;
 }
 
+/** 委託列與明細的狀態文字；遮蔽金額時不寫出成交與委託的數量（原文「成交 1／3，其餘已取消」） */
+export function orderStatusText(trade: Trade, mask: boolean): string {
+    return mask && endedInPart(trade) ? '部分成交，其餘已取消' : orderRowStatusLabel(trade);
+}
+
 /** 委託類別徽章（價別、效期、倉別、當沖、零股、信用）；文字徽章，不只靠顏色 */
 export function OrderBadges({ trade }: { trade: Trade }) {
     return (
@@ -362,7 +368,7 @@ export function OrderLines({ trade, meta, mask = false }: { trade: Trade; meta: 
                     成交 {qty(trade.status.deal_quantity)} · 剩餘 {qty(remaining)}
                 </span>
                 {avg && <span className={styles.sub} data-testid='order-avg'>均價 {avg}</span>}
-                <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
+                <span className={styles.status} data-testid='order-status'>{orderStatusText(trade, mask)}</span>
             </span>
             {(progress.filled > 0 || progress.cancelled > 0) && (
                 <span className={styles.line}>
@@ -383,7 +389,7 @@ export function OrderLines({ trade, meta, mask = false }: { trade: Trade; meta: 
                 </span>
                 {reservation && <span className={styles.reservation} data-testid='order-reservation'>{reservation}</span>}
                 {time && <span className={styles.sub}>{time}</span>}
-                {ordNo && <span className={styles.sub}>書號 {ordNo}</span>}
+                {ordNo && <span className={styles.sub} data-testid='order-no'>{bookNo(trade.order) ? '書號' : '序號'} {ordNo}</span>}
             </span>
         </>
     );

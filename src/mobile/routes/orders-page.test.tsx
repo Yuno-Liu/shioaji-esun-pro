@@ -582,6 +582,19 @@ describe('OrdersPage — 遮蔽金額', () => {
         }
     });
 
+    it('部分成交後取消：狀態文字不寫出數量；沒有遮蔽時照原文', async () => {
+        const load = () => setState([trade('o1', { order: { quantity: 97 }, status: { status: 'Cancelled', deal_quantity: 43, cancel_quantity: 54 } })]);
+        load();
+        await render();
+        await press(byTestId('orders-tab-all')[0]!);
+        expect(text(testIdIn(row('o1')!, 'order-status')[0]!)).toBe('成交 43／97，其餘已取消');
+        h.privMoney = true;
+        load();
+        await rerender();
+        expect(text(testIdIn(row('o1')!, 'order-status')[0]!)).toBe('部分成交，其餘已取消');
+        expect(text(row('o1')!)).not.toMatch(/43|97|54/);
+    });
+
     it('等使用者核對的委託（結果未確認）數量照實顯示，其他列照樣遮蔽', async () => {
         h.privMoney = true;
         setState([{ ...trade('u1', { order: { quantity: 97 } }), released: false } as AccountedTrade, trade('o1', { order: { quantity: 43 } })]);
@@ -1181,5 +1194,18 @@ describe('OrdersPage — 其他通路委託共用 order.id', () => {
         expect(text(row('o1')!)).toContain('已委託');
         expect(text(row('o1')!)).not.toContain('預約中');
         expect(text(row('o2')!)).toContain('預約中');
+    });
+
+    it('有書號才寫「書號」；還沒有書號時寫「序號」，都沒有就不寫', async () => {
+        setState([
+            trade('o1'),
+            trade('o2', { order: { ordno: '00000', seqno: '003627' }, status: { status: 'PreSubmitted' } }),
+            trade('o3', { order: { ordno: '', seqno: '' }, status: { status: 'PreSubmitted' } }),
+        ]);
+        await render();
+        expect(text(testIdIn(row('o1')!, 'order-no')[0]!)).toBe('書號 Ao1');
+        expect(text(testIdIn(row('o2')!, 'order-no')[0]!)).toBe('序號 003627');
+        expect(text(row('o2')!)).not.toContain('書號');
+        expect(testIdIn(row('o3')!, 'order-no')).toHaveLength(0);
     });
 });

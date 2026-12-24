@@ -26,7 +26,7 @@ import { bookNo, isSharedOrder, orderRowId, SHARED_ORDER_REASON } from '../../li
 import { canReleaseOrder, releaseUnconfirmedOrder, useTradingState } from '../../lib/trading-state';
 import type { AccountedTrade, Trade } from '../../lib/types/order';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
-import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
+import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { instrumentText } from '../lib/contract-names';
 import { maskBrokerMessage } from '../lib/mask-quantity';
 import { openOrderAction, type OrderActionKind } from '../lib/mobile-store';
@@ -46,6 +46,7 @@ import {
     OrderBadges,
     orderMessageText,
     orderPriceText,
+    orderStatusText,
     orderTimeText,
     orderUnitOf,
     tradeAccountOf,
@@ -171,7 +172,7 @@ function DetailBody({ trade, listed, working, releasable, ordersError, onClose }
             <div className={styles.detailHead}>
                 <span className={styles.side[trade.order.action === 'Buy' ? 'Buy' : 'Sell']}>{trade.order.action === 'Buy' ? '買進' : '賣出'}</span>
                 <TradeInstrument trade={trade} testId='detail-instrument' />
-                <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
+                <span className={styles.status}>{orderStatusText(trade, privMoney)}</span>
             </div>
 
             {releasable && <ReleaseOrder key={id} trade={releasable} />}
