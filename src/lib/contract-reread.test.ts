@@ -48,7 +48,8 @@ beforeEach(async () => {
         return contract(code, type);
     });
     stop = startContractRefresh(); // 和 start.ts、main.tsx 一樣，在畫面掛載前啟動
-    await act(async () => { root = create(createElement(Probe)); await vi.advanceTimersByTimeAsync(100); });
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); }); // 第一次載入完成
 });
 afterEach(async () => {
     await act(async () => { root.unmount(); });
