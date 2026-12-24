@@ -83,6 +83,12 @@ describe('fillDoubt', () => {
     it('重讀委託也解決不了的：寫明真正要按的鍵，不要求重讀', () => {
         expect(doubt({ queries: { orders: { ...ok, updatedAt: null } } })).toEqual({ text: '委託還沒讀到，請到委託頁按「更新」', reread: false, since: null });
         expect(doubt({ queries: { orders: q('委託回報訂閱失敗；請使用更新圖示重試', 'not-subscribed') } })).toMatchObject({ text: expect.stringContaining('請到委託頁按「更新」'), reread: false });
+        // 委託頁更新成功後只剩持倉有這個原因：同一個鍵解不掉，要改走「更新交割款」；讀到後疑慮解除
+        const left = { queries: { positions: q('委託回報訂閱失敗；請使用更新圖示重試', 'not-subscribed') } };
+        expect(doubt(left)).toMatchObject({ text: expect.stringContaining('請按「更新交割款」'), reread: true });
+        const trading = { positionIssues: [], queries: { orders: ok, ...left.queries } };
+        const read = { key: 'S:9A95:1234567', at: 5, epoch: 1, orders: trading.queries.orders, positions: trading.queries.positions, state: 'ok' as const };
+        expect(fillDoubt(trading as never, STOCK, read, true)).toEqual({ text: null, reread: false, since: 5 });
         // 訂閱失敗的是永豐；玉山有自己的回報串流，重讀自己的委託就能解除
         expect(doubt({ queries: { orders: { ...q('委託回報訂閱失敗；請使用更新圖示重試', 'not-subscribed'), updatedAt: null } } }, ESUN).reread).toBe(true);
         expect(doubt({ queries: { orders: q('玉山回報串流中斷，期間可能漏收委託／成交回報；重新連線後請確認', 'disconnect') } }, ESUN, false)).toMatchObject({ text: expect.stringContaining('按「重新檢查玉山」'), reread: false });

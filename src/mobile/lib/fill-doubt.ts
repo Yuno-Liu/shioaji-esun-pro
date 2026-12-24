@@ -98,8 +98,9 @@ export function fillDoubt(trading: Doubted, account: Account | null, read: OwnOr
     const what = ordersRead ? '可能有還沒讀到的成交' : '委託還沒讀到';
     const reasons = q?.reasons ?? [];
     const esun = isEsunAccount(account);
-    // 永豐沒訂閱到回報：之後的成交收不到，重讀委託也不夠；委託頁的「更新」會重新訂閱。玉山的回報走自己的串流，不受影響
-    if (!esun && (reasons.includes('not-subscribed') || trading.queries?.positions?.reasons?.includes('not-subscribed'))) return say(`${what}，因為回報沒有訂閱成功，請到委託頁按「更新」`);
+    // 永豐沒訂閱到回報：之後的成交收不到，重讀委託也不夠；委託頁的「更新」會重新訂閱。玉山的回報走自己的串流，不受影響。
+    // 只看委託：lib 訂閱失敗時兩邊一起記，只剩持倉有就是委託頁已經更新成功（訂閱到了），再按同一個鍵也解不掉，改走重讀
+    if (!esun && reasons.includes('not-subscribed')) return say(`${what}，因為回報沒有訂閱成功，請到委託頁按「更新」`);
     // 第一次讀取還沒做完（做完但沒讀好會留下這幾種原因）
     if (!ordersRead && !reasons.some(r => r === 'query-failed' || r === 'snapshot-boundary' || r === 'not-subscribed')) return say(`${what}，請到委託頁按「更新」`);
     if (!live) {
