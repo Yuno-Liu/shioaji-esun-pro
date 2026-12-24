@@ -225,7 +225,7 @@ function Body({ planId, snapshot, onClose, onBusy }: { planId: string; snapshot:
             {unknown && (
                 <InlineNote tone='danger' role='alert' testId='cond-detail-unknown' action={{ label: '重新讀取', onClick: () => { reload(); void refreshCond(); } }}>
                     {failure ? condFailureText(failure) : snapshot.failure ? condFailureText(snapshot.failure) : '正在更新，下面不是目前的狀態'}
-                    {snapshot.dataAt ? `。下面是 ${taipeiClock(snapshot.dataAt)} 之前讀到的內容。` : ''}
+                    {snapshot.dataAt ? `。下面是 ${whenText(snapshot.dataAt, now)} 之前讀到的內容。` : ''}
                 </InlineNote>
             )}
             <ActionNoteView action={action} />

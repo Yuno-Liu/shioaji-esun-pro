@@ -1,7 +1,7 @@
 // src/mobile/components/notice-center-sheet.tsx — 通知中心面板（唯讀；狀態列的鈴開啟，延遲載入：lib/deferred-modules.ts）
 //
 // - 來源：src/lib/trade.ts 的記憶體通知紀錄（getNoticeLog／subscribeNoticeLog；上限 200 則，重新整理後清空）。
-// - 新的在上；每則：時間（今天 HH:mm:ss，其他日期加月／日，跨年加年）、種類（圖示＋文字，不只靠顏色）、標題、內文。
+// - 新的在上；每則：時間（台北時間：今天 HH:mm:ss，其他日期加月／日，跨年加年）、種類（圖示＋文字，不只靠顏色）、標題、內文。
 //   種類沿用 toast 的 noticeToastKind()：錯誤且標題含「結果未知」顯示為琥珀色「待核對」。
 // - 隱私：與 ToastHost 完全相同的遮蔽——渲染時以 useRevealTextCompat() 處理標題與內文（隱私模式、遮金額、已知帳號；
 //   之後才打開開關也會遮）。通知內容不寫入任何儲存。
@@ -14,7 +14,9 @@
 import { CircleCheck, Info, TriangleAlert } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { clearNoticeLog, getNoticeLog, subscribeNoticeLog, type LoggedNotice } from '../../lib/trade';
+import { taipeiDate } from '../lib/ca-expiry-check';
 import { useRevealTextCompat } from '../lib/reveal-compat';
+import { taipeiClock } from '../lib/taipei-clock';
 import { vars } from '../../theme.css';
 import * as controls from '../styles/controls.css';
 import * as toastStyles from '../styles/toast.css';
@@ -49,16 +51,12 @@ const S = {
     footer: { display: 'flex', flexDirection: 'column', gap: '0.375rem' },
 } satisfies Record<string, CSSProperties>;
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-/** 通知時間（裝置時區）：今天 HH:mm:ss；其他日期 MM/DD HH:mm:ss；不同年 YYYY/MM/DD HH:mm:ss */
+/** 通知時間（台北時間，跨日與跨年也以台北日期判斷）：今天 HH:mm:ss；其他日期 MM/DD HH:mm:ss；不同年 YYYY/MM/DD HH:mm:ss */
 export function noticeTimeText(ts: number, now: number): string {
-    const d = new Date(ts);
-    const n = new Date(now);
-    const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-    if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) return hms;
-    const md = `${pad(d.getMonth() + 1)}/${pad(d.getDate())}`;
-    return d.getFullYear() === n.getFullYear() ? `${md} ${hms}` : `${d.getFullYear()}/${md} ${hms}`;
+    const date = taipeiDate(ts).replaceAll('-', '/');
+    const today = taipeiDate(now).replaceAll('-', '/');
+    if (date === today) return taipeiClock(ts);
+    return `${date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date} ${taipeiClock(ts)}`;
 }
 
 function NoticeItem({ notice, now, reveal, first }: { notice: LoggedNotice; now: number; reveal: (s: string) => string; first: boolean }) {

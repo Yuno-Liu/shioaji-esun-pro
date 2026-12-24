@@ -77,8 +77,8 @@ const all = (id: string) => view!.root.findAll(n => n.props?.['data-testid'] ===
 const one = (id: string) => all(id)[0]!;
 const titles = () => all('notice-title').map(text);
 
-/** 本地時間（與時區無關的測試） */
-const at = (y: number, mo: number, d: number, hh: number, mm: number, ss: number) => new Date(y, mo - 1, d, hh, mm, ss).getTime();
+/** 台北時間 → 毫秒（與裝置時區無關） */
+const at = (y: number, mo: number, d: number, hh: number, mm: number, ss: number) => Date.UTC(y, mo - 1, d, hh - 8, mm, ss);
 const NOW = at(2026, 11, 8, 10, 0, 0);
 
 function setLog(log: LoggedNotice[]) {
@@ -131,6 +131,20 @@ describe('noticeTimeText', () => {
         expect(noticeTimeText(at(2026, 11, 8, 9, 5, 3), NOW)).toBe('09:05:03');
         expect(noticeTimeText(at(2026, 11, 7, 23, 59, 59), NOW)).toBe('11/07 23:59:59');
         expect(noticeTimeText(at(2025, 12, 31, 8, 0, 0), NOW)).toBe('2025/12/31 08:00:00');
+    });
+
+    it('裝置不在台北時區：時間、跨日與跨年仍以台北計', () => {
+        const tz = process.env.TZ;
+        process.env.TZ = 'America/New_York';
+        try {
+            // 台北 1/1 00:30 看 12/31 23:59（紐約兩者同一天）
+            expect(noticeTimeText(at(2026, 12, 31, 23, 59, 0), at(2027, 1, 1, 0, 30, 0))).toBe('2026/12/31 23:59:00');
+            // 台北同一天的 09:05 與 20:00（紐約跨日）
+            expect(noticeTimeText(at(2026, 11, 8, 9, 5, 0), at(2026, 11, 8, 20, 0, 0))).toBe('09:05:00');
+        } finally {
+            if (tz === undefined) delete process.env.TZ;
+            else process.env.TZ = tz;
+        }
     });
 });
 
