@@ -51,7 +51,7 @@ describe('成分股貢獻', () => {
         const late = state({ calculatedAt: '2026-12-24T00:00:01+08:00', marketPhase: 'closed', simtrade: true });
         expect(contributionView(late, at('14:40:00'))).toMatchObject({ time: '13:30:00', closed: true, simtrade: false });
         expect(contributionView(late, Date.parse('2026-12-25T00:57:00+08:00'))).toMatchObject({ day: '2026-12-24', closed: true });
-        expect(contributionView(late, at('08:00:00'))).toMatchObject({ time: '00:00:01', closed: false });
+        expect(contributionView(late, at('08:00:00'))).toMatchObject({ time: '00:00:01', closed: false, simtrade: true });
         expect(contributionView(late)).toMatchObject({ time: '00:00:01', closed: false });
         expect(contributionView({ ...late, marketPhase: 'continuous_trading' }, at('14:40:00'))).toMatchObject({ time: '00:00:01', closed: false, simtrade: true });
         expect(contributionView(state({ marketPhase: 'closed' }), at('14:40:00'))).toMatchObject({ time: '10:31:04', closed: false });

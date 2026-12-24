@@ -35,7 +35,7 @@ import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
 import { Segmented } from '../../ui/segmented';
 import { FALLBACK_VISIBLE_ROWS, useVisibilityTracker, type VisibilityTracker } from '../quote-row';
-import { icQuotaAt, icReadyAt, sectorCooldownEnd, watchSectorBootstrapErrors } from '../sector/sector-retry';
+import { icQuotaAt, icQueriedAt, sectorCooldownEnd, watchSectorBootstrapErrors } from '../sector/sector-retry';
 import { useDocumentVisible } from '../trade-info/use-document-visible';
 import { loadIndexSnapshots, useIndexSnapshot, WATCH_INDICES } from '../watch-index-strip';
 import {
@@ -133,7 +133,7 @@ function Breadth({ breadth, day, settled }: { breadth: BreadthView | null; day: 
     if (!breadth) {
         return (
             <GroupedSection header='漲跌家數' testId='overview-breadth'>
-                <p className={s.empty} role='status'>{settled ? `沒有收到 ${monthDay(day)} 的漲跌家數：只有盤中開著 App 時才收得到。下次開盤後會再顯示。` : `${monthDay(day)} 還沒有漲跌家數。開盤後收到即時資料才會顯示。`}</p>
+                <p className={s.empty} role='status'>{settled ? `沒有收到 ${monthDay(day)} 的收盤家數：要在 13:33 收盤時開著 App 才會留下。下次開盤後會再顯示。` : `${monthDay(day)} 還沒有漲跌家數。開盤後收到即時資料才會顯示。`}</p>
             </GroupedSection>
         );
     }
@@ -217,10 +217,11 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
     const today = taipeiNow(now).day;
 
     const allFigures = figuresOf(quote, snapshot);
-    const allBreadth = breadthView([quote, recalledIndexClose(code, allFigures?.day)]);
-    const readyMs = icReadyAt(code as IcIndexCode);
-    const allLift = contributionView(ic.lift, readyMs);
-    const allDrag = contributionView(ic.drag, readyMs);
+    const queriedMs = icQueriedAt(code as IcIndexCode);
+    const allLift = contributionView(ic.lift, queriedMs);
+    const allDrag = contributionView(ic.drag, queriedMs);
+    // 指數快照沒讀到時，用成分股的那一天找存下的收盤家數
+    const allBreadth = breadthView([quote, recalledIndexClose(code, newestDay([allFigures, allLift, allDrag]) ?? undefined)]);
     // 只顯示同一個交易日：其他天的部分當作還沒有資料
     const day = newestDay([allFigures, allBreadth, allLift, allDrag]);
     const figures = onDay(allFigures, day);
