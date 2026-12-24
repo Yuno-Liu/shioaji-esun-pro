@@ -15,23 +15,25 @@ import type { Snapshot } from '../../lib/types/market';
 
 /** 每檔只留最近一份；key 不同（訂閱中斷過、又開盤了）就不能再用 */
 const answers = new Map<string, { key: string; snapshot: Snapshot }>();
-/** 還在讀的：同一檔、同一段訂閱只讀一次（委託頁同一檔可能有好幾筆） */
+/** 還在讀的：同一檔、同一段訂閱只讀一次（委託頁同一檔可能有好幾筆）。卡住超過 SNAPSHOT_WAIT_MS 的不再共用，之後開的面板會重讀 */
 const reading = new Map<string, Promise<Snapshot>>();
+
+export const SNAPSHOT_WAIT_MS = 5_000;
 
 function readOnce(contract: ContractInfo, id: string): Promise<Snapshot> {
     let request = reading.get(id);
     if (!request) {
-        request = fetchSnapshots([contract]).then(list => {
+        const release = () => { if (reading.get(id) === mine) reading.delete(id); };
+        const timer = setTimeout(release, SNAPSHOT_WAIT_MS);
+        const mine = fetchSnapshots([contract]).then(list => {
             const found = list.find(s => matchesSnapshot(s, contract.code, contract.target_code));
             if (!found) throw new Error('沒有快照');
             return found;
-        }).finally(() => { reading.delete(id); });
-        reading.set(id, request);
+        }).finally(() => { clearTimeout(timer); release(); });
+        reading.set(id, request = mine);
     }
     return request;
 }
-
-export const SNAPSHOT_WAIT_MS = 5_000;
 
 /**
  * needed：手上沒有可用的成交。since：這個時刻（開盤）過後要重讀。
@@ -52,7 +54,8 @@ export function useLiveSnapshot(contract: ContractInfo | undefined, needed: bool
         let active = true;
         readOnce(contract, `${code}|${key}`).then(found => {
             if (!active) return; // 訂閱又中斷過或面板關了：不蓋掉後來讀的
-            answers.set(code, { key, snapshot: found });
+            // 卡住的舊請求晚到時，已有後來重讀的：用後來的
+            if (answers.get(code)?.key !== key) answers.set(code, { key, snapshot: found });
             rerender(found);
         }).catch(() => { if (active) setFailed(`${code}|${key}`); });
         return () => { active = false; };

@@ -20,6 +20,7 @@ import { RELEASE_GRACE_MS } from '../../lib/quote-ownership';
 import { subscribeQuote } from '../../lib/shioaji';
 import { ensureStream } from '../../lib/stream';
 import { ROW_PRICE_MS, useLivePrices, type LivePrices } from './use-live-prices';
+import { SNAPSHOT_WAIT_MS } from './use-live-snapshot';
 
 function stock(code: string) {
     return { code, name: code, security_type: 'STK', exchange: 'TSE', target_code: null, reference: 98, limit_up: 107, limit_down: 89, day_trade: 'Yes', update_date: '2026/12/24' } as unknown as ContractInfo;
@@ -111,6 +112,32 @@ it('委託列：只訂成交；同一檔好幾筆只讀一次快照', async () =
     expect(subscribed()).toEqual(['Tick']);
     expect(m.snapshots).toHaveBeenCalledOnce();
     expect(p).toEqual({ last: 102, bid1: null, ask1: null });
+});
+
+it('快照請求卡住：期限內共用，之後重新開啟會再讀；舊的晚到也不蓋掉新的', async () => {
+    let late!: (list: Snapshot[]) => void;
+    m.snapshots.mockImplementationOnce(() => new Promise(resolve => { late = resolve; }));
+    const reopen = async () => { // 訂閱沒有斷過（tradeFeedEpoch 不變）
+        await act(async () => { root!.unmount(); });
+        await open({ tickOnly: true });
+    };
+    await open({ tickOnly: true });
+    await reopen();
+    expect(m.snapshots).toHaveBeenCalledOnce();
+    await wait(SNAPSHOT_WAIT_MS);
+    expect(p.last).toBeNull();
+    m.snapshots.mockImplementation(async () => [snap(102)]);
+    const stuck = root!;
+    await open({ tickOnly: true });
+    await wait(200);
+    expect(m.snapshots).toHaveBeenCalledTimes(2);
+    expect(p.last).toBe(102);
+    await act(async () => { late([snap(99)]); });
+    await wait(200);
+    expect(p.last).toBe(102);
+    await reopen();
+    expect(p.last).toBe(102);
+    await act(async () => { stuck.unmount(); });
 });
 
 it('委託列：每 50 ms 一筆成交，一秒最多重繪約 2 次，停下後顯示最後一筆', async () => {
