@@ -610,19 +610,21 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 
 - 沒有「單位」「條件」列。
 - 價別 `[限價][市價][範圍市價]`；倉別 `[自動][新倉][平倉][當沖]`（`FUTURES_OCTYPES`）。
-- 數量單位「口」；金額列改為「名目價值 = 價格 × 契約乘數 × 口數」（`ContractInfo.multiplier`），**不估保證金**（無可靠來源）。
+- 數量單位「口」；金額列改為「名目價值 = 價格 × 契約乘數 × 口數」（`ContractInfo.multiplier`），**不估每口所需保證金**（無可靠來源）；另顯示下單帳戶的可用保證金（附資料時間）與到期日、剩餘天數。
 
 欄位規則：
 
 | 欄位 | 規則 | 依據 |
 |---|---|---|
 | 帳戶 | 開啟時以 `captureSelectedAccount(market)` 固定；顯示並帶入 `captureDisplayedRoute()` | `src/lib/order-account.ts:13-17`、`src/lib/order-route.ts:95-105` |
-| 單位 | 切換時數量歸 1；零股強制 限價＋ROD＋現股＋不當沖 | 同桌面 `order-ticket.tsx:1078-1096` |
+| 單位 | 上次用零股委託的股票，沒有指定內容的買進直接開在盤中零股；切換時數量歸 1；零股強制 限價＋ROD＋現股＋不當沖 | 同桌面 `order-ticket.tsx:1078-1096` |
 | 價別／效期 | 預設 `defaultOrderTypeFor()`（限價→ROD、市價→IOC）；零股停用原因 `orderTypeDisabledReason()`／`priceTypeDisabledReason()` | `src/lib/order-conditions.ts:33-45` |
 | 價格 | 開啟時帶入一次（來源：長按／五檔價位，否則最新成交價），**之後不自動跟價**；旁邊顯示即時成交價；步進用 `stepPrice()`；輸入失焦以 `roundToTick()` 檢查，不符顯示「價格不符合升降單位」 | `src/lib/utils/ticksize.ts` |
 | 快捷價 | 買一／賣一／成交來自 `useQuote`；漲停／跌停／平盤來自 `ContractInfo`。一律送**限價**（玉山的平盤／漲停／跌停 price flag 不使用，`toEsunOrderPayload()` 只映射限價與市價） | `order-mapping.ts:392-396` |
 | 股票價格範圍 | 限價必須介於跌停與漲停之間，否則停用預覽 | `ContractInfo.limit_up`／`limit_down` |
 | 數量 | 正整數；整股 1–499 張（玉山）、零股 1–999 股 | `order-mapping.ts:193-219`、`ODD_LOT_MAX_SHARES` |
+| 持有與可賣 | 顯示鎖定帳戶的持有與可賣（可回補、可平），已扣掛單；了結方向有「一半／全部」帶入數量。資料不確定時顯示待確認並停用 | `src/lib/conditional/exit-intent.ts` 的 `manualExitCheck()`；mobile-design.md §7.4 第 7 點 |
+| 盤中零股金額 | 輸入金額，以限價與估計手續費換成股數（向下取整、1–999 股），按「帶入股數」才寫入 | `stockFeeBreakdown()` |
 | 市價 | 送 `price: 0`（同桌面 `order-ticket.tsx:307`） | |
 | 提示 | 信用相關提示用 `manualStockCreditHint()`、`cashOrderCreditWarning()`（P1） | `src/lib/stock-exit-cond.ts:45-90` |
 

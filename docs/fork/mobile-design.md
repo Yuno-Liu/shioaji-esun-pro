@@ -1010,6 +1010,8 @@ y=99 ┌ 把手 36×5                                                   ┐ 17
      │ 數量                                      1 張＝1,000 股     │ 20
      │ [－] [              1              ] [＋]   張            │ 44
      │ [ 1 ][ 2 ][ 5 ][ 10 ]                                      │ 36
+     │ ┌ 中性島：現股 3張+500股・可賣 2張+500股   [一半][全部] ─┐ │ 60
+     │ ┌ 中性島（只有盤中零股）：金額 [        ] [帶入股數] ────┐ │
      │ ┌ 中性島：剩餘交易額度 │ 預估價金；下方交易成本（估）──────┐ │ 72
      │ （提示：信用提醒／資料可能過期／價格可能過期／偏離提醒）        │
      │ 五檔（中性島，含內外盤比）                                    │
@@ -1029,7 +1031,12 @@ y=99 ┌ 把手 36×5                                                   ┐ 17
 5. **價格**：標籤列「價格」（footnote 500 foreground）＋`ticket-live-price`（文字不變；數字 foreground、▲▼ 用漲跌色，§4.8 規則 8）＋右側 PopUpButton 價別（`ticket-price-type`）；Stepper（`ticket-price`、`inputMode=decimal`；`atMax = limit_up>0 && price>=limit_up` 文字「已到漲停」、`atMin` 同理「已到跌停」；市價時 stepDisabled）；`ticket-price-source` 提示、tickWarn（role=alert）、`ticket-price-stale`（「使用此價格」）改 InlineNote。**限價偏離提醒**：限價且最新價來源為真實成交時，`|限價 − 成交| / 成交` 超過股票 3%、期權 1.5%（常數 `PRICE_DEVIATION_WARN`）顯示 footnote「偏離成交價 +4.2%」（amber 條＋foreground，`data-testid="ticket-deviation"`），只提醒、不阻擋、不改價。
 6. **快捷價**：QuickChips 6 欄兩行（標籤＋`data-price`），aria-label 沿用 `${label} ${price}`／`${label}（無資料）`；點選呼叫既有 `t.pickPrice()` 並遞增 Stepper `flashKey`；五檔點價同樣遞增。
 7. **數量**：標籤列「數量」＋右側 footnote「1 張＝1,000 股」（零股「以股計（1～999 股）」）；Stepper（`ticket-qty`、`inputMode=numeric`，aria-label `數量（張）` 沿用；`atMin = qty<=1`「已達最小數量」、`atMax = qty>=上限`「已達單筆上限」）；單位字放輸入框右側；預設 4 欄 Chip。
-8. **資訊**：`ticket-info.tsx` 的 `ticket-limit`、`ticket-estimate`、`ticket-cost` 放進同一中性島兩欄（footnote mutedForeground 標籤、numMd 值、備註 footnote）。
+   - **持有與可賣**（`ticket/ticket-holding.tsx`、`lib/ticket-holding.ts`，2026-12-24）：Chip 下方一塊中性島，寫「現股 3張+500股・可賣 2張+500股」與「委託中 …」。看的是面板鎖定的帳戶與目前的信用條件；買進融券寫「可回補」、期權寫「可平」。可賣量沿用 `manualExitCheck`（已扣同方向掛單與剛送出的平倉），同一檔有現股又有信用時分開算；合約沒有標示可當沖時，今天買進的不計入並寫明。
+   - 「一半」「全部」只在了結方向出現（期權倉別選新倉、當沖，或勾了現股當沖先賣時不出現），只改數量欄。一半向下取整到合法單位、最少 1；不足 1 張、超過 999 股或 499 張時停用並寫原因，不會自動改成別的數量。按下時以當下的交易狀態重算。
+   - 連線中斷、同步中、資料可能過期、持倉或委託待對帳、環境未確認、有結果未知的委託，一律顯示「待確認」並停用兩顆鍵（勾了「我了解」也一樣）。遮蔽金額時這塊的數量與「可平 N 張」說明都遮住；數量欄、預覽鍵與確認面板照實。
+   - **用金額算股數**（`ticket/ticket-odd-amount.tsx`、`lib/odd-amount.ts`，只有盤中零股）：以限價計，價金加估計手續費不超過輸入的金額，向下取整、上限 999 股。按「帶入股數」才寫進數量欄，之後改價或改金額都不會自動改數量。
+   - **記住上次的單位**（`lib/ticket-lot-memory.ts`，`sj-mobile-odd-lot-codes`，最多 50 檔，只存代碼）：委託送出後才記，了結的委託不記。下次沒有指定內容的開啟直接是盤中零股，並顯示 `ticket-lot-memory` 說明。帶了單位、信用、當沖或價格的開啟（五檔、圖表、加碼、重複委託）與賣出都不套用；重複委託的入口必須自己帶 `lot`。開啟後改成賣出而且還沒動過數量時回到整股。
+8. **資訊**：`ticket-info.tsx` 的 `ticket-limit`、`ticket-estimate`、`ticket-cost` 放進同一中性島兩欄（footnote mutedForeground 標籤、numMd 值、備註 footnote）。期權另有 `ticket-margin`（下單帳戶的可用保證金與資料時間，沿用已讀到的，不另外查詢）與 `ticket-expiry`（到期日與剩餘天數，台北日期）；每口所需保證金沒有可靠來源，不顯示。
 9. **提示卡**：信用提醒（`ticket-credit-hint`、「改用融券（回補）」鍵）、資料可能過期勾選（`ticket-stale-ack`，44px）＋重試，全部 InlineNote warn。
 10. **footer（SheetFooter）**：狀態行優先序：`ticket-feedback`（not-sent：role=alert、danger XCircle＋foreground；cancelled：foreground）→ `ticket-problem`（role=status，文字仍為「⚠ ＋原因」，前方 3px amber 條）→ 摘要 `ticket-summary`「限價 1,085 × 1 張 ≈ 1,085,000 元」（期權「名目 … 元」；金額經 `maskMoney`）。CTA `ticket-preview`：可見文字**恰為** `t.previewText`（`order-ticket-sheet.test.tsx:467、667` 精確比對）或「送出中…」（前方 CSS 轉環，減少動態靜止）；1.1875rem/700、可換兩行、min-height CONTROL_LARGE、圓角 12；有方向時 tone 實心＋inkLarge，未選方向時 `islandBg`＋borderBright＋foreground「請先選擇買進或賣出」並停用；按下時先 `blur()` 目前聚焦的輸入框，再呼叫既有 `t.submit()`。
 11. **內嵌五檔**：footnote 標題「五檔」＋中性島內 DepthLadder ticket 變體（含內外盤比）；盤後零股沿用 `ticket-no-depth` 文字。
@@ -1391,6 +1398,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 | 持倉「詳細｜精簡」切換、精簡列與展開 | 切換只改顯示方式；精簡列只展開或收合；展開後的平倉、加碼沿用既有流程（說明面板或 `openTicket`） | `positions-page.test.tsx` |
 | 交易頁當沖資訊列、「籌碼與當沖」面板（含［重新查詢］） | 只開唯讀面板；［重新查詢］只重讀融資融券與券源 | `trade-chips-sheet.test.tsx`；`trade-page.test.tsx` 的「TradePage 當沖資訊列」，以及原本按遍全頁按鈕的 S1 |
 | 公司分頁「估值與體質」卡 | 沒有按鈕 | `valuation-card.test.tsx` |
+| 下單面板的「一半／全部」、「帶入股數」 | 只改數量欄；送出仍只有 CTA → 確認面板滑動 | `order-ticket-holding.test.tsx` |
 | 自選編輯鍵延遲載入（佔位、［重試］） | 只做清單管理；［重試］只重新 import | `watchlist-deferred.test.tsx`、`watchlist-edit-preload.test.tsx` |
 | 市場頁分段、盤中異動篩選、［重試］、訊號列 | 分段只 `navigate`（replace）；訊號列只 `navigate({ name: 'trade', code })`；POST 只有 scanner 的 subscribe／unsubscribe | `market-signals.test.tsx`、`market-page.test.tsx` |
 | 排行新種類、篩選晶片 | 只切換與過濾；列尾下單鍵、星號沿用原規則 | `ranking-list.test.tsx` |
