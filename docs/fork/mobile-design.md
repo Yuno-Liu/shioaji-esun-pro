@@ -1014,11 +1014,12 @@ GroupedSection：持倉：現股 3 張 · 均價 1,052.5 · +97,500 ／ 未成�
   - 一按下去，舊商品整頁卸載，只剩寫著目標商品的過場畫面；沒有舊價格、五檔、平倉或圖表可點，買賣鍵停用。目標頁掛上後才啟用，且一律是畫面上的商品。
   - 有任何面板（含下單、確認、委託操作、設條件單，還在載入也算）開著，或委託正在送出、改單、刪單時，這兩顆鍵按了沒有作用。
   - 以其他方式換商品（搜尋、相關公司、返回鍵）、進入或離開交易頁時，殼層關掉屬於某一檔的面板：下單、委託操作、設條件單，載入中的也不會再出現（`hooks/use-symbol-sheets.ts`）。
-    還沒確認的委託視為取消，不會送出；持倉多選出清的確認不碰。已經在送出的不中斷，結果用通知告知，條件單的啟用結果也是。
+    還沒確認的委託視為取消，不會送出；持倉多選出清的確認不碰。已經在送出的不中斷，結果用通知告知，條件單的啟用結果也是（面板退場動畫期間到的結果也用通知）。
+    平倉面板按「繼續」後還在確認環境時離開：確認面板不會再出現，不送出，用通知告知（`executeClose` 的 `stillOpen`）。
   - 途中按返回鍵或改開別的商品：這次切換作廢。瀏覽器拒絕改網址時回到原商品。
   - 沒有新增送單位置：買進、賣出仍是同樣兩個 `openTicket()`，只是從依商品重建的頁面移到不重建的底部列（`TradeBar`）。
 - **全螢幕**：狀態由交易頁保管（`use-chart-fullscreen.ts`），換商品重建圖表時不離開瀏覽器全螢幕；離開交易頁才離開。新圖還沒掛上時由過場畫面接手，有退出鍵、沒有買賣鍵。
-- 測試：`symbol-list.test.ts`、`trade-symbol-nav.test.tsx`、`symbol-nav.test.tsx`、`use-symbol-sheets.test.tsx`、`app-shell.test.tsx`（載入中的面板）、`trade-chart.test.tsx`（全螢幕），各清單的測試檢查交出的順序。
+- 測試：`symbol-list.test.ts`、`trade-symbol-nav.test.tsx`、`symbol-nav.test.tsx`、`use-symbol-sheets.test.tsx`、`app-shell.test.tsx`（載入中的面板）、`position-close-sheet.test.tsx`（確認環境時離開）、`cond-wizard.test.tsx`（退場中的啟用結果）、`trade-chart.test.tsx`（全螢幕），各清單的測試檢查交出的順序。
 - 首屏 348,575 bytes（門檻 1,024,000）。
 
 ### 7.4 下單面板（`order-ticket-sheet.tsx`、`ticket/*`、`order-ticket.css.ts`）
