@@ -108,7 +108,7 @@ vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderActio
 // 「我的成交」標記（葉節點）另見 chart-fills.test.tsx
 vi.mock('./chart-fills', () => ({ ChartFills: () => { throw new Error('美股沒有成交標記'); } }));
 vi.mock('../motion/haptics', () => ({ haptic: vi.fn() }));
-vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send }));
+vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send, fetchHealth: async () => ({ status: 'healthy' }) }));
 
 import { UsHistoryUnavailable } from '../../lib/us/us-history';
 import { noteUsReference, recordUsTick, resetUsQuotesForTest, type UsTickMeta } from '../../lib/us/us-quotes';
@@ -331,6 +331,15 @@ describe('TradeChart：美股', () => {
         expect(US_HISTORY_UNAVAILABLE_TEXT).toBe('這個伺服器版本沒有美股歷史行情');
         expect(view!.root.findAll(n => n.type === 'button' && n.children.includes('重新載入'))).toHaveLength(0);
         expect(getHistoryEntry('US:AAPL', '5m')).toMatchObject({ failed: true });
+    });
+
+    it('UsHistoryUnavailable：有即時成交後說明還在（圖上只有即時成交），沒有「重新載入」', async () => {
+        m.fetchChartHistory.mockRejectedValue(new UsHistoryUnavailable());
+        await render('5m');
+        await emit({ ts: Date.UTC(2026, 10, 24, 14, 34, 0) });
+        expect(byTestId('chart-us-unavailable')).toHaveLength(0);
+        expect(textOf(byTestId('chart-gap-note')[0]!)).toBe(US_HISTORY_UNAVAILABLE_TEXT);
+        expect(byTestId('chart-gap-retry')).toHaveLength(0);
     });
 
     it('其他失敗照舊「歷史資料載入失敗」＋重新載入', async () => {

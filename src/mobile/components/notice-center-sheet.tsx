@@ -20,6 +20,7 @@ import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
 import { awayItemsOf, awayItemText, awayNoteOf, openAwayView, type AwayItem } from '../lib/away-notice';
 import { taipeiDate } from '../lib/ca-expiry-check';
 import { alertItemsOf, openAlertItems, openPriceAlerts, type AlertNoticeItem } from '../lib/price-alert-link';
+import { shownNotices } from '../lib/order-notice-claim';
 import { useRevealTextCompat } from '../lib/reveal-compat';
 import { taipeiClock } from '../lib/taipei-clock';
 import { vars } from '../../theme.css';
@@ -108,11 +109,12 @@ function NoticeItem({ notice, now, reveal, first, onOpen, onAlert }: { notice: L
 }
 
 export function NoticeCenterSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
-    const log = useSyncExternalStore(subscribeNoticeLog, getNoticeLog);
+    const all = useSyncExternalStore(subscribeNoticeLog, getNoticeLog);
+    const log = shownNotices(all);
     const reveal = useRevealTextCompat();
     const [confirming, setConfirming] = useState(false);
     // 關閉面板或紀錄變動（新通知、被清除）：回到第一段
-    useEffect(() => setConfirming(false), [open, log]);
+    useEffect(() => setConfirming(false), [open, all]);
 
     const openOrder = (item: AwayItem) => {
         onClose();

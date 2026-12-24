@@ -6,6 +6,7 @@ import {
     CHART_BUCKET_ANCHOR_KEY, CHART_INTERVAL_CHIPS_KEY, CHART_INTERVALS_KEY, DEFAULT_CHART_FAVORITES,
     getChartBucketAnchor, getChartFavorites, reloadChartIntervalPrefsForTest,
 } from '../../lib/chart-interval';
+import { CHART_DAY_ONLY_KEY, getChartDayOnly, resetChartDayOnlyForTest } from '../lib/chart-day-only';
 import { CHART_LOG_SCALE_KEY, getChartLogScale, resetChartLogScaleForTest } from '../lib/chart-log-scale';
 import { ChartPeriodSheet, CUSTOM_MINUTES_ERROR } from './chart-period-sheet';
 
@@ -96,6 +97,27 @@ describe('ChartPeriodSheet', () => {
         await click('chart-period-reset');
         expect([getChartBucketAnchor(), getChartLogScale(), getChartFavorites()]).toEqual(['clock', false, DEFAULT_CHART_FAVORITES]);
         expect(storage.get(CHART_INTERVAL_CHIPS_KEY)).toBe('3');
+    });
+
+    it('僅日盤：有夜盤的商品才有，預設關；存檔；恢復預設關掉。沒有夜盤的商品不顯示，恢復預設也不動它', async () => {
+        resetChartDayOnlyForTest();
+        await render();
+        expect(byId('chart-day-only')).toHaveLength(0);
+        await act(async () => view?.unmount());
+        const show = (dayHours: string | null) => act(async () => { view = create(createElement(ChartPeriodSheet, { open: true, onClose: () => undefined, dayHours })); });
+        await show('08:45–16:15');
+        expect(one('chart-day-only').props['aria-pressed']).toBe(false);
+        expect(textOf(view!.root)).toContain('08:45–16:15');
+        await click('chart-day-only');
+        expect([getChartDayOnly(), storage.get(CHART_DAY_ONLY_KEY), one('chart-day-only').props['aria-pressed']]).toEqual([true, 'true', true]);
+        await act(async () => view?.unmount());
+        await show(null);
+        await click('chart-period-reset');
+        expect(getChartDayOnly()).toBe(true);
+        await act(async () => view?.unmount());
+        await show('08:45–13:45');
+        await click('chart-period-reset');
+        expect([getChartDayOnly(), storage.has(CHART_DAY_ONLY_KEY)]).toEqual([false, false]);
     });
 
     it('存檔壞掉：回到預設', async () => {

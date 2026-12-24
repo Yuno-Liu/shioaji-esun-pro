@@ -38,10 +38,12 @@ export interface ChartFillsProps {
     minutes: number;
     /** N 分 K 從開盤起算時的時段種類（同圖表的分桶）；null＝整點對齊 */
     anchorKind: SessionKind | null;
+    /** 圖上只有日盤：夜盤的成交沒有 K 棒可標 */
+    dayOnly?: boolean;
     colors: ChartColors;
 }
 
-export function ChartFills({ chartRef, seriesRef, bars, readout, contract, market, minutes, anchorKind, colors }: ChartFillsProps) {
+export function ChartFills({ chartRef, seriesRef, bars, readout, contract, market, minutes, anchorKind, dayOnly = false, colors }: ChartFillsProps) {
     const { trades, ordersSnapshotEnv, queries } = useTradingState();
     const live = useTradingLive();
     const env = useSyncExternalStore(subscribeServerInfo, currentProtectionEnv);
@@ -56,8 +58,8 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
     const view = useChartFills({
         chartRef, seriesRef: seriesRef as unknown as RefObject<ISeriesApi<'Candlestick'> | null>,
         trades, contract, account: undefined, accounts: scope,
-        bars: snapshot.bars, dataVersion: snapshot.version, minutes, anchorKind, dayOnly: false, visible: true,
-        ready, retain: true, env, context: `${contract.code}:${contract.target_code}|${minutes}|${anchorKind ?? 'clock'}|${env}`,
+        bars: snapshot.bars, dataVersion: snapshot.version, minutes, anchorKind, dayOnly, visible: true,
+        ready, retain: true, env, context: `${contract.code}:${contract.target_code}|${minutes}|${anchorKind ?? 'clock'}|${dayOnly ? 'day' : 'all'}|${env}`,
         style: 'price', priceDecimals, up: colors.up, down: colors.down, labelBg: colors.labelBg,
     });
     const traded = useMemo(() => tradedToday(contract, trades), [contract, trades]);
@@ -83,7 +85,7 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
                 </div>
             )}
             <span className={cs.legendItem} data-testid='chart-fill-legend'>
-                <span className={cs.legendName}>我的成交</span>
+                <span className={cs.legendName}>{dayOnly ? '我的成交（僅日盤）' : '我的成交'}</span>
                 {confirmed && <span className={cs.legendValue}>{` ${view.fills.length} 筆`}</span>}
                 {note && <span>{` ${note}`}</span>}
             </span>

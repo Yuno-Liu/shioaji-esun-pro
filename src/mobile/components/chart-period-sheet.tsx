@@ -1,7 +1,7 @@
-// src/mobile/components/chart-period-sheet.tsx — 圖表「週期」面板：週期列要列哪些、自訂分鐘、N 分 K 起算點、對數價格座標
+// src/mobile/components/chart-period-sheet.tsx — 圖表「週期」面板：週期列要列哪些、自訂分鐘、N 分 K 起算點、僅日盤、對數價格座標
 //
 // - 延遲載入（load-chart-period-sheet.ts）；由 TradeChart 工具列的「週期」開啟，台股與美股圖表共用。
-// - 週期與起算點存在上游 lib/chart-interval 的全域偏好（與桌面同一份）；對數座標是手機自己的（lib/chart-log-scale）。
+// - 週期與起算點存在上游 lib/chart-interval 的全域偏好（與桌面同一份）；對數座標、僅日盤是手機自己的（lib/chart-log-scale、chart-day-only）。
 // - 走勢固定在週期列最前面；K 線週期至少留一個、最多 CHART_FAVORITES_MAX 個。
 // - 只改圖表顯示，不涉及下單。
 
@@ -20,6 +20,7 @@ import {
     useChartFavorites,
     type ChartInterval,
 } from '../../lib/chart-interval';
+import { setChartDayOnly, useChartDayOnly } from '../lib/chart-day-only';
 import { setChartLogScale, useChartLogScale } from '../lib/chart-log-scale';
 import { addFavorite, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import * as styles from '../styles/chart.css';
@@ -31,16 +32,19 @@ export interface ChartPeriodSheetProps {
     onClose: () => void;
     /** 加入自訂週期後直接切換過去 */
     onPeriodChange?: (p: ChartPeriod) => void;
+    /** 這個商品的日盤時間；沒有夜盤的商品不給，不顯示「僅日盤」 */
+    dayHours?: string | null;
 }
 
 export const CUSTOM_MINUTES_ERROR = `請輸入 1–${CHART_INTERVAL_MAX_MINUTES} 的整數`;
 
 const label = (id: ChartInterval) => periodDef(id).label;
 
-export function ChartPeriodSheet({ open, onClose, onPeriodChange }: ChartPeriodSheetProps) {
+export function ChartPeriodSheet({ open, onClose, onPeriodChange, dayHours = null }: ChartPeriodSheetProps) {
     const favorites = useChartFavorites();
     const anchor = useChartBucketAnchor();
     const logScale = useChartLogScale();
+    const dayOnly = useChartDayOnly();
     const inputId = useId();
     const [draft, setDraft] = useState('');
     const [error, setError] = useState('');
@@ -151,6 +155,13 @@ export function ChartPeriodSheet({ open, onClose, onPeriodChange }: ChartPeriodS
                     () => setChartBucketAnchor(session ? 'clock' : 'session'),
                     'chart-bucket-anchor',
                 )}
+                {dayHours && toggle(
+                    '僅日盤',
+                    `K 線只畫日盤 ${dayHours}，指標也只用日盤計算；走勢不套用。上方的價格照常更新`,
+                    dayOnly,
+                    () => setChartDayOnly(!dayOnly),
+                    'chart-day-only',
+                )}
                 {toggle(
                     '對數價格座標',
                     '同樣的漲跌幅畫成同樣的高度；走勢與副圖不套用',
@@ -167,6 +178,7 @@ export function ChartPeriodSheet({ open, onClose, onPeriodChange }: ChartPeriodS
                         setChartFavorites(DEFAULT_CHART_FAVORITES);
                         setChartBucketAnchor(DEFAULT_CHART_BUCKET_ANCHOR);
                         setChartLogScale(false);
+                        if (dayHours) setChartDayOnly(false);
                     }}
                     data-testid='chart-period-reset'
                 >

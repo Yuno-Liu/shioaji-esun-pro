@@ -197,7 +197,7 @@ describe('removeSelected（真的 useWatchlist）', () => {
         });
         api.log.length = 0;
         const result = await run(removeSelected(() => state, ['A', 'B', 'C'], () => undefined));
-        expect(result).toEqual({ removed: 1, reason: '與伺服器同步時發生錯誤' });
+        expect(result).toEqual({ removed: 1, reason: '與伺服器同步時發生錯誤', unsure: true });
         expect(api.log).toEqual(['DELETE main A', 'GET', 'DELETE main B']);
     });
 
@@ -223,5 +223,11 @@ describe('removeSummary', () => {
     it('全部完成 ok；有未移除 err 並附原因', () => {
         expect(removeSummary({ removed: 3, reason: null }, 3, '主要')).toEqual({ kind: 'ok', title: '已從自選移除', body: '已從「主要」移除 3 檔' });
         expect(removeSummary({ removed: 1, reason: '自選清單更新中' }, 4, '主要')).toEqual({ kind: 'err', title: '多選刪除未完成', body: '已移除 1 檔，3 檔未移除：自選清單更新中' });
+    });
+    it('不確定那一檔有沒有移除：不說「未移除」，請使用者核對；沒有送出的另外算', () => {
+        const r = { removed: 1, reason: '與伺服器同步時發生錯誤', unsure: true as const };
+        expect(removeSummary(r, 4, '主要').body).toBe('已移除 1 檔，1 檔沒有確認已移除，請核對清單；其餘 2 檔還沒有移除');
+        expect(removeSummary(r, 2, '主要').body).toBe('已移除 1 檔，1 檔沒有確認已移除，請核對清單');
+        expect(removeSummary(r, 2, '主要').body).not.toContain('未移除');
     });
 });

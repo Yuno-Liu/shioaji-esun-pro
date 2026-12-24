@@ -116,7 +116,7 @@ vi.mock('../../lib/theme-store', async importOriginal => ({
 }));
 vi.mock('../motion/haptics', () => ({ haptic: m.haptic }));
 
-import { expiredMembers } from '../../lib/watchlist-expired';
+import { expiredMembers, failedLookups } from '../../lib/watchlist-expired';
 import { BottomSheet } from '../components/bottom-sheet';
 import { resetRankingForTest } from '../components/ranking-list';
 import { INDEX_SNAPSHOT_TTL_MS, resetIndexSnapshotsForTest } from '../components/watch-index-strip';
@@ -640,8 +640,61 @@ describe('WatchlistPage 操作面板「買進…／賣出…」（S1：只開下
             expect(actionsOpen()).toBe(true);
             const ids = (id: string) => view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === id).length;
             expect([ids('watch-action-expired'), ids('watch-action-open'), ids('watch-action-buy'), ids('watch-action-sell'), ids('watch-remove')]).toEqual([1, 0, 0, 0, 1]);
+            expect(noteText()).toContain('已到期或下市');
+            expect(ids('watch-action-retry')).toBe(0);
         } finally {
             m.wl = { ...m.wl, items: before };
+        }
+    });
+
+    const noteText = () => {
+        const text = (n: ReactTestInstance | string): string => (typeof n === 'string' ? n : n.children.map(text).join(''));
+        return view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === 'watch-action-expired').map(text).join();
+    };
+    const retryKey = () => view!.root.find(n => n.type === 'button' && n.props['data-testid'] === 'watch-action-retry');
+
+    it('讀取失敗的列：不說已下市，提供重試；重讀後還是沒有就說明，讀到了就不再提示', async () => {
+        const unread = contract('TXFA6', '資料讀取失敗', 0);
+        expiredMembers.add(unread as never);
+        failedLookups.add(unread as never);
+        const before = m.wl;
+        const reloadFromServer = vi.fn(async () => 'reloaded');
+        m.wl = { ...before, items: [...items, { contract: unread }] as never, reloadFromServer };
+        try {
+            await render();
+            await act(async () => { rowButton('TXFA6').props.onClick(); });
+            expect(noteText()).toContain('這次沒有讀到這檔商品的資料，不代表已經下市');
+            expect(noteText()).not.toContain('查無');
+            await act(async () => { retryKey().props.onClick(); });
+            expect(reloadFromServer.mock.calls).toEqual([[{ source: 'user' }]]);
+            expect(noteText()).toContain('還是沒有讀到');
+            m.wl = { ...m.wl, items: [...items, { contract: contract('TXFA6', '臺指期01', 23000) }] as never };
+            await act(async () => { view!.update(createElement(WatchlistProvider, null, createElement(WatchlistPage))); });
+            expect(actionsOpen()).toBe(true);
+            expect(noteText()).toBe('');
+        } finally {
+            m.wl = before;
+        }
+    });
+
+    it('沿用之前資料的列說明不是最新並可重試；沒有權限的列不說下市、也不給重試；讀取中不能再按', async () => {
+        const stale = contract('2317', '鴻海', 200);
+        failedLookups.add(stale as never);
+        const denied = contract('TXFA6', '沒有查詢權限', 0);
+        expiredMembers.add(denied as never);
+        const before = m.wl;
+        m.wl = { ...before, loading: true, structureBusy: true, items: [{ contract: stale }, { contract: denied }] as never };
+        try {
+            await render();
+            await act(async () => { rowButton('2317').props.onContextMenu({ preventDefault() { /* 測試 */ } }); });
+            expect(noteText()).toContain('畫面上是之前讀到的');
+            expect(retryKey().props.disabled).toBe(true);
+            await act(async () => { rowButton('TXFA6').props.onClick(); });
+            expect(noteText()).toContain('沒有查詢這檔商品的權限');
+            expect(noteText()).not.toContain('下市');
+            expect(view!.root.findAll(n => n.props['data-testid'] === 'watch-action-retry')).toHaveLength(0);
+        } finally {
+            m.wl = before;
         }
     });
 

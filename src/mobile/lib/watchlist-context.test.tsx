@@ -19,7 +19,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/shioaji', () => api);
 vi.mock('../../lib/contracts-cache', () => ({ ensureContract: api.resolveContract, primeContract: vi.fn(), refreshCachedContracts: vi.fn() }));
-vi.mock('../../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn() }));
+vi.mock('../../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn(), getStreamStatus: () => 'live', subscribeStatusStore: () => () => undefined }));
 vi.mock('../../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../../lib/us/us-quotes', () => ({ noteUsReference: vi.fn() }));
 vi.mock('../../lib/us/us-history', () => ({ fetchUsSnapshots: vi.fn(async () => []) }));

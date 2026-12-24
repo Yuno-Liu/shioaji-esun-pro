@@ -21,6 +21,7 @@ import type { AccountedTrade, Action } from '../../lib/types/order';
 import type { Account, AccountedPosition } from '../../lib/types/portfolio';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { accountKeyOf } from '../components/position-metrics';
+import { watchClose } from './close-refusal';
 import { notStarted } from './errors';
 import { fmtInt, fmtSharesBoth, fmtStockLots, formatToTick } from './num-format';
 import { isStockPosition } from './position-text';
@@ -278,7 +279,9 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
     // 玉山環境切換中不送玉山帳戶（永豐照常）；平倉流程（含 lib 確認面板）期間計入「委託送出中」，環境切換因此擋下
     assertNoEnvSwitch(plan.account);
     const release = beginOrderDispatch();
-    const beforeSend = () => { closeBeforeSend(plan.account); assertNotReconciling(plan); verify?.(); };
+    // 送出成功之後才被券商退回時，由 close-refusal 說明
+    const watch = watchClose(plan);
+    const beforeSend = () => { closeBeforeSend(plan.account); assertNotReconciling(plan); verify?.(); watch?.sending(); };
     try {
         const serverMode = stillOpen && captureServerMode();
         if (serverMode) {
@@ -287,7 +290,7 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
         }
         const mode = serverMode ? { serverMode } : {};
         if (plan.kind === 'futures') {
-            await placeQuickOrder(plan.contract, plan.action, plan.limit ?? null, plan.lots, {
+            const sent = await placeQuickOrder(plan.contract, plan.action, plan.limit ?? null, plan.lots, {
                 account: plan.account,
                 ocType: 'Cover',
                 source: 'manual',
@@ -295,15 +298,17 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
                 ...mode,
                 beforeSend,
             });
+            watch?.sent([sent]);
             return;
         }
         if (plan.limit === undefined) {
-            await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, ...mode, beforeSend });
+            const sent = await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, ...mode, beforeSend });
+            watch?.sent(sent ?? []);
             return;
         }
         const odd = plan.shares < SHARES_PER_LOT;
         if (!odd && plan.shares % SHARES_PER_LOT !== 0) throw notStarted(CLOSE_TEXT.limitMixed);
-        await placeQuickOrder(plan.contract, plan.action, plan.limit, odd ? plan.shares : plan.shares / SHARES_PER_LOT, {
+        const sent = await placeQuickOrder(plan.contract, plan.action, plan.limit, odd ? plan.shares : plan.shares / SHARES_PER_LOT, {
             account: plan.account,
             source: 'manual',
             orderType: 'ROD',
@@ -314,7 +319,9 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
             ...mode,
             beforeSend,
         });
+        watch?.sent([sent]);
     } finally {
+        watch?.done();
         release();
     }
 }

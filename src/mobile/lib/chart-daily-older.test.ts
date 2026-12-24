@@ -8,6 +8,7 @@ const m = vi.hoisted(() => ({ post: vi.fn(), usage: vi.fn(), base: 'http://api' 
 vi.mock('../../lib/api', () => ({ apiGet: m.usage, apiPost: m.post }));
 vi.mock('../../lib/runtime', () => ({ getApiBase: () => m.base }));
 
+import { isDaySessionLabel } from '../../lib/intraday-session';
 import { aggregate, kbarsToCandles } from '../../lib/utils/kbars';
 import { chartMarketFor } from './chart-market';
 import {
@@ -97,6 +98,27 @@ describe('分段接起來與一次查完相同', () => {
         // 查詢的日期首尾相接
         const ranges = m.post.mock.calls.map(call => call[1] as { start: string; end: string });
         expect(ranges.map(r => r.end)).toEqual([base, ...ranges.slice(0, -1).map(r => r.start)].map(d => shiftDate(d, -1)));
+    });
+
+    it.each(['calendar', 'trading'] as const)('期貨只算日盤的日 K：同一次回應就有，和一次查完只留日盤相同（伺服器依 %s 篩選）', async by => {
+        const all = rows('2025-01-02', '2026-12-24', true, HOLIDAYS);
+        m.post.mockImplementation(async (_path: string, body: { start: string; end: string }) => kbars(pick(all, body.start, body.end, by)));
+        const label = labelOf(futures);
+        const isDay = (t: number) => isDaySessionLabel('FUT', t);
+        const minutes = (from: string) => kbarsToCandles(kbars(pick(all, from, '2026-12-24', by)));
+        const day = (list: Candle[]) => aggregate(list.filter(b => isDay(b.time)), 1440, 0, label);
+        let older = first('2026-11-23', minutes('2026-11-23')[0]!.time);
+        let bars = day(minutes('2026-11-23'));
+        for (let i = 0; i < 3; i++) {
+            const got = await loadOlderPart({ ...req(futures, older), isDay });
+            older = got!.older;
+            bars = joinDaily(got!.dayPart!, bars);
+        }
+        expect(m.post).toHaveBeenCalledTimes(3);
+        const whole = day(minutes(older.from));
+        expect(bars).toEqual(whole);
+        expect(joinDaily(cachedOlder(futures, '2026-11-23')!.dayBars!, day(minutes('2026-11-23')))).toEqual(whole);
+        expect(whole.every(b => b.volume === 9 * 7)).toBe(true);
     });
 
     it('伺服器多回了交界之後的資料：不重複計算', async () => {

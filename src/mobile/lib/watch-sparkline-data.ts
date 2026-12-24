@@ -32,6 +32,8 @@
 // - 模組層快取，鍵＝代碼＋時段起點：每檔每段成功讀取後不再請求（切換分頁、捲動來回都不重抓），
 //   只有「盤中讀過、收盤後重新 retain」時補讀一次（每檔每段最多 2 次成功讀取），補上盤中沒看到的部分。
 // - 盤中失敗或資料不足 2 根：SPARK_RETRY_MS 後才重試；列一直可見時由計時器到期重新排隊。
+// - 失敗是券商連線造成的（lib/broker-recovery）：可見的列等伺服器回報恢復，各重查一次、彼此錯開（上游 chart-history-recovery），
+//   不必等 SPARK_RETRY_MS；又失敗就等下一次斷線恢復或 SPARK_RETRY_MS。恢復時不可見的列，之後再可見時才查。
 // - 佇列同時最多 SPARK_CONCURRENCY 個請求；列不可見或離開頁面（retain 全部釋放）時，尚未開始的請求移出佇列。
 //   已送出的請求無法中止（fetchKbars 沒有 signal），結果照樣寫入快取。
 // - 時段鍵由每分鐘一次的時鐘推得（只在有 active 列時計時）；鍵改變或時段收盤時列重新 retain。
@@ -48,7 +50,8 @@
 // 收盤後的補讀會補齊。
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { usCandlesToKbars } from '../../lib/chart-history';
+import { nextChartHistoryRevision, usCandlesToKbars } from '../../lib/chart-history';
+import { reloadAfterRecovery } from '../../lib/chart-history-recovery';
 import { contractLinkKey } from '../../lib/contract-key';
 import { OPEN_GRACE_S } from '../../lib/history-retry';
 import { CLOSE_GRACE, hasNightSession, isUsChartTrade, nyWallClockNow, sessionKindOf, sessionWindowFor, type SessionKind, type SessionWindow } from '../../lib/intraday-session';
@@ -59,6 +62,7 @@ import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import type { KBars, Snapshot } from '../../lib/types/market';
 import { fetchUsKbars } from '../../lib/us/us-history';
 import { nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
+import { BROKER_DOWN, failedByBroker } from './broker-recovery';
 import { tradesAtNight } from './deriv-sessions';
 
 /** 同時進行的 K 線請求上限 */
@@ -116,6 +120,10 @@ interface Entry {
     retryAt: number;
     /** 查詢流量用完：可見時等恢復，不排計時重試 */
     quotaUsed: boolean;
+    /** 最近一次讀取失敗（開始讀取時清掉）；brokerDown＝券商連線造成的 */
+    failure: { brokerDown: boolean } | null;
+    /** 給 reloadAfterRecovery：最近一次因恢復重查的編號 */
+    revision: number;
     /** 最近一次成功讀取的牆鐘秒（0＝尚未） */
     fetchedAt: number;
     /** 成功讀取次數（≥2 根） */
@@ -346,6 +354,8 @@ async function load(e: Entry): Promise<LoadResult> {
 
 function apply(e: Entry, r: LoadResult): void {
     e.quotaUsed = false;
+    // 之後再斷線時重新算，不接著上一次恢復
+    if (e.revision > 0) e.revision = nextChartHistoryRevision();
     // 盤中還沒有這一段的 K 棒（休市日或還沒有成交），拿到的是前一段：有成交後、過了間隔才再讀
     const waiting = r.inProgress && r.win.start !== e.target.start;
     if (r.win.start !== e.target.start && e.tail.length > 0) {
@@ -383,6 +393,13 @@ function fail(e: Entry, error: unknown): void {
     e.status = e.before === 'ok' ? 'ok' : 'error';
     e.quotaUsed = error instanceof EmptyAnswerError && error.quota === 'used';
     e.retryAt = Date.now() + (e.quotaUsed ? QUOTA_RECHECK_MS : SPARK_RETRY_MS);
+    const failure = { brokerDown: false };
+    e.failure = failure;
+    void failedByBroker(error).then(down => {
+        if (!down || e.failure !== failure || entries.get(e.key) !== e) return;
+        failure.brokerDown = true;
+        scheduleRetry(e);
+    });
 }
 
 function needsCloseRefresh(e: Entry, wall: number): boolean {
@@ -435,7 +452,7 @@ function enqueue(e: Entry): void {
     pump();
 }
 
-/** 列仍可見時，重試時間到（流量用完時是流量恢復）就重新排隊（不必等列重新可見） */
+/** 列仍可見時，重試時間到（流量用完時是流量恢復；券商斷線時恢復就算）就重新排隊（不必等列重新可見） */
 function scheduleRetry(e: Entry): void {
     clearRetry(e);
     if (e.holders <= 0 || !Number.isFinite(e.retryAt)) return;
@@ -449,11 +466,21 @@ function scheduleRetry(e: Entry): void {
         });
         return;
     }
+    // 時間到重新排隊時，enqueue 會連同等待恢復的一起取消；這裡不清 cancelRetry，否則那一個就取消不掉
     const timer = setTimeout(() => {
-        e.cancelRetry = null;
         if (e.holders > 0 && entries.get(e.key) === e && isDue(e, Date.now(), wallNow(e.kind))) enqueue(e);
     }, Math.max(0, e.retryAt - Date.now()));
-    e.cancelRetry = () => clearTimeout(timer);
+    const query = { contract: e.contract, start: wallDate(e.target.start), end: wallDate(e.target.end), revision: e.revision };
+    const stopWaiting = e.failure?.brokerDown
+        ? reloadAfterRecovery(BROKER_DOWN, query, revision => {
+            e.revision = revision;
+            if (e.holders > 0 && entries.get(e.key) === e && e.failure) enqueue(e);
+        })
+        : () => undefined;
+    e.cancelRetry = () => {
+        clearTimeout(timer);
+        stopWaiting();
+    };
 }
 
 function pump(): void {
@@ -462,6 +489,7 @@ function pump(): void {
         const e = entries.get(key);
         if (!e || e.status !== 'queued') continue;
         e.status = 'loading';
+        e.failure = null;
         inflight++;
         const gen = generation;
         // Promise.resolve 包起來：同步拋錯或回傳非 Promise 都走失敗分支，不會讓排隊卡住
@@ -516,7 +544,7 @@ export function retainSparkline(contract: ContractBase): () => void {
         pruneCode(code, key);
         e = {
             key, code, kind, contract, target: win, win, status: 'idle', before: 'idle', bars: [], tail: [], reference: undefined, series: null,
-            retryAt: 0, quotaUsed: false, fetchedAt: 0, reads: 0, holders: 0, cancelRetry: null, drawnAt: 0, redrawTimer: null,
+            retryAt: 0, quotaUsed: false, failure: null, revision: 0, fetchedAt: 0, reads: 0, holders: 0, cancelRetry: null, drawnAt: 0, redrawTimer: null,
         };
         entries.set(key, e);
     }
@@ -535,6 +563,8 @@ export function retainSparkline(contract: ContractBase): () => void {
             const i = queue.indexOf(key);
             if (i >= 0) queue.splice(i, 1);
             entry.status = entry.before;
+            // 恢復後排到了卻沒有送出：下次可見時照樣可以查
+            if (entry.failure) entry.revision = nextChartHistoryRevision();
         }
     };
 }

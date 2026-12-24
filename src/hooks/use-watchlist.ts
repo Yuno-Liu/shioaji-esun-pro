@@ -28,7 +28,7 @@ import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
 import { runningReread } from '../lib/contract-reread';
-import { onContractEvent } from '../lib/stream';
+import { getStreamStatus, onContractEvent, subscribeStatusStore } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { emitListRenamed, onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
 import { expiredMembers, failedLookups, isExpiredMember } from '../lib/watchlist-expired';
@@ -277,6 +277,10 @@ const EMPTY_READS = 2;
 const EMPTY_READS_AFTER_LISTS = 5;
 /** 使用者按重試：隔幾秒的兩次讀取都是空的就採用 */
 const EMPTY_RETRY_GAP_MS = 3000;
+/** Fork：開啟時一直讀不到清單，之後自己再讀的間隔（一次一個 GET）；讀完這幾次就停，等連線恢復或使用者重試 */
+export const RECOVER_GAPS_MS = [30_000, 60_000, 120_000, 300_000, 300_000, 300_000];
+/** 連線斷斷續續時，兩次讀取至少隔這麼久 */
+export const RECOVER_MIN_GAP_MS = 10_000;
 
 function savedListId() {
     try {
@@ -315,6 +319,10 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     const emptyAccepted = useRef(false);
     // 使用者按了重試：連續讀到空的就相信伺服器
     const askedRetry = useRef(false);
+    // Fork：開啟（或重試）時清單一直讀不到；和存檔失敗分開，後者要由使用者重試
+    const bootUnread = useRef(false);
+    const recoverTries = useRef(0);
+    const recoverNow = useRef<() => void>(() => undefined);
     // 改名時新清單已送出建立、但沒能確認：同一份清單再用同一個名稱改名就接著做完
     const unfinishedRename = useRef<{ id: string; name: string } | null>(null);
     const committedMembership = useRef(new Map<string, Map<string, ContractInfo | null>>());
@@ -343,6 +351,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
     activeIdRef.current = activeListId;
     const retryLoad = useCallback((options?: { auto?: boolean }) => {
         askedRetry.current = !options?.auto;
+        bootUnread.current = false;
         initStarted.current = false;
         canReplaceList.current = false;
         // 沒存成的順序不留：重試又失敗時，商品檔異動不會把它當成已存的重新載入
@@ -1536,6 +1545,8 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                         );
                     }
                 }
+                // 沒有權限（403）再讀也不會好
+                bootUnread.current = !!lastErr && (lastErr as { status?: unknown }).status !== 403;
                 if (lastErr) throw lastErr;
                 if (activeIdRef.current === HOLDINGS_ID) return;
                 // Only the main window seeds: the tray or a popout seeding too
@@ -1607,11 +1618,72 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [retryKey]);
 
+    // Fork：開啟時讀不到清單（例如券商還沒連上），之後自己讀回來，不必按重試。先只讀取；讀到清單才重新載入，
+    // 讀不到、讀到空的都維持原狀，不建立也不存清單。連線恢復、回到前景、網路恢復、商品檔更新時重新計次。
+    const waitingLists = loadError ? bootUnread.current : !loading && emptyAccepted.current && serverLists.length === 0;
+    useEffect(() => {
+        if (!waitingLists) {
+            if (!loading) { bootUnread.current = false; recoverTries.current = 0; }
+            return;
+        }
+        let stopped = false;
+        let reading = false;
+        let last = Date.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const plan = (gap: number | undefined) => {
+            clearTimeout(timer);
+            if (!stopped && gap !== undefined) timer = setTimeout(() => void read(), gap);
+        };
+        const editing = () => structureBusyRef.current || pendingMutations.current.size > 0 || failedSaves.current.size > 0;
+        const read = async () => {
+            // 看不到畫面時不讀，回到前景會再排
+            if (reading || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
+            const gap = RECOVER_GAPS_MS[recoverTries.current++];
+            if (editing()) return plan(gap);
+            reading = true;
+            last = Date.now();
+            try {
+                const lists = await refreshLists();
+                // 讀取期間使用者改了清單：等那次有結果再載入，剛刪的才不會又出現
+                if (!stopped && lists.length > 0 && !editing()) return retryLoad({ auto: true });
+            } catch (error) {
+                if ((error as { status?: unknown } | null)?.status === 403) return;
+            } finally {
+                reading = false;
+            }
+            plan(RECOVER_GAPS_MS[recoverTries.current]);
+        };
+        const kick = () => {
+            recoverTries.current = 0;
+            plan(Math.max(0, last + RECOVER_MIN_GAP_MS - Date.now()));
+        };
+        let status = getStreamStatus();
+        const offStatus = subscribeStatusStore(() => {
+            const before = status;
+            status = getStreamStatus();
+            if (status === 'live' && before !== 'live') kick();
+        });
+        recoverNow.current = kick;
+        const onShow = () => { if (document.visibilityState === 'visible') kick(); };
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onShow);
+        if (typeof window !== 'undefined') window.addEventListener('online', kick);
+        plan(RECOVER_GAPS_MS[recoverTries.current]);
+        return () => {
+            stopped = true;
+            clearTimeout(timer);
+            offStatus();
+            recoverNow.current = () => undefined;
+            if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onShow);
+            if (typeof window !== 'undefined') window.removeEventListener('online', kick);
+        };
+    }, [waitingLists, loading, refreshLists, retryLoad]);
+
     useEffect(() => {
         // 商品快取由 contract-refresh 在每個視窗重讀，這裡只重讀清單
         let timer: ReturnType<typeof setTimeout> | null = null;
         const off = onContractEvent((event) => {
             if (!event.base_changed && !event.info_changed) return;
+            recoverNow.current();
             if (timer) clearTimeout(timer);
             timer = setTimeout(() => {
                 const id = activeIdRef.current;

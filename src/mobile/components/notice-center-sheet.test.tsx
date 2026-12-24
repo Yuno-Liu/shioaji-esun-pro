@@ -71,6 +71,7 @@ import { resetSheetStackForTest } from '../lib/sheet-stack';
 import { TOUCH_MIN } from '../styles/tokens';
 import { NOTICE_EMPTY_TEXT, NOTICE_KIND_TEXT, NoticeCenterSheet, noticeTimeText } from './notice-center-sheet';
 import { closeAwayView, getAwayView } from '../lib/away-notice';
+import { replaceNotice, resetOrderNoticeClaimForTest } from '../lib/order-notice-claim';
 import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
 import { ToastHost } from './toast-host';
 
@@ -329,5 +330,23 @@ describe('S1：面板唯讀', () => {
         expect(h.openTicket).not.toHaveBeenCalled();
         expect(h.openOrderAction).not.toHaveBeenCalled();
         for (const [name, fn] of Object.entries(h.send)) expect(fn, name).not.toHaveBeenCalled();
+    });
+});
+
+describe('由另一則說明的通知', () => {
+    it('平倉被退回時，一般的委託失敗那一則不列、不計數；全部清除仍是兩段式', async () => {
+        const general: LoggedNotice = { kind: 'err', title: '委託失敗 2330', body: '賣出 2330 3 張 市價', ts: NOW };
+        setLog([general, { kind: 'err', title: '平倉沒有成功，部位還在', body: '2330', ts: NOW + 1 }]);
+        replaceNotice(general.title, general.body, NOW + 2);
+        try {
+            await render();
+            expect(titles()).toEqual(['平倉沒有成功，部位還在']);
+            await press('notice-clear');
+            expect(text(one('notice-clear'))).toBe('確定清除 1 則通知');
+            await press('notice-clear');
+            expect(h.clearNoticeLog).toHaveBeenCalledTimes(1);
+        } finally {
+            resetOrderNoticeClaimForTest();
+        }
     });
 });

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     remove: vi.fn(),
     snapshots: vi.fn(),
     contractEvent: null as null | ((event: { base_changed: boolean; info_changed: boolean; security_type: string }) => void),
+    stream: { status: 'live', listeners: new Set<() => void>() },
 }));
 vi.mock('../lib/shioaji', () => ({
     fetchWatchlists: mocks.fetchLists,
@@ -37,10 +38,15 @@ vi.mock('../lib/stream', () => ({
         return () => { if (mocks.contractEvent === handler) mocks.contractEvent = null; };
     },
     registerCodeAlias: vi.fn(),
+    getStreamStatus: () => mocks.stream.status,
+    subscribeStatusStore: (listener: () => void) => {
+        mocks.stream.listeners.add(listener);
+        return () => void mocks.stream.listeners.delete(listener);
+    },
 }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 
-const { useWatchlist } = await import('./use-watchlist');
+const { RECOVER_GAPS_MS, RECOVER_MIN_GAP_MS, useWatchlist } = await import('./use-watchlist');
 const { isExpiredMember } = await import('../lib/watchlist-expired');
 type State = ReturnType<typeof useWatchlist>;
 let state!: State;
@@ -64,6 +70,7 @@ beforeEach(() => {
     });
     data.clear();
     mocks.contractEvent = null;
+    mocks.stream.status = 'live';
     mocks.resolve.mockReset().mockImplementation(async (code: string) => ({
         code, security_type: 'STK', exchange: 'TSE', target_code: null,
     }));
@@ -1057,6 +1064,153 @@ it('keeps retrying a server that is warming up, with no wait after the last atte
     await act(async () => { await vi.advanceTimersByTimeAsync(48_000); });
     expect(mocks.fetchLists).toHaveBeenCalledTimes(10);
     expect(state).toMatchObject({ loading: false, loadError: true });
+});
+
+// ---- 開啟時一直讀不到清單：之後自己讀回來 ----
+
+const down = () => Object.assign(new Error('503 NotConnected'), { status: 503 });
+const back = [{ id: 'first', name: '我的自選', contracts: [{ code: '2330', security_type: 'STK' }] }];
+const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const noWrites = () => {
+    for (const write of [mocks.create, mocks.sync, mocks.add, mocks.remove, mocks.rename]) expect(write).not.toHaveBeenCalled();
+};
+const setStream = (status: string) => act(async () => { mocks.stream.status = status; mocks.stream.listeners.forEach((l) => l()); });
+/** 開啟後十次都讀不到；回傳之後再讀了幾次 */
+async function bootWithoutBroker(answer: () => Promise<unknown> = async () => { throw down(); }) {
+    vi.useFakeTimers();
+    data.set('sj-pro-active-watchlist', 'first');
+    mocks.fetchLists.mockImplementation(answer);
+    await act(async () => { root = create(createElement(Probe)); });
+    await wait(50_000);
+    const reads = mocks.fetchLists.mock.calls.length;
+    return () => mocks.fetchLists.mock.calls.length - reads;
+}
+
+it('券商之後才連上：不必按重試就讀回清單，只讀取、不寫入', async () => {
+    await bootWithoutBroker();
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    mocks.fetchLists.mockResolvedValue(back);
+    await wait(RECOVER_GAPS_MS[0]!);
+    expect(state).toMatchObject({ loading: false, loadError: false, activeListId: 'first' });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['2330']);
+    noWrites();
+    const reads = mocks.fetchLists.mock.calls.length;
+    await wait(3_600_000);
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(reads);
+});
+
+it('一直讀不到：次數有限、一次一個請求，讀取期間錯誤與重試照樣留著', async () => {
+    const more = await bootWithoutBroker();
+    await wait(RECOVER_GAPS_MS[0]!);
+    expect(more()).toBe(1);
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    await wait(24 * 3_600_000);
+    expect(more()).toBe(RECOVER_GAPS_MS.length);
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    noWrites();
+});
+
+it('連線恢復時再讀；斷斷續續時兩次讀取之間有最短間隔', async () => {
+    const more = await bootWithoutBroker();
+    await wait(24 * 3_600_000);
+    const before = more();
+    for (let i = 0; i < 20; i++) {
+        await setStream('down');
+        await setStream('live');
+        await wait(100);
+    }
+    expect(more()).toBe(before + 1);
+    mocks.fetchLists.mockResolvedValue(back);
+    await setStream('down');
+    await setStream('live');
+    await wait(RECOVER_MIN_GAP_MS);
+    expect(state).toMatchObject({ loadError: false, activeListId: 'first' });
+    noWrites();
+});
+
+it('商品檔更新（券商重新連上時會收到）：馬上再讀，不必等下一次', async () => {
+    const more = await bootWithoutBroker();
+    await wait(24 * 3_600_000);
+    const before = more();
+    mocks.fetchLists.mockResolvedValue(back);
+    await act(async () => { mocks.contractEvent?.({ base_changed: true, info_changed: false, security_type: 'STK' }); });
+    await wait(300);
+    expect(more()).toBeGreaterThan(before);
+    expect(state).toMatchObject({ loadError: false, activeListId: 'first' });
+});
+
+it('恢復途中讀到空的清單：不採用、不建立預設清單；讀到真的清單才載入', async () => {
+    await bootWithoutBroker();
+    mocks.fetchLists.mockResolvedValue([]);
+    await wait(RECOVER_GAPS_MS[0]! + RECOVER_GAPS_MS[1]!);
+    expect(state).toMatchObject({ loadError: true });
+    mocks.fetchLists.mockResolvedValue(back);
+    await wait(RECOVER_GAPS_MS[2]!);
+    expect(state).toMatchObject({ loadError: false, activeListId: 'first' });
+    noWrites();
+});
+
+it('開啟時伺服器一直回空的清單、之後才有：也會自己讀回來', async () => {
+    await bootWithoutBroker(async () => []);
+    expect(state).toMatchObject({ loading: false, loadError: false, serverLists: [] });
+    mocks.fetchLists.mockResolvedValue(back);
+    await wait(RECOVER_GAPS_MS[0]!);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['2330']);
+    noWrites();
+});
+
+it('自動重讀的途中使用者移除一檔：等移除有結果，不會把它又放回畫面', async () => {
+    vi.useFakeTimers();
+    data.set('sj-pro-active-watchlist', 'first');
+    const list = (...codes: string[]) => [{ id: 'first', name: '我的自選', contracts: codes.map((code) => ({ code, security_type: 'STK' })) }];
+    mocks.fetchLists.mockResolvedValue(list('A', 'B'));
+    await act(async () => { root = create(createElement(Probe)); });
+    await wait(1_000);
+    mocks.fetchLists.mockImplementation(async () => { throw down(); });
+    await act(async () => { state.retryLoad(); });
+    await wait(50_000);
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B']);
+    // 自動重讀開始、還沒有回應
+    let answer!: (lists: unknown) => void;
+    mocks.fetchLists.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await wait(RECOVER_GAPS_MS[0]!);
+    expect(answer).toBeTypeOf('function');
+    let removed!: (value: unknown) => void;
+    mocks.remove.mockImplementationOnce(() => new Promise((resolve) => { removed = resolve; }));
+    let removing!: Promise<unknown>;
+    await act(async () => { removing = Promise.resolve(state.removeSymbol('A')); });
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    const reads = mocks.fetchLists.mock.calls.length;
+    mocks.fetchLists.mockResolvedValue(list('A', 'B'));
+    await act(async () => { answer(list('A', 'B')); });
+    await wait(1_000);
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(reads);
+    mocks.fetchLists.mockResolvedValue(list('B'));
+    await act(async () => { removed(list('B')[0]); await removing; });
+    await wait(1_000);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B']);
+    await wait(RECOVER_GAPS_MS[1]!);
+    expect(state).toMatchObject({ loadError: false });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B']);
+});
+
+it('沒有權限（403）或存順序失敗：不自動重讀，要由使用者重試', async () => {
+    const more = await bootWithoutBroker(async () => { throw Object.assign(new Error('403'), { status: 403 }); });
+    await wait(3_600_000);
+    expect(more()).toBe(0);
+    await act(async () => { root?.unmount(); });
+
+    mocks.fetchLists.mockReset().mockResolvedValue([{ id: 'first', name: '我的自選', contracts: ['A', 'B'].map((code) => ({ code, security_type: 'STK' })) }]);
+    mocks.sync.mockRejectedValue(new Error('PUT failed'));
+    await act(async () => { root = create(createElement(Probe)); });
+    mocks.fetchLists.mockRejectedValue(down());
+    await act(async () => { state.reorderSymbol('A', 'B'); });
+    await wait(5_000);
+    expect(state.loadError).toBe(true);
+    const reads = mocks.fetchLists.mock.calls.length;
+    await wait(3_600_000);
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(reads);
 });
 
 it('lands on the renamed list and keeps the old one listed when its delete failed', async () => {

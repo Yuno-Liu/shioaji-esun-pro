@@ -30,6 +30,7 @@ import { onOrderEvent } from '../../lib/stream';
 import { onNotice, type AppNotice } from '../../lib/trade';
 import { awayItemsOf, openAwayView, type AwayItem } from '../lib/away-notice';
 import { alertItemsOf, openAlertItems, type AlertNoticeItem } from '../lib/price-alert-link';
+import { claimOrderNotice } from '../lib/order-notice-claim';
 import { useRevealTextCompat } from '../lib/reveal-compat';
 import { useSheetStack } from '../lib/sheet-stack';
 import { suppressClicksAfterDrag, usePointerDrag, type PointerLike } from '../motion/gesture';
@@ -520,8 +521,12 @@ export function ToastHost() {
 
     useEffect(() => {
         const offOrder = onOrderEvent((ev) => {
-            const d = describeOrderReport(ev);
-            api.push(d.kind, d.title, d.lines);
+            const show = () => {
+                const d = describeOrderReport(ev);
+                api.push(d.kind, d.title, d.lines);
+            };
+            // 平倉被退回由 lib/close-refusal.ts 重讀持倉後說明，不跳兩則
+            if (!claimOrderNotice(ev, show)) show();
         });
         const offNotice = onNotice((n) => {
             const orders = awayItemsOf(n);

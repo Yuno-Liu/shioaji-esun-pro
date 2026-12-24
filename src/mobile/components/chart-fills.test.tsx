@@ -21,7 +21,7 @@ vi.mock('../../lib/contracts-cache', () => ({ ensureContract: vi.fn(), getCached
 import { createBarStore } from '../lib/chart-fill-view';
 import { setPrivacyMoney } from '../../lib/privacy';
 import { createReadoutStore, type ChartReadout } from '../lib/chart-readout';
-import { ChartFills } from './chart-fills';
+import { ChartFills, type ChartFillsProps } from './chart-fills';
 
 const contract = { exchange: 'TSE', code: '2330', security_type: 'STK', target_code: null, name: '台積電', reference: 1070 } as unknown as ContractInfo;
 const sino = { account_type: 'S', broker_id: '9A95', account_id: '1', person_id: '', username: '', signed: true };
@@ -49,9 +49,10 @@ const series = { attachPrimitive: vi.fn((layer: { setGroups: (g: never) => void 
 const chart = { subscribeCrosshairMove: vi.fn(), unsubscribeCrosshairMove: vi.fn(), timeScale: () => timeScale };
 const bars = createBarStore();
 let readout = createReadoutStore();
+let over: Partial<ChartFillsProps> = {};
 const element = () => createElement(ChartFills, {
     chartRef: { current: chart as never }, seriesRef: { current: series as never }, bars, readout, contract, market: 'S', minutes: 1, anchorKind: null,
-    colors: { up: '#f00', down: '#0f0', labelBg: '#000' } as never,
+    colors: { up: '#f00', down: '#0f0', labelBg: '#000' } as never, ...over,
 });
 const text = (id: string): string | null => {
     const read = (n: ReactTestInstance | string): string => typeof n === 'string' ? n : n.children.map(c => read(c as ReactTestInstance | string)).join('');
@@ -69,6 +70,7 @@ beforeEach(() => {
     m.env = 'base|simulation';
     m.accounts = [sino, esun];
     groups = [];
+    over = {};
     readout = createReadoutStore();
     bars.publish([bar('09:01'), bar('09:02'), bar('09:10')]);
 });
@@ -88,6 +90,23 @@ describe('ChartFills', () => {
         await render(state([trade('a', sino, [deal('1', at('09:00:30'))]), trade('b', esun, [deal('2', at('09:01:30'), 1080, 2)])]));
         expect(groups.map(g => [g.action, g.price])).toEqual([['Buy', 1085], ['Buy', 1080]]);
         expect(text('chart-fill-legend')).toBe('我的成交 2 筆');
+    });
+
+    it('僅日盤：夜盤的成交不標（也不湊到日盤收盤那一根），圖例寫明只算日盤', async () => {
+        const target = { exchange: 'TAIFEX', code: 'CDFL6', security_type: 'FUT', target_code: null };
+        const txn = (id: string, ts: number, price: number) => ({ ...trade(id, sino, [deal(id, ts, price)]), contract: target });
+        // 台積電期貨：日盤 13:45 收盤、夜盤 17:25 開盤
+        const trades = [txn('1', at('13:44:30'), 1000), txn('2', at('13:45:01'), 1001), txn('3', at('17:25:01'), 1010), txn('4', at('20:00:00'), 1020)];
+        const contract = { ...target, name: '台積電期貨', root: 'CDF', underlying_kind: 'S', reference: 1000 } as unknown as ContractInfo;
+        bars.publish([bar('13:45'), bar('17:26'), bar('20:01')]);
+        over = { contract, dayOnly: true };
+        await render(state(trades));
+        expect(groups).toHaveLength(1); // 兩筆都在 13:45 那一根
+        expect(text('chart-fill-legend')).toBe('我的成交（僅日盤） 2 筆');
+        over = { contract };
+        await render(state(trades));
+        expect(groups).toHaveLength(3);
+        expect(text('chart-fill-legend')).toBe('我的成交 4 筆');
     });
 
     it('玉山沒有成交時間的成交不標在委託時間上，說明有幾筆不在圖上', async () => {

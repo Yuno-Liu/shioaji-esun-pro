@@ -240,3 +240,12 @@ describe('隱私與 S1', () => {
         for (const [name, fn] of Object.entries(m.send)) expect(fn, name).not.toHaveBeenCalled();
     });
 });
+
+it('由另一則說明的通知（平倉被退回）不計入未讀', async () => {
+    const { replaceNotice } = await import('../lib/order-notice-claim');
+    push(2);
+    const first = m.log[0]!;
+    replaceNotice(first.title, first.body, first.ts);
+    await act(async () => { view = create(createElement(StatusBar)); });
+    expect(textOf(badge()[0]!)).toBe('1');
+});

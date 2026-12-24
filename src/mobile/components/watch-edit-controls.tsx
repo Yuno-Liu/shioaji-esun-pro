@@ -16,7 +16,7 @@
 //   - 選取以代碼為鍵，模組層小 store（本 chunk 內：列首、列尾、WatchEditReorder 與工具列共用，自選頁首屏不必知道多選狀態）；
 //     清單裡消失的代碼自動移除，換清單時清空，離開編輯模式（工具列卸載）時結束多選。
 //   - 「刪除 N 檔」→ 確認面板列出要移除的商品；確定後依序（逐檔 await）呼叫 hook 的 removeSymbol（每檔 DELETE＋GET 清單），
-//     顯示進度；清單變忙碌（載入、結構更新）、出錯、換清單時停止。結束後關閉面板、結束多選並以 notify() 回報移除幾檔、幾檔未移除。
+//     顯示進度；清單變忙碌（載入、結構更新）、出錯、換清單時停止。結束後關閉面板、結束多選並以 notify() 回報移除幾檔、幾檔未移除；沒有收到結果的那一檔寫「沒有確認已移除」。
 //     開始前清單載入中、結構更新中、載入失敗（canReorderList 同一組條件）時停用。只改自選，不下單（S1）。
 // - 多選移動／複製（使用者要求；components/watch-transfer-sheet.tsx）：底部「移動／複製」→ 選目的清單 → hook 的 transferSymbols 一次完成：
 //   先把還沒有的加入目的清單（一次 POST），寫入回應確認收齊後才從來源移除（一次 DELETE）；加入失敗、或伺服器只收下一部分時來源不動。
@@ -36,6 +36,7 @@ import { ChevronDown, ChevronUp, Circle, CircleCheck, CircleMinus, GripVertical,
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { deleteWatchlist } from '../../lib/shioaji';
 import { notify } from '../../lib/trade';
+import { watchlistDoubt } from '../../lib/watchlist-confirm';
 import { emitWatchlistChanged } from '../../lib/watchlist-sync';
 import { displayCode, rowKeyOf } from '../lib/product-key';
 import { LIST_ORDER_KEY, orderLists, readListOrder } from '../lib/watch-list-order';
@@ -203,6 +204,8 @@ export interface RemoveSelectedResult {
     removed: number;
     /** 停止的原因；全部完成時 null */
     reason: string | null;
+    /** 停在這一檔：要求已送出，但不確定有沒有移除（hook 只回報沒有完成，原因在它自己的通知） */
+    unsure?: true;
 }
 
 /**
@@ -223,11 +226,13 @@ export async function removeSelected(get: () => MobileWatchlist, codes: readonly
         if (!has(code)) continue;
         try {
             // 上游 hook 的伺服器移除失敗不丟錯（自己發通知），以 false 回報：停止，不再送後面的
-            if (await wl.removeSymbol(code) === false) return { removed, reason: '與伺服器同步時發生錯誤' };
+            const done = await wl.removeSymbol(code);
+            if (done === false) return { removed, reason: '與伺服器同步時發生錯誤', unsure: true };
+            // 伺服器已移除、畫面還沒跟上（true）和 hook 忙碌沒有送出（undefined）要分開說
+            if (!(await settle(() => !has(code)))) return { removed, reason: '自選清單更新中', ...(done ? { unsure: true as const } : {}) };
         } catch (e) {
             return { removed, reason: errText(e) };
         }
-        if (!(await settle(() => !has(code)))) return { removed, reason: '自選清單更新中' };
         onProgress(++removed);
     }
     return { removed, reason: null };
@@ -236,6 +241,10 @@ export async function removeSelected(get: () => MobileWatchlist, codes: readonly
 /** 結果通知的文字（全部完成：ok；有未移除：err，附原因） */
 export function removeSummary(r: RemoveSelectedResult, total: number, listName: string): { kind: 'ok' | 'err'; title: string; body: string } {
     if (r.reason === null) return { kind: 'ok', title: '已從自選移除', body: `已從「${listName}」移除 ${r.removed} 檔` };
+    if (r.unsure) {
+        const rest = total - r.removed - 1;
+        return { kind: 'err', title: '多選刪除未完成', body: `已移除 ${r.removed} 檔，1 檔沒有確認已移除，請核對清單${rest > 0 ? `；其餘 ${rest} 檔還沒有移除` : ''}` };
+    }
     return { kind: 'err', title: '多選刪除未完成', body: `已移除 ${r.removed} 檔，${total - r.removed} 檔未移除：${r.reason}` };
 }
 
@@ -311,6 +320,8 @@ export interface GroupDeleteResult {
     skipped: string[];
     /** 停止的原因；全部完成時 null */
     reason: string | null;
+    /** 停在這個群組：要求已送出，但不確定有沒有刪除 */
+    unsure?: string;
     /** 有刪到目前群組時，刪除後切換到的群組名稱 */
     switchedTo: string | null;
 }
@@ -346,8 +357,12 @@ export async function deleteGroups(get: () => MobileWatchlist, picked: readonly 
         try {
             await deleteWatchlist(p.id);
         } catch (e) {
-            result.reason = `「${p.name}」${errText(e)}`;
-            break;
+            // 404：已在別處刪除（同 hook 的 deleteCurrentList）
+            if ((e as { status?: unknown } | null)?.status !== 404) {
+                result.reason = `「${p.name}」${errText(e)}`;
+                if (watchlistDoubt(e) === 'unconfirmed') result.unsure = p.name;
+                break;
+            }
         }
         result.deleted.push(p.name);
         result.ids.push(p.id);
@@ -362,7 +377,11 @@ export async function deleteGroups(get: () => MobileWatchlist, picked: readonly 
             } catch (e) {
                 result.reason = `「${active.name}」${errText(e)}`;
             }
-            if (!result.reason && !(await settle(() => !exists(active.id)))) result.reason = '自選清單更新中';
+            // hook 失敗時不丟錯（自己發通知），群組還在：不知道是被拒還是沒收到結果
+            if (!result.reason && !(await settle(() => !exists(active.id)))) {
+                result.reason = '沒有確認已刪除';
+                result.unsure = active.name;
+            }
             if (!result.reason) {
                 result.deleted.push(active.name);
                 result.ids.push(active.id);
@@ -383,6 +402,10 @@ export async function deleteGroups(get: () => MobileWatchlist, picked: readonly 
 export function groupDeleteSummary(r: GroupDeleteResult, total: number, activeName: string | null): { kind: 'ok' | 'err' | 'info'; title: string; body: string } | null {
     const skipped = r.skipped.length ? `「${r.skipped.join('」「')}」已不存在，略過。` : '';
     const switched = r.switchedTo ? `已切換到「${r.switchedTo}」。` : '';
+    if (r.unsure !== undefined) {
+        const rest = total - r.skipped.length - r.deleted.length - 1;
+        return { kind: 'err', title: '群組刪除未完成', body: `已刪除 ${r.deleted.length} 個，「${r.unsure}」沒有確認已刪除，請核對清單。${rest > 0 ? `其餘 ${rest} 個還沒有刪除。` : ''}${skipped}` };
+    }
     if (r.reason) {
         return { kind: 'err', title: '群組刪除未完成', body: `已刪除 ${r.deleted.length} 個，${total - r.skipped.length - r.deleted.length} 個未刪除：${r.reason}。${skipped}` };
     }
