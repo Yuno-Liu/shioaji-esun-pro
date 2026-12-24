@@ -403,12 +403,13 @@ function ticketExit(contract: ContractInfo, account: Account | undefined, fields
     });
 }
 
-/** 日虧上限已到、而這筆是平倉而可以送出時的說明；其他情況回 null */
+/** 日虧上限已到、而這筆是平倉、不被上限擋下時的說明；其他情況回 null。
+ * 不寫可平數量、不說可以送出：上限的檢查不看今天才成交的與多空並存，那些由持有與可賣那一行寫（lib/ticket-holding） */
 export function ticketExitNote(contract: ContractInfo, account: Account | undefined, fields: TicketFields): string | null {
     if (!dailyLossLimitReached() || !Number.isSafeInteger(fields.quantity) || fields.quantity < 1) return null;
     const exit = ticketExit(contract, account, fields);
     if (exit?.role !== 'exit') return null;
-    return `當日虧損已達上限，新倉封鎖中；這筆是平倉，可以送出（可平 ${fmtNumber(exit.room ?? fields.quantity)} ${exit.unit}）`;
+    return '當日虧損已達上限，新倉封鎖中；這筆是平倉，不受虧損上限限制';
 }
 
 /** 即時驗證（規格 §6.3 的 1～7 順序）；回傳第一個原因，全部通過回 null */

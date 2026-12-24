@@ -623,7 +623,7 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 | 快捷價 | 買一／賣一／成交來自 `useQuote`；漲停／跌停／平盤來自 `ContractInfo`。一律送**限價**（玉山的平盤／漲停／跌停 price flag 不使用，`toEsunOrderPayload()` 只映射限價與市價） | `order-mapping.ts:392-396` |
 | 股票價格範圍 | 限價必須介於跌停與漲停之間，否則停用預覽 | `ContractInfo.limit_up`／`limit_down` |
 | 數量 | 正整數；整股 1–499 張（玉山）、零股 1–999 股 | `order-mapping.ts:193-219`、`ODD_LOT_MAX_SHARES` |
-| 持有與可賣 | 顯示鎖定帳戶的持有與可賣（可回補、可平），已扣掛單；今天才成交、今天不能了結或無法確認的部分不計入並寫明；期權多空並存時寫出兩邊。了結方向有「一半／全部」帶入數量。資料不確定時顯示待確認並停用 | `src/lib/conditional/exit-intent.ts` 的 `manualExitCheck()`；mobile-design.md §7.4 第 7 點 |
+| 持有與可賣 | 顯示鎖定帳戶的持有與可賣（可回補、可平），已扣掛單；今天才成交（看成交時間）、今天不能了結或無法確認的部分不計入並寫明，14:30 後改為計入並寫下一個交易日才能賣；期權多空並存時寫出兩邊。了結方向有「一半／全部」帶入數量。資料不確定時顯示待確認並停用 | `src/lib/conditional/exit-intent.ts` 的 `manualExitCheck()`；mobile-design.md §7.4 第 7 點 |
 | 盤中零股金額 | 只在不是賣出時顯示；輸入金額，以限價與估計手續費換成股數（向下取整、1–999 股），按「帶入股數」才寫入 | `stockFeeBreakdown()` |
 | 市價 | 送 `price: 0`（同桌面 `order-ticket.tsx:307`） | |
 | 提示 | 信用相關提示用 `manualStockCreditHint()`、`cashOrderCreditWarning()`（P1） | `src/lib/stock-exit-cond.ts:45-90` |

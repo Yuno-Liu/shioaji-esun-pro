@@ -4,25 +4,29 @@
 //   現股賣出、現沖先賣回補、期貨／選擇權都由它回答。同一檔同時有現股與信用時它不分開算，所以先只留現股的列與委託再問。
 //   交給它的帳戶、代碼、現股列必須是真的：它會依現股持有量釋放記著的平倉，內容不對會放掉不該放的。
 // - 它不處理信用部位：融資賣出、融券回補用 stockExitFor 的規則加 remainingWorkingOrderQuantity 扣掛單。
-// - 今天才成交的部分（flashOrderTotals 的今日成交）不一定能今天了結，見 openedToday：確定不能的是 locked，
-//   資料看不出來的是 unsure。兩者都不算進可賣量，畫面分開寫明。
+// - 今天才成交的部分不一定能今天了結，見 openedToday：確定不能的是 locked，資料看不出來的是 unsure。
+//   兩者都不算進可賣量，畫面分開寫明。「今天」看成交時間，不看委託時間（fillsToday）：前一天晚上的預約單是今天才成交。
+// - 台北 14:30 起的新委託是下一個交易日的，今天成交的到時可以了結：算進可賣量，另外寫明下一個交易日才能賣（nextDay）。
 // - 期權同一商品多空並存（例如反向用新倉）時不能只看淨額：是 mixed，寫出兩邊口數，不給平倉數量。
 // - 這個帳戶還沒讀完持倉與委託、查不到、待對帳、內容互相矛盾一律是 unknown，不猜；掛單的信用條件不明時當成同一種（寧可少算）。
 // - 這裡只算數字，不送單。
 
 import { manualExitCheck } from '../../lib/conditional/exit-intent';
+import { taipeiParts } from '../../lib/conditional/session';
 import { isWarrantContract } from '../../lib/contract-market';
+import { getEsunOrderMeta } from '../../lib/esun/account-details';
 import { accountMatches } from '../../lib/flash-account';
-import { flashOrderTotals, flashTotalsSince } from '../../lib/flash-order-totals';
 import { isOddLot, ODD_LOT_MAX_SHARES, SHARES_PER_LOT } from '../../lib/odd-lot';
 import { stockExitFor } from '../../lib/stock-exit-cond';
+import { stockDayStart } from '../../lib/stock-order-conditions';
 import { positionRowsCurrent, positionRowsUnconfirmed, type TradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { Action, Trade } from '../../lib/types/order';
+import type { AccountedTrade, Action, Trade } from '../../lib/types/order';
 import type { Account, AccountedPosition } from '../../lib/types/portfolio';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import type { TicketFields } from '../hooks/use-mobile-ticket';
 import { accountKeyOf } from './account-format';
+import { dealFillTs } from './order-fills';
 
 export interface TicketHolding {
     /** mixed：期權多空並存，只有 sides 有意義 */
@@ -42,6 +46,10 @@ export interface TicketHolding {
     unsure: number;
     /** 可賣量裡有今天買進的整股：帳戶要能當沖才賣得掉（這裡查不到帳戶資格） */
     dayTrade: boolean;
+    /** 14:30 後：可賣量裡今天才成交的，下一個交易日才能了結 */
+    nextDay: number;
+    /** 14:30 後：可賣量裡可能是今天才成交的 */
+    nextDayUnsure: number;
     /** 現在可賣（可回補、可平） */
     room: number;
     /** 多空並存時兩邊的口數 */
@@ -51,10 +59,45 @@ export interface TicketHolding {
 type HoldingFields = Pick<TicketFields, 'orderCond' | 'orderLot'>;
 
 const STOCK_LABEL: Record<TicketFields['orderCond'], string> = { Cash: '現股', MarginTrading: '融資', ShortSelling: '融券' };
-const PLAIN = { locked: 0, lockedWhy: '', unsure: 0, dayTrade: false } as const;
+const PLAIN = { locked: 0, lockedWhy: '', unsure: 0, dayTrade: false, nextDay: 0, nextDayUnsure: 0 } as const;
 const blank = (status: 'unknown' | 'none', label: string): TicketHolding => ({ ...PLAIN, status, label, exit: null, held: 0, working: 0, room: 0 });
 const signed = (rows: readonly AccountedPosition[]) => rows.reduce((s, p) => s + (p.direction === 'Sell' ? -p.quantity : p.quantity), 0);
 const sharesOf = (t: Trade) => (isOddLot(t.order.order_lot) ? 1 : SHARES_PER_LOT);
+const positive = (n: unknown) => (typeof n === 'number' && n > 0 ? n : 0);
+
+/** 今天成交的股數，與不知道是不是今天成交的股數 */
+interface TodayFills { today: number; unknown: number }
+const addFills = (...fills: TodayFills[]): TodayFills => fills.reduce((s, f) => ({ today: s.today + f.today, unknown: s.unknown + f.unknown }), { today: 0, unknown: 0 });
+
+/** 台北 14:30 起開始收下一個交易日的預約單（與 lib/order-op-report.ts 的換日相同） */
+const NEXT_DAY_ORDERS_FROM = 14 * 60 + 30;
+function ordersAreNextDay(nowMs: number): boolean {
+    const { h, mi } = taipeiParts(nowMs);
+    return h * 60 + mi >= NEXT_DAY_ORDERS_FROM;
+}
+
+/**
+ * 一筆股票委託的成交有多少是今天的。今天下的單只可能今天成交；之前下的看每筆的成交時間。
+ * 券商沒給成交時間的（玉山的彙總成交填的是委託時間）看玉山的交易日 workDate；也沒有就是不知道。
+ */
+function fillsToday(t: AccountedTrade, nowMs: number): TodayFills {
+    const since = stockDayStart(nowMs);
+    const deals = t.status.deals ?? [];
+    const total = Math.max(positive(t.status.deal_quantity), deals.reduce((s, d) => s + positive(d.quantity), 0));
+    const lot = sharesOf(t);
+    if (positive(t.status.order_ts) >= since) return { today: total * lot, unknown: 0 };
+    const timed = (today: boolean) => deals.reduce((s, d) => {
+        const ts = dealFillTs(t, d);
+        return ts > 0 && (ts >= since) === today ? s + positive(d.quantity) : s;
+    }, 0);
+    const today = timed(true);
+    const untimed = total - today - timed(false);
+    const workDate = getEsunOrderMeta(t.account ?? t.order.account, t.order.id)?.workDate;
+    const p = taipeiParts(nowMs);
+    const date = `${p.y}-${String(p.mo).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+    if (workDate === date) return { today: (today + untimed) * lot, unknown: 0 };
+    return { today: today * lot, unknown: workDate && workDate < date ? 0 : untimed * lot };
+}
 
 /** 這檔在這個帳戶、這個信用條件（股票）下的持有與可平量 */
 export function ticketHolding(contract: ContractInfo, account: Account, fields: HoldingFields, state: TradingState, nowMs = Date.now()): TicketHolding {
@@ -94,39 +137,51 @@ export function ticketHolding(contract: ContractInfo, account: Account, fields: 
     const sell = manualExitCheck({ ...ask, action: 'Sell', orderLot: 'IntradayOdd', orderCond: 'Cash' }, cashOnly, nowMs);
     if (!sell || sell.reason === 'unknown') return unknown;
 
+    const nextDay = ordersAreNextDay(nowMs);
     /** 今天的成交股數；cond 是 null 時只算沒寫信用條件的整股（零股只有現股） */
-    const filled = (side: 'buy' | 'sell', cond: TicketFields['orderCond'] | null, odd = false) => flashOrderTotals(state.trades, t => mine(t)
-        && isOddLot(t.order.order_lot) === odd && (t.order.order_cond || (odd ? 'Cash' : null)) === cond, false, flashTotalsSince(true, nowMs))[side].filled
-        * (odd ? 1 : SHARES_PER_LOT);
+    const filled = (side: Action, cond: TicketFields['orderCond'] | null, odd = false) => addFills(...state.trades.filter(t => mine(t)
+        && t.order.action === side && isOddLot(t.order.order_lot) === odd && (t.order.order_cond || (odd ? 'Cash' : null)) === cond)
+        .map(t => fillsToday(t, nowMs)));
     /**
      * 今天才成交的部分今天能不能了結：
      * - 融資買進、融券賣出：當天要用相反的信用條件沖銷，不能融資賣出、融券買進。
      * - 權證：當日先買後賣（兩筆現股）不受影響（docs/qa/warrant-rules.md）。
      * - 現股：當沖只限標示可當沖的整股，零股買進與零股賣單都不行；合約沒給標示時不知道能不能。
-     * 當天已經有反方向成交時，剩下的可能是今天的也可能是原有的；沒寫信用條件的成交也不知道算哪一種：都是看不出來。
+     * 當天已經有反方向成交時，剩下的可能是今天的也可能是原有的；沒寫信用條件的成交也不知道算哪一種；
+     * 不知道成交時間的不知道是不是今天的：都是看不出來。
      */
     const openedToday = (): Pick<TicketHolding, 'lockedWhy' | 'dayTrade'> & { sure: number; maybe: number } => {
-        const vague = filled(fields.orderCond === 'ShortSelling' ? 'sell' : 'buy', null);
-        const netted = (opened: number, offset: number, lockedWhy: string) => {
-            const either = Math.min(opened, offset);
-            return { sure: opened - either, maybe: either + vague, lockedWhy, dayTrade: false };
+        const unmarked = filled(fields.orderCond === 'ShortSelling' ? 'Sell' : 'Buy', null);
+        const vague = unmarked.today + unmarked.unknown;
+        const netted = (opened: TodayFills, offset: TodayFills, lockedWhy: string) => {
+            const either = Math.min(opened.today, offset.today + offset.unknown);
+            return { sure: opened.today - either, maybe: either + opened.unknown + vague, lockedWhy, dayTrade: false };
         };
-        if (fields.orderCond === 'MarginTrading') return netted(filled('buy', 'MarginTrading'), filled('sell', 'ShortSelling') + filled('sell', null), '當天不能融資賣出');
-        if (fields.orderCond === 'ShortSelling') return netted(filled('sell', 'ShortSelling'), filled('buy', 'MarginTrading') + filled('buy', null), '當天不能融券買進');
+        if (fields.orderCond === 'MarginTrading') return netted(filled('Buy', 'MarginTrading'), addFills(filled('Sell', 'ShortSelling'), filled('Sell', null)), '當天不能融資賣出');
+        if (fields.orderCond === 'ShortSelling') return netted(filled('Sell', 'ShortSelling'), addFills(filled('Buy', 'MarginTrading'), filled('Buy', null)), '當天不能融券買進');
+        const whole = filled('Buy', 'Cash');
+        const odd = filled('Buy', 'Cash', true);
+        const sold = addFills(filled('Sell', 'Cash'), filled('Sell', null));
+        if (nextDay) return netted(addFills(whole, odd), addFills(sold, filled('Sell', 'Cash', true)), '');
         if (isWarrantContract(contract)) return { sure: 0, maybe: 0, lockedWhy: '', dayTrade: false };
-        const whole = filled('buy', 'Cash');
-        const odd = filled('buy', 'Cash', true);
-        if (contract.day_trade === 'No') return { sure: whole + odd, maybe: vague, lockedWhy: '這檔不能當沖', dayTrade: false };
-        if (contract.day_trade !== 'Yes' && contract.day_trade !== 'OnlyBuy') return { sure: odd, maybe: whole + vague, lockedWhy: '零股不能當沖', dayTrade: false };
-        if (!isOddLot(fields.orderLot)) return { sure: odd, maybe: 0, lockedWhy: '零股不能當沖', dayTrade: whole + vague > 0 };
-        const left = netted(whole, filled('sell', 'Cash') + filled('sell', null), '零股不能當沖');
-        return { ...left, sure: left.sure + odd };
+        const unknown = whole.unknown + odd.unknown;
+        if (contract.day_trade === 'No') return { sure: whole.today + odd.today, maybe: unknown + vague, lockedWhy: '這檔不能當沖', dayTrade: false };
+        if (contract.day_trade !== 'Yes' && contract.day_trade !== 'OnlyBuy') return { sure: odd.today, maybe: whole.today + unknown + vague, lockedWhy: '零股不能當沖', dayTrade: false };
+        if (!isOddLot(fields.orderLot)) return { sure: odd.today, maybe: unknown + unmarked.unknown, lockedWhy: '零股不能當沖', dayTrade: whole.today + unmarked.today > 0 };
+        const left = netted(whole, sold, '零股不能當沖');
+        return { ...left, sure: left.sure + odd.today, maybe: left.maybe + odd.unknown };
     };
     const close = (exit: Action, held: number, working: number): TicketHolding => {
         const { sure, maybe, lockedWhy, dayTrade } = openedToday();
         const locked = Math.min(held, sure);
         const unsure = Math.min(held - locked, maybe);
-        return { status: 'held', label, exit, held, working, locked, lockedWhy, unsure, dayTrade, room: Math.max(0, held - working - locked - unsure) };
+        const base = { ...PLAIN, status: 'held' as const, label, exit, held, working };
+        if (nextDay) {
+            const room = Math.max(0, held - working);
+            const today = Math.min(locked, room);
+            return { ...base, nextDay: today, nextDayUnsure: Math.min(unsure, room - today), room };
+        }
+        return { ...base, locked, lockedWhy, unsure, dayTrade, room: Math.max(0, held - working - locked - unsure) };
     };
 
     if (fields.orderCond !== 'Cash') {

@@ -85,6 +85,8 @@ const lot = () => ['整股', '零股'].find(l => view!.root.findAllByType('butto
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    // 可賣數量看現在是不是 14:30 後：固定在台北 10:00
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.UTC(2026, 11, 24, 2) });
     store.clear();
     vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); }, removeItem: (k: string) => { store.delete(k); } });
     resetMobileUiForTest();
@@ -97,6 +99,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => { view?.unmount(); });
     view = undefined;
+    vi.useRealTimers();
     vi.unstubAllGlobals();
 });
 
@@ -137,6 +140,41 @@ describe('持有與可賣', () => {
         expect(at('ticket-holding')).toContain('可賣 2張+500股');
         expect(at('ticket-holding')).toContain('另有 1張 可能是今天買進的，無法確認能不能賣');
         expect(at('ticket-holding')).not.toContain('未計');
+    });
+
+    /** 今天買進 500 股零股 */
+    const boughtOdd = () => ({ ...selling(500), order: { id: 'b', action: 'Buy', price: 1, quantity: 500, order_lot: 'IntradayOdd', order_cond: 'Cash' }, status: { ...selling(500).status, status: 'Filled', deal_quantity: 500 } });
+
+    it('14:30 後：今天買進的可以帶入，寫明下一個交易日才能賣；不知道成交時間的寫無法確認', async () => {
+        const bought = boughtOdd();
+        h.state = { ...h.state, positions: [cash(500)], trades: [bought] };
+        vi.setSystemTime(Date.UTC(2026, 11, 24, 12)); // 台北 20:00
+        await open({ lot: 'IntradayOdd' });
+        expect(at('ticket-holding')).toContain('可賣 500股含今天買進的 500股，下一個交易日才能賣');
+        await press('ticket-exit-all');
+        expect(qty()).toBe('500');
+        await publish({ trades: [{ ...bought, status: { ...bought.status, order_ts: Date.UTC(2026, 11, 23, 12) / 1000 } }] });
+        expect(at('ticket-holding')).toContain('含 500股 可能是今天買進的，無法確認；是的話下一個交易日才能賣');
+        h.privMoney = true;
+        await publish({ trades: [bought] });
+        expect(at('ticket-holding')).not.toMatch(/\d/);
+    });
+
+    it('虧損上限已到：平倉說明不寫可平數量，也不說可以送出（今天買進的零股、期貨多空並存）', async () => {
+        h.state = { ...h.state, positions: [cash(500)], trades: [boughtOdd()] };
+        await open({ lot: 'IntradayOdd' });
+        await type('ticket-price', '100');
+        await type('ticket-qty', '500');
+        expect(at('ticket-holding')).toContain('可賣 0股未計今天買進的 500股（零股不能當沖）');
+        expect(at('ticket-exit-note')).toContain('這筆是平倉，不受虧損上限限制');
+        expect(at('ticket-exit-note')).not.toMatch(/可平|可以送出|\d/);
+        h.contract = future;
+        const side = (direction: string, quantity: number) => ({ account: h.accounts.F, code: 'TXFA7', direction, quantity });
+        h.state = { ...h.state, positions: [side('Buy', 3), side('Sell', 1)], trades: [] };
+        await reopen();
+        expect(at('ticket-holding')).toContain(MIXED_TEXT);
+        expect(at('ticket-exit-note')).toContain('不受虧損上限限制');
+        expect(at('ticket-exit-note')).not.toMatch(/可平|可以送出|\d/);
     });
 
     it('權證今天買進的可以賣，兩顆鍵可用', async () => {
@@ -204,7 +242,7 @@ describe('持有與可賣', () => {
         expect(qty()).toBe('1');
     });
 
-    it('遮蔽金額：持有、可賣與平倉說明都遮住；帶入的數量與預覽鍵照實', async () => {
+    it('遮蔽金額：持有、可賣與平倉說明都不透露數量；帶入的數量與預覽鍵照實', async () => {
         h.privMoney = true;
         h.state = { ...h.state, trades: [selling(1)] };
         await open();
@@ -212,7 +250,7 @@ describe('持有與可賣', () => {
         await press('ticket-exit-all');
         expect(qty()).toBe('2');
         expect(at('ticket-preview')).toContain('2 張');
-        expect(at('ticket-exit-note')).toContain('可平 ••••• 張');
+        expect(at('ticket-exit-note')).not.toMatch(/\d|可平/);
     });
 
     it.each([['不足 1 張', 500, '整股'], ['超過 999 股', 2500, '零股'], ['沒有可賣', 0, '整股']] as const)('遮蔽金額：停用原因（%s）也不透露持有大小', async (_name, shares, unit) => {

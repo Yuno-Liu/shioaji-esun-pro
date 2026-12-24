@@ -79,6 +79,8 @@ export function TicketHoldingRow({ t, contract, account, trading, max }: TicketH
                                 {holding.locked > 0 && <span className={styles.muted}>{`未計${opened}的 ${amount(holding.locked)}（${holding.lockedWhy}）`}</span>}
                                 {holding.unsure > 0 && <span className={styles.muted}>{`另有 ${amount(holding.unsure)} 可能是${opened}的，無法確認能不能${verb.slice(1)}，沒有算進去`}</span>}
                                 {holding.dayTrade && holding.room > 0 && <span className={styles.muted}>{HOLDING_TEXT.dayTrade}</span>}
+                                {holding.nextDay > 0 && <span className={styles.muted}>{`含${opened}的 ${amount(holding.nextDay)}，下一個交易日才能${verb.slice(1)}`}</span>}
+                                {holding.nextDayUnsure > 0 && <span className={styles.muted}>{`含 ${amount(holding.nextDayUnsure)} 可能是${opened}的，無法確認；是的話下一個交易日才能${verb.slice(1)}`}</span>}
                                 {reason && <span className={styles.muted} data-testid='ticket-exit-reason'>{reason}</span>}
                             </>
                         )}

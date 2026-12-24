@@ -1,6 +1,7 @@
 // 下單面板的持有與可賣量：用真的 manualExitCheck 與委託合計，只餵交易狀態（不連線）
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { holdManualExit, manualExitCheck, resetManualExitHolds } from '../../lib/conditional/exit-intent';
+import { setEsunOrderMetaSnapshot } from '../../lib/esun/account-details';
 import type { TradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Account } from '../../lib/types/portfolio';
@@ -22,22 +23,23 @@ const near = { code: 'TXFR1', target_code: 'TXFA7', security_type: 'FUT' } as un
 const row = (quantity: number, cond = 'Cash', direction = 'Buy', extra: object = {}) => ({ account: S, code: '2330', direction, quantity, cond, ...extra });
 const fut = (quantity: number, direction = 'Buy', code = 'TXFA7') => ({ account: F, code, direction, quantity });
 let serial = 0;
-const order = (action: string, quantity: number, over: { lot?: string; cond?: string; filled?: number; account?: Account; code?: string; ts?: number; short?: boolean } = {}) => ({
+/** ts：委託時間；dealTs：成交時間（沒寫就跟著委託時間，null 是券商沒給逐筆成交） */
+const order = (action: string, quantity: number, over: { lot?: string; cond?: string; filled?: number; account?: Account; code?: string; ts?: number; dealTs?: number | null; short?: boolean } = {}) => ({
     account: over.account ?? S, contract: { code: over.code ?? '2330' },
     order: { id: `o${++serial}`, action, price: 1, quantity, order_lot: over.lot ?? 'Common', order_cond: over.cond, ...(over.short ? { daytrade_short: true } : {}) },
     status: { status: over.filled === quantity ? 'Filled' : 'Submitted', order_ts: (over.ts ?? NOW) / 1000 - 60, deal_quantity: over.filled ?? 0, cancel_quantity: 0,
-        deals: over.filled ? [{ seq: 'd', price: 1, quantity: over.filled, ts: NOW / 1000 - 30 }] : [] },
+        deals: over.filled && over.dealTs !== null ? [{ seq: 'd', price: 1, quantity: over.filled, ts: (over.dealTs ?? over.ts ?? NOW) / 1000 - 30 }] : [] },
 });
 const good = { updatedAt: 1, needsReconcile: false, error: null, reasons: [] };
 const state = (positions: unknown[], trades: unknown[] = [], over: object = {}) => ({
     positions, trades, positionIssues: [], loading: false, positionStatusByAccount: { 'S:b:1': 'ready', 'F:f:2': 'ready' },
     queries: { positions: good, orders: good, account: good }, ...over,
 }) as unknown as TradingState;
-const hold = (s: TradingState, cond: TicketFields['orderCond'] = 'Cash', lot: TicketFields['orderLot'] = 'Common', c = stock) =>
-    ticketHolding(c, c === near ? F : S, { orderCond: cond, orderLot: lot }, s, NOW);
+const hold = (s: TradingState, cond: TicketFields['orderCond'] = 'Cash', lot: TicketFields['orderLot'] = 'Common', c = stock, now = NOW) =>
+    ticketHolding(c, c === near ? F : S, { orderCond: cond, orderLot: lot }, s, now);
 
 /** 沒有今天才成交的部分 */
-const plain = { locked: 0, lockedWhy: '', unsure: 0, dayTrade: false };
+const plain = { locked: 0, lockedWhy: '', unsure: 0, dayTrade: false, nextDay: 0, nextDayUnsure: 0 };
 
 beforeEach(() => { resetManualExitHolds(); Object.assign(env, { current: true, unconfirmed: false }); });
 
@@ -102,6 +104,67 @@ describe('持有與可賣', () => {
         expect(hold(state(shorts, [buy, short]), 'ShortSelling')).toMatchObject({ locked: 0, unsure: 1000, room: 2000 });
         // 沒寫信用條件的成交：不知道是哪一種
         expect(hold(state(long, [order('Buy', 1, { filled: 1 })]), 'MarginTrading')).toMatchObject({ locked: 0, unsure: 1000, room: 2000 });
+    });
+
+    describe('前一天晚上的預約單，今天才成交', () => {
+        const evening = NOW - 14 * 3600_000; // 台北前一天 20:00
+        const fill = (action: string, quantity: number, over: object = {}) => order(action, quantity, { cond: 'Cash', filled: quantity, ts: evening, dealTs: NOW, ...over });
+        const noDayTrade = { ...stock, day_trade: 'No' } as ContractInfo;
+
+        it('看成交時間：零股、不能當沖的股票、融資、融券都是今天才成交的；成交在前一天的不是', () => {
+            expect(hold(state([row(500)], [fill('Buy', 500, { lot: 'IntradayOdd' })]), 'Cash', 'IntradayOdd')).toMatchObject({ locked: 500, lockedWhy: '零股不能當沖', unsure: 0, room: 0 });
+            expect(hold(state([row(3000)], [fill('Buy', 1)]), 'Cash', 'Common', noDayTrade)).toMatchObject({ locked: 1000, unsure: 0, room: 2000 });
+            expect(hold(state([row(3000)], [fill('Buy', 1)]))).toMatchObject({ locked: 0, dayTrade: true, room: 3000 });
+            expect(hold(state([row(3000, 'MarginTrading')], [fill('Buy', 1, { cond: 'MarginTrading' })]), 'MarginTrading')).toMatchObject({ locked: 1000, room: 2000 });
+            expect(hold(state([row(3000, 'ShortSelling', 'Sell')], [fill('Sell', 1, { cond: 'ShortSelling' })]), 'ShortSelling')).toMatchObject({ locked: 1000, room: 2000 });
+            expect(hold(state([row(500)], [fill('Buy', 500, { lot: 'IntradayOdd', dealTs: evening })]), 'Cash', 'IntradayOdd')).toMatchObject({ locked: 0, unsure: 0, room: 500 });
+        });
+
+        it('沒有成交時間：無法確認，不算可賣；委託是今天下的就一定是今天成交', () => {
+            const untimed = { lot: 'IntradayOdd', dealTs: null };
+            expect(hold(state([row(1500)], [fill('Buy', 500, untimed)]), 'Cash', 'IntradayOdd')).toMatchObject({ locked: 0, unsure: 500, room: 1000 });
+            expect(hold(state([row(3000)], [fill('Buy', 1, { dealTs: null })]))).toMatchObject({ locked: 0, unsure: 1000, dayTrade: false, room: 2000 });
+            expect(hold(state([row(3000, 'MarginTrading')], [fill('Buy', 1, { cond: 'MarginTrading', dealTs: null })]), 'MarginTrading')).toMatchObject({ locked: 0, unsure: 1000, room: 2000 });
+            expect(hold(state([row(1500)], [fill('Buy', 500, { ...untimed, ts: NOW })]), 'Cash', 'IntradayOdd')).toMatchObject({ locked: 500, unsure: 0, room: 1000 });
+        });
+
+        it('玉山的彙總成交填的是委託時間：看交易日 workDate，沒有就是無法確認', () => {
+            const E = { account_type: 'S', broker_id: 'ESUN', account_id: '7' } as Account;
+            const bought = order('Buy', 500, { account: E, lot: 'IntradayOdd', cond: 'Cash', filled: 500, ts: evening });
+            bought.status.deals = [{ seq: `${bought.order.id}:agg`, price: 1, quantity: 500, ts: bought.status.order_ts }];
+            const s = state([{ ...row(1500), account: E }], [bought], { positionStatusByAccount: { 'S:ESUN:7': 'ready' } });
+            const held = () => ticketHolding(stock, E, { orderCond: 'Cash', orderLot: 'IntradayOdd' }, s, NOW);
+            const workDate = (work_date: string) => setEsunOrderMetaSnapshot(E, [{ ord_no: bought.order.id, work_date }]);
+            expect(held()).toMatchObject({ locked: 0, unsure: 500, room: 1000 });
+            workDate('20261224');
+            expect(held()).toMatchObject({ locked: 500, unsure: 0, room: 1000 });
+            workDate('20261223');
+            expect(held()).toMatchObject({ locked: 0, unsure: 0, room: 1500 });
+            setEsunOrderMetaSnapshot(E, []);
+        });
+    });
+
+    it('14:30 後的新委託是下一個交易日的：今天成交的算進可賣量，另外標出來；14:30 前照舊', () => {
+        const at = (h: number, mi = 0) => Date.UTC(2026, 11, 24, h - 8, mi); // 台北時間
+        const noDayTrade = { ...stock, day_trade: 'No' } as ContractInfo;
+        const cases = [
+            { s: state([row(1500)], [order('Buy', 500, { lot: 'IntradayOdd', filled: 500 })]), cond: 'Cash', lot: 'IntradayOdd', c: stock, today: 500 },
+            { s: state([row(3000)], [order('Buy', 1, { cond: 'Cash', filled: 1 })]), cond: 'Cash', lot: 'Common', c: noDayTrade, today: 1000 },
+            { s: state([row(3000, 'MarginTrading')], [order('Buy', 1, { cond: 'MarginTrading', filled: 1 })]), cond: 'MarginTrading', lot: 'Common', c: stock, today: 1000 },
+            { s: state([row(3000, 'ShortSelling', 'Sell')], [order('Sell', 1, { cond: 'ShortSelling', filled: 1 })]), cond: 'ShortSelling', lot: 'Common', c: stock, today: 1000 },
+        ] as const;
+        for (const { s, cond, lot, c, today } of cases) {
+            const held = cond === 'Cash' && lot === 'IntradayOdd' ? 1500 : 3000;
+            for (const now of [at(14), at(14, 29)]) expect(hold(s, cond, lot, c, now)).toMatchObject({ locked: today, nextDay: 0, room: held - today });
+            for (const now of [at(14, 30), at(20)]) expect(hold(s, cond, lot, c, now)).toMatchObject({ ...plain, nextDay: today, room: held });
+            expect(hold(s, cond, lot, c, at(24))).toMatchObject({ locked: 0, unsure: 0, nextDay: 0, nextDayUnsure: 0, room: held }); // 過了午夜就不是今天成交的
+        }
+        // 可當沖的整股：晚上不能再說「帳戶要能當沖」
+        expect(hold(state([row(3000)], [order('Buy', 1, { cond: 'Cash', filled: 1 })]), 'Cash', 'Common', stock, at(20))).toMatchObject({ dayTrade: false, nextDay: 1000, room: 3000 });
+        // 沒有成交時間的另外標成無法確認；掛單占用的先扣，標出來的不超過可賣量
+        const unknown = order('Buy', 1, { cond: 'Cash', filled: 1, ts: NOW - 86_400_000, dealTs: null });
+        expect(hold(state([row(3000)], [unknown]), 'Cash', 'Common', stock, at(20))).toMatchObject({ unsure: 0, nextDay: 0, nextDayUnsure: 1000, room: 3000 });
+        expect(hold(state([row(1500)], [order('Buy', 1, { cond: 'Cash', filled: 1 }), order('Sell', 1)]), 'Cash', 'IntradayOdd', stock, at(20))).toMatchObject({ working: 1000, nextDay: 500, room: 500 });
     });
 
     it('權證今天買進的可以賣；股票沒有給當沖標示時無法確認', () => {

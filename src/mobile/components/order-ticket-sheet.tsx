@@ -46,7 +46,6 @@ import {
     type TicketFields,
 } from '../hooks/use-mobile-ticket';
 import { useTradingExceptPrices } from '../hooks/use-trading-view';
-import { maskQuantitiesIn } from '../lib/mask-quantity';
 import { closeTicket, US_NO_TRADE_TEXT, useMobileUi, type TicketRequest } from '../lib/mobile-store';
 import { isUsKey } from '../lib/product-key';
 import { formatNumber, formatToTick } from '../lib/num-format';
@@ -547,7 +546,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                         </p>
                     )}
                     {t.problem && <p className={styles.problem} role='status' data-testid='ticket-problem'>⚠ {t.problem}</p>}
-                    {!t.feedback && t.exitNote && <p className={styles.summary} role='status' data-testid='ticket-exit-note'>{maskQuantitiesIn(t.exitNote, privMoney)}</p>}
+                    {!t.feedback && t.exitNote && <p className={styles.summary} role='status' data-testid='ticket-exit-note'>{t.exitNote}</p>}
                     {!t.feedback && !t.problem && (
                         <p className={styles.summary} data-testid='ticket-summary'>{ticketSummaryText(fields, isFutures, t.estimate, privMoney)}</p>
                     )}
