@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
     live: true,
     meta: new Map<string, unknown>(),
     contracts: {} as Record<string, unknown>,
+    privMode: false,
     privMoney: false,
     /** 列元件渲染次數：OrderRow 每次渲染呼叫一次 useEsunOrderMeta；DealItem 每次渲染呼叫一次 mobileAccountLabel */
     renders: { orderRow: 0, dealItem: 0 },
@@ -66,7 +67,7 @@ vi.mock('../../lib/esun/account-details', () => ({
     },
 }));
 vi.mock('../../lib/privacy', () => ({
-    usePrivacyMode: () => false,
+    usePrivacyMode: () => h.privMode,
     usePrivacyMoney: () => h.privMoney,
     maskMoney: (text: string, priv: boolean) => (priv ? '•••••' : text),
 }));
@@ -160,6 +161,7 @@ beforeEach(() => {
     h.live = true;
     h.meta.clear();
     h.contracts = {};
+    h.privMode = false;
     h.privMoney = false;
     m.assertLive.mockImplementation(() => undefined);
     resetMobileUiForTest();
@@ -742,6 +744,25 @@ describe('OrdersPage — 成交分頁匯出 CSV', () => {
             ['', '證券', '8840-0099887', '台積電', '買', '1081', '1', '張', '券商未提供成交時間'],
         ]);
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ok', title: '成交明細 3 筆已匯出' }));
+    });
+
+    it('遮蔽帳號時：按鈕與通知說明檔案含完整帳號，檔案內容不變；沒遮蔽時不說明', async () => {
+        setState([filled('s1', {}, [deal('d1', 1080, 1, 1_700_000_100)])]);
+        await openDeals();
+        expect(text(byTestId('deals-export')[0]!)).toBe('匯出 CSV');
+        await exportNow();
+        const before = (await shared()).rows;
+        expect(m.notify.mock.calls.at(-1)![0].body).not.toContain('完整帳號');
+        h.privMode = true;
+        await rerender();
+        await act(async () => { setState([...(h.state as { trades: AccountedTrade[] }).trades]); });
+        await rerender();
+        expect(text(byTestId('deals-export')[0]!)).toBe('匯出 CSV（含完整帳號）');
+        expect(byTestId('deals-export')[0]!.props['aria-label']).toBe('匯出 CSV（含完整帳號）：成交明細');
+        await exportNow();
+        expect(m.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'ok', body: expect.stringContaining('檔案含完整帳號') }));
+        expect((await shared()).rows).toEqual(before);
+        expect(before[0]![2]).toBe('9A95-0123456');
     });
 
     it('只匯出目前篩選的帳戶', async () => {
