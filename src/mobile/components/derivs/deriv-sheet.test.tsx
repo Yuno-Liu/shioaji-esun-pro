@@ -261,7 +261,7 @@ describe('權證', () => {
     it('行情查不到：用今天的參考價篩選並說明；連參考價都沒有時不篩價內外', async () => {
         m.snapshots.mockRejectedValue(new Error('500'));
         await open('warrants');
-        expect(text(one('deriv-count'))).toContain('以參考價 2,120（還沒有成交價）計算');
+        expect(text(one('deriv-count'))).toContain('以參考價 2,120（沒有可用的成交價）計算');
         await act(async () => view!.unmount());
         resetSheetStackForTest();
         await open('warrants', { ...stock, update_date: '2026-12-20' });

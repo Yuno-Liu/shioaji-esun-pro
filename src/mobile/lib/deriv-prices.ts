@@ -2,7 +2,7 @@
 //
 // 快照不一定是今天的：沒有成交的商品，伺服器會回上一次成交的價格；收盤後有些資料的時間是當天 00:00:01。所以不只看一個欄位：
 // - 有成交＝成交量大於 0、價格大於 0，而且時間落在那個商品開盤之後。開盤前半小時的可能是試撮價，不算。
-// - 時間比開盤早、但是當天收盤後才查的：是當天的結果，只是沒有真正的時間，畫面不寫時間。
+// - 時間比開盤早、或比查詢時間還晚，但是當天收盤後才查的：是當天的結果，只是沒有真正的時間，畫面不寫時間。
 // - 一個畫面只用一個交易日：取有成交的最新一天，其他天的不顯示價格。那一天不是今天時由畫面說明。
 
 import { marketTime } from '../../lib/display-book';
@@ -29,6 +29,7 @@ export interface Trade {
 export type PriceView = { kind: 'waiting' | 'missing' | 'none' | 'unsure' } | { kind: 'trade'; trade: Trade };
 
 const DAY_CLOSE = 'T13:45:00';
+const CLOCK_SLACK_MS = 5 * 60_000;
 
 /** 快照屬於哪個交易日；看不出來時 null。asked＝查詢送出的時間 */
 export function snapshotStamp(c: ContractInfo, s: Snapshot, asked: number): { day: string; time: string | null } | null {
@@ -39,6 +40,8 @@ export function snapshotStamp(c: ContractInfo, s: Snapshot, asked: number): { da
     const close = marketTime(day + DAY_CLOSE);
     // 週末等沒有開盤的日子
     if (taipeiDate(lastOpen(c, close)) !== day) return null;
+    // 比查詢時間還晚的時刻不是真的成交時間（手機的時鐘可能差幾分鐘）
+    if (at > asked + CLOCK_SLACK_MS) return Number(s.total_volume) > 0 && asked >= close ? { day, time: null } : null;
     if (lastOpen(c, at) === lastOpen(c, close)) return { day, time: taipeiClock(at).slice(0, 5) };
     return !trialSnapshot(c, s) && Number(s.total_volume) > 0 && asked >= close ? { day, time: null } : null;
 }
@@ -111,9 +114,9 @@ export const EXPIRY_OPTIONS = [
     { value: 'all', label: '全部' },
 ] as const;
 export const MONEY_OPTIONS = [
-    { value: '5', label: '±5% 內' },
-    { value: '15', label: '±15% 內' },
-    { value: '30', label: '±30% 內' },
+    { value: '5', label: '±5%' },
+    { value: '15', label: '±15%' },
+    { value: '30', label: '±30%' },
     { value: 'all', label: '全部' },
 ] as const;
 export const SORT_OPTIONS = [

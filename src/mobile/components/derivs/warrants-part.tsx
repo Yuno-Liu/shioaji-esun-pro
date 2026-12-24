@@ -49,7 +49,7 @@ function spotOf(stock: ContractInfo, state: FeedState, today: string): Spot | nu
     if (!answer && !state.error) return undefined;
     const trade = answer?.snapshot ? tradeOf(stock, answer.snapshot, answer.asked) : null;
     if (trade) return { price: trade.price, text: `股價 ${formatQuotePrice(stock, trade.price)}（${[trade.day === today ? '' : monthDay(trade.day), trade.time ?? ''].filter(Boolean).join(' ') || '收盤'}）` };
-    return stock.reference > 0 && limitsCurrent(stock, Date.now()) ? { price: stock.reference, text: `參考價 ${formatQuotePrice(stock, stock.reference)}（還沒有成交價）` } : null;
+    return stock.reference > 0 && limitsCurrent(stock, Date.now()) ? { price: stock.reference, text: `參考價 ${formatQuotePrice(stock, stock.reference)}（沒有可用的成交價）` } : null;
 }
 
 interface RowProps {
@@ -91,8 +91,8 @@ const WarrantRow = memo(function WarrantRow({ warrant: w, contract, answer, spot
         <li>
             <button ref={ref} type='button' className={ms.row} onClick={() => onOpen(code)} data-testid='deriv-warrant' data-code={code}>
                 <span className={ms.rowTop}>
-                    <span className={ms.rowTitle}>
-                        <span className={ms.rowName}>{w.name}</span>
+                    <span className={s.title}>
+                        <span className={s.name}>{w.name}</span>
                         {mark && <span className={ms.simBadge} data-testid='deriv-mark'>{mark.label}</span>}
                         <span className={ms.rowCode}>{code}</span>
                     </span>
@@ -106,7 +106,6 @@ const WarrantRow = memo(function WarrantRow({ warrant: w, contract, answer, spot
                         <span className={s.item}>比例 {w.ratio}</span>
                         {mark && <span className={s.item}>{mark.price}</span>}
                     </span>
-                    <ChangeText contract={contract} trade={trade} />
                 </span>
                 {(trade || spread !== null) && (
                     <span className={ms.rowMeta}>
@@ -115,6 +114,7 @@ const WarrantRow = memo(function WarrantRow({ warrant: w, contract, answer, spot
                             {spread !== null && <span className={s.item} data-testid='deriv-spread'>{spread === 'no-bid' ? '沒有委買' : spread === 'no-ask' ? '沒有委賣' : `買賣價差 ${spread.toFixed(1)}%`}</span>}
                             {trade?.time && <span className={s.item}>{trade.time}</span>}
                         </span>
+                        <ChangeText contract={contract} trade={trade} />
                     </span>
                 )}
             </button>
@@ -122,9 +122,9 @@ const WarrantRow = memo(function WarrantRow({ warrant: w, contract, answer, spot
     );
 });
 
-const ordered = <T extends string>(options: readonly { value: T; label: string }[], prefix: string) => options.map(o => ({ value: o.value, label: `${prefix} ${o.label}` }));
-const EXPIRY_ITEMS = ordered(EXPIRY_OPTIONS, '到期');
-const MONEY_ITEMS = ordered(MONEY_OPTIONS, '價內外');
+const ordered = <T extends string>(options: readonly { value: T; label: string }[], prefix: string) => options.map(o => ({ value: o.value, label: `${prefix}${o.label}` }));
+const EXPIRY_ITEMS = ordered(EXPIRY_OPTIONS, '到期 ');
+const MONEY_ITEMS = ordered(MONEY_OPTIONS, '價內外 ');
 const SORT_ITEMS = ordered(SORT_OPTIONS, '排序：');
 
 function WarrantRows({ contract: stock, feed, list }: PartProps & { list: WarrantList }) {

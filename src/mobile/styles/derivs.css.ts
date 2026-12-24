@@ -62,6 +62,17 @@ export const noPrice = style({
     color: vars.color.mutedForeground,
 });
 
+/** 權證的名稱要看得到最後幾個字（同一檔股票只差在那裡）：放不下時換行，不截斷 */
+export const title = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    columnGap: SPACE.s1_5,
+    flex: '1 1 auto',
+    minWidth: 0,
+});
+export const name = style({ ...TEXT.headline, minWidth: 0, overflowWrap: 'anywhere' });
+
 export const item = style({ ...NUM.numSm, ...NUMERIC, whiteSpace: 'nowrap' });
 
 export const filters = style({
@@ -70,7 +81,7 @@ export const filters = style({
     gap: SPACE.s2,
     minWidth: 0,
 });
-export const filter = style({ flex: '1 1 9.5rem', maxWidth: '100%' });
+export const filter = style({ flex: '1 1 auto', maxWidth: '100%' });
 export const filterWide = style({ flex: '1 1 100%', maxWidth: '100%' });
 
 /** 符合檔數＋［重新篩選］ */
