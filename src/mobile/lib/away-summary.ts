@@ -7,6 +7,8 @@
 // - 離開不到 HIDDEN_THRESHOLD_MS 視為沒有離開（那段時間的通知還在畫面上）。
 // - iOS 可能在背景把整頁丟掉：離開時的紀錄也寫進 localStorage，重新開啟時接著比。沒有紀錄（第一次開）就不整理。
 //   只存委託編號的雜湊、成交量與是否被拒，不存帳號、商品、價格或委託編號原文；讀出後立即移除。
+// - 沒有全部讀到時（資料可能過期，或有券商還沒接上，例如玉山 bridge 正在重啟）：先說讀到的並附說明，之後讀到再補沒說過的；
+//   等 AWAY_WAIT_MS 還有券商沒讀到就明說一次。
 // - 只報告結果，沒有任何送單、改單或刪單。
 
 import { getAccountState } from '../../lib/account-store';
@@ -20,11 +22,13 @@ import { onOrderEvent } from '../../lib/stream';
 import { notify } from '../../lib/trade';
 import { getTradingState, subscribeTradingState, type TradingState } from '../../lib/trading-state';
 import type { AccountedTrade } from '../../lib/types/order';
-import { awayNotice, type AwayItem } from './away-notice';
+import { AWAY_PARTIAL_NOTE, awayNotice, awayUnreadNotice, awayWaitNote, type AwayItem } from './away-notice';
 import { HIDDEN_THRESHOLD_MS } from './resume-gate';
 import { getResumeGate, subscribeResumeGate } from './resume-gate-runtime';
 
 export const AWAY_KEY = 'sj-mobile-away-v1';
+/** 回來後等還沒接上的券商多久，再說明它沒讀到 */
+export const AWAY_WAIT_MS = 120_000;
 /** [成交量, 被拒 1／0, 委託日（台北，從 1970 起第幾天；不知道為 0）] */
 type Row = [number, 0 | 1, number];
 
@@ -37,6 +41,8 @@ export interface AwayBaseline {
     esun: string;
     /** 離開時已讀過委託的帳戶（雜湊） */
     accounts: string[];
+    /** 其中的玉山帳戶（雜湊）：說明是哪個券商，切換環境後不再等 */
+    esunAccounts: string[];
     rows: Record<string, Row>;
 }
 
@@ -58,6 +64,7 @@ export function hashKey(text: string): string {
 }
 
 const accountText = (a: { account_type: string; broker_id: string; account_id: string }) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
+const accountHash = (a: Parameters<typeof accountText>[0]) => hashKey(accountText(a));
 const accountOf = (t: AccountedTrade) => t.account ?? t.order.account;
 function rowKey(t: AccountedTrade): string {
     const a = accountOf(t);
@@ -70,14 +77,16 @@ function orderMs(t: AccountedTrade): number {
 }
 const dayNo = (ms: number) => (ms > 0 ? Math.floor((ms + 8 * 3_600_000) / DAY_MS) : 0);
 
+const rowNow = (t: AccountedTrade): Row => [num(t.status.deal_quantity), isOrderRefused(t) ? 1 : 0, dayNo(orderMs(t))];
+
 /** 離開當下的紀錄；委託還沒完整讀過時沒有依據，回 null */
 export function awayBaseline(state: Pick<TradingState, 'trades' | 'ordersSnapshotEnv'>, accounts: readonly { account_type: string; broker_id: string; account_id: string }[], at: number, esun = ''): AwayBaseline | null {
     if (!state.ordersSnapshotEnv) return null;
     const rows: Record<string, Row> = {};
     for (const t of state.trades) {
-        if (!isUnidentified(t)) rows[rowKey(t)] = [num(t.status.deal_quantity), isOrderRefused(t) ? 1 : 0, dayNo(orderMs(t))];
+        if (!isUnidentified(t)) rows[rowKey(t)] = rowNow(t);
     }
-    return { v: 1, at, env: state.ordersSnapshotEnv, esun, accounts: accounts.map(a => hashKey(accountText(a))), rows };
+    return { v: 1, at, env: state.ordersSnapshotEnv, esun, accounts: accounts.map(accountHash), esunAccounts: accounts.filter(a => isEsunAccount(a)).map(accountHash), rows };
 }
 
 const sameMarket = (t: AccountedTrade, r: OrderEventReport) => (r.market === 'futures') === (accountOf(t)?.account_type === 'F');
@@ -112,7 +121,7 @@ export function awayItems(
         if (!base) {
             // 離開時沒有這一筆：那個帳戶當時讀過，或委託時間在離開之後，才算離開期間的新委託
             const a = accountOf(t);
-            const read = !!a && baseline.accounts.includes(hashKey(accountText(a)));
+            const read = !!a && baseline.accounts.includes(accountHash(a));
             if (!read && !(placed >= baseline.at)) continue;
         }
         const seen = base ? shown : [...earlier, ...shown];
@@ -146,7 +155,7 @@ export function takeStoredBaseline(): AwayBaseline | null {
         if (!raw) return null;
         localStorage.removeItem(AWAY_KEY);
         const b = JSON.parse(raw) as AwayBaseline;
-        const valid = b?.v === 1 && Number.isFinite(b.at) && typeof b.env === 'string' && typeof b.esun === 'string' && Array.isArray(b.accounts) && !!b.rows && typeof b.rows === 'object';
+        const valid = b?.v === 1 && Number.isFinite(b.at) && typeof b.env === 'string' && typeof b.esun === 'string' && Array.isArray(b.accounts) && Array.isArray(b.esunAccounts) && !!b.rows && typeof b.rows === 'object';
         return valid ? b : null;
     } catch {
         return null;
@@ -166,7 +175,12 @@ function store(b: AwayBaseline | null): void {
 interface Pending {
     baseline: AwayBaseline;
     returnedAt: number;
+    /** 已經讀完並整理過的帳戶（雜湊）：等其他券商時不再比它們 */
+    done: Set<string>;
+    /** 已說明過有券商沒讀到 */
+    told: boolean;
 }
+const pendingOf = (baseline: AwayBaseline, returnedAt: number): Pending => ({ baseline, returnedAt, done: new Set(), told: false });
 /** 畫面看得到時收到、已經跳過通知的回報 */
 interface Shown {
     ev: OrderEventReport;
@@ -188,34 +202,50 @@ export function startAwaySummary(): () => void {
     let pending: Pending | null = null;
     let shown: Shown[] = [];
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
 
     const stored = takeStoredBaseline();
     if (stored && hidden()) left = stored;
-    else if (stored) pending = { baseline: stored, returnedAt: Date.now() };
+    else if (stored) pending = pendingOf(stored, Date.now());
 
     const evaluate = () => {
         timer = undefined;
         if (!pending || hidden()) return;
-        const { baseline, returnedAt } = pending;
+        const { baseline, returnedAt, done } = pending;
         const state = getTradingState();
         const gate = getResumeGate().state;
-        // 還沒讀完委託（ordersSnapshotEnv 要整批讀成功才有值）：等下一次更新
-        if (gate === 'resyncing' || gate === 'failed' || state.loading || !state.ordersSnapshotEnv) return;
-        // 模擬／正式或伺服器不同：不是同一批委託，不比
-        if (state.ordersSnapshotEnv !== baseline.env) { pending = null; return; }
         const esun = esunEnv();
-        const trades = baseline.esun && esun && baseline.esun !== esun ? state.trades.filter(t => !isEsunAccount(accountOf(t))) : state.trades;
-        const items = awayItems(
-            baseline, trades, returnedAt,
-            shown.filter(s => s.at >= returnedAt).map(s => s.ev),
-            shown.filter(s => s.at < returnedAt).map(s => s.ev),
-        );
-        const complete = gate === 'ready';
-        // 沒讀完又沒看到變動：不當成「沒有變動」，等下一次讀完
-        if (!complete && items.length === 0) return;
-        pending = null;
-        const notice = awayNotice(items, !complete);
-        if (notice) notify(notice);
+        const esunSwitched = !!baseline.esun && !!esun && baseline.esun !== esun;
+        const unread = () => baseline.accounts.filter(a => !done.has(a) && !(esunSwitched && baseline.esunAccounts.includes(a)));
+        const brokers = () => [...new Set(unread().map(a => (baseline.esunAccounts.includes(a) ? '玉山' : '永豐')))].join('、');
+        // 還沒讀完委託（ordersSnapshotEnv 要整批讀成功才有值；帳戶剛接上時會清掉）：等下一次更新
+        if (gate !== 'resyncing' && gate !== 'failed' && !state.loading && state.ordersSnapshotEnv) {
+            // 模擬／正式或伺服器不同：不是同一批委託，不比
+            if (state.ordersSnapshotEnv !== baseline.env) { pending = null; return; }
+            const trades = state.trades.filter(t => {
+                const a = accountOf(t);
+                return !a || !(done.has(accountHash(a)) || (esunSwitched && isEsunAccount(a)));
+            });
+            const since = shown.filter(s => s.at >= returnedAt).map(s => s.ev);
+            const items = awayItems(baseline, trades, returnedAt, since, shown.filter(s => s.at < returnedAt).map(s => s.ev));
+            if (gate === 'ready') for (const a of getAccountState().accounts) done.add(accountHash(a));
+            const complete = gate === 'ready' && unread().length === 0;
+            const notice = awayNotice(items, complete ? undefined : gate === 'ready' ? awayWaitNote(brokers()) : AWAY_PARTIAL_NOTE);
+            // 沒讀完：不當成「沒有其他變動」，記下說過的，之後讀到再補
+            if (complete) pending = null;
+            else pending.baseline = noteItems(baseline, trades, items, since);
+            if (notice) notify(notice);
+        }
+        // 已整理過一部分，但有券商一直沒讀到（全部都還沒讀完時，狀態列與委託頁已有說明）
+        if (!pending || pending.told || done.size === 0 || unread().length === 0) return;
+        const left = returnedAt + AWAY_WAIT_MS - Date.now();
+        if (left > 0) {
+            clearTimeout(waitTimer);
+            waitTimer = setTimeout(evaluate, left);
+            return;
+        }
+        pending.told = true;
+        notify(awayUnreadNotice(brokers()));
     };
     // 延後到同一輪事件之後：ResumeGate 先進入 resyncing、回報先記進 shown，再比
     const schedule = () => {
@@ -224,14 +254,14 @@ export function startAwaySummary(): () => void {
 
     const leave = () => {
         clearTimeout(timer);
+        clearTimeout(waitTimer);
         timer = undefined;
         if (left) return; // visibilitychange 與 pagehide 都會來
         const state = getTradingState();
         const waiting = pending;
-        // 上次離開的還沒整理就又離開：沿用原本的紀錄，已經跳過通知的先算進去
-        left = waiting
-            ? foldShown(waiting.baseline, state.trades, shown.filter(s => s.at >= waiting.returnedAt).map(s => s.ev))
-            : awayBaseline(state, getAccountState().accounts, Date.now(), esunEnv());
+        const fresh = awayBaseline(state, getAccountState().accounts, Date.now(), esunEnv());
+        // 上次離開的還沒整理完就又離開：沿用原本的紀錄，已經跳過通知的先算進去。已說明過沒讀到的不再等，重新記
+        left = waiting && !(waiting.told && fresh) ? carryOver(waiting, state.trades, shown.filter(s => s.at >= waiting.returnedAt).map(s => s.ev)) : fresh;
         store(left);
     };
     const back = () => {
@@ -242,7 +272,7 @@ export function startAwaySummary(): () => void {
         const now = Date.now();
         // 剛離開就回來：通知還在畫面上，不重複整理（沒整理完的舊紀錄照常接著比）
         if (!pending && now - baseline.at < HIDDEN_THRESHOLD_MS) return;
-        pending = { baseline, returnedAt: now };
+        pending = pendingOf(baseline, now);
         schedule();
     };
     const onVisibility = () => (hidden() ? leave() : back());
@@ -264,6 +294,7 @@ export function startAwaySummary(): () => void {
     schedule();
     return () => {
         clearTimeout(timer);
+        clearTimeout(waitTimer);
         offOrder();
         offGate();
         offTrading();
@@ -273,6 +304,31 @@ export function startAwaySummary(): () => void {
             window.removeEventListener('pageshow', onPageShow);
         }
     };
+}
+
+/** 把這次說過的成交量與被拒算進紀錄；since（回來後跳過通知的）之後還會再扣，這裡先不算 */
+function noteItems(baseline: AwayBaseline, trades: readonly AccountedTrade[], items: readonly AwayItem[], since: readonly OrderEventReport[]): AwayBaseline {
+    if (items.length === 0) return baseline;
+    const said = new Set(items.map(i => i.tradeId));
+    const rows = { ...baseline.rows };
+    for (const t of trades) {
+        if (isUnidentified(t) || !said.has(orderRowId(t))) continue;
+        const [dealt, refused, day] = rowNow(t);
+        rows[rowKey(t)] = [dealt - shownDealt(t, since), refused, day];
+    }
+    return { ...baseline, rows };
+}
+
+/** 還沒整理完就又離開：整理過的帳戶與回來後才下的單記目前的狀態，其餘沿用原本的紀錄 */
+function carryOver(waiting: Pending, trades: readonly AccountedTrade[], since: readonly OrderEventReport[]): AwayBaseline {
+    const known = (t: AccountedTrade) => {
+        const a = accountOf(t);
+        return orderMs(t) > waiting.returnedAt || (!!a && waiting.done.has(accountHash(a)));
+    };
+    const folded = foldShown(waiting.baseline, trades.filter(t => !known(t)), since);
+    const rows = { ...folded.rows };
+    for (const t of trades) if (!isUnidentified(t) && known(t)) rows[rowKey(t)] = rowNow(t);
+    return { ...folded, rows };
 }
 
 /** 把已經跳過通知的成交與被拒算進紀錄，之後不再重複 */

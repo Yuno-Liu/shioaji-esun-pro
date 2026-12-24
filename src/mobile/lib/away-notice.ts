@@ -44,14 +44,23 @@ export function awayItemResult(i: AwayItem, qty: string): string {
 }
 export const awayItemText = (i: AwayItem, qty: string) => `${awayItemName(i)} ${awayItemResult(i, qty)}`;
 
-/** 整理成一則通知；沒有內容回 null。incomplete：委託沒有全部讀到 */
-export function awayNotice(items: readonly AwayItem[], incomplete = false): AwayNotice | null {
+export const AWAY_PARTIAL_NOTE = '部分委託還沒讀到，可能還有其他變動';
+/** 有券商還沒接上：先整理讀到的，等它讀完再補 */
+export const awayWaitNote = (brokers: string) => `${brokers}的委託還沒讀到，可能還有其他變動，更新委託後會再通知`;
+/** 等太久還是沒讀到：直接說不知道，不當成沒有變動 */
+export const awayUnreadNotice = (brokers: string): AppNotice => ({
+    kind: 'info',
+    title: `離開期間：${brokers}的委託還沒讀到`,
+    body: '有沒有成交或被拒還不知道，請到委託頁按「更新」確認。',
+});
+
+/** 整理成一則通知；沒有內容回 null。note：委託沒有全部讀到時的說明 */
+export function awayNotice(items: readonly AwayItem[], note?: string): AwayNotice | null {
     if (items.length === 0) return null;
     const rejected = items.filter(i => i.kind === 'rejected').length;
     const filled = items.length - rejected;
     const lines = items.slice(0, AWAY_LINES).map(i => awayItemText(i, secretMoney(i.quantity.toLocaleString('en-US'))));
     if (items.length > AWAY_LINES) lines.push(`等 ${items.length} 筆`);
-    const note = incomplete ? '部分委託還沒讀到，可能還有其他變動' : undefined;
     if (note) lines.push(note);
     return {
         kind: rejected > 0 ? 'err' : 'info',

@@ -6,6 +6,7 @@ import type { AccountedTrade } from '../../lib/types/order';
 const h = vi.hoisted(() => ({
     state: {} as Record<string, unknown>,
     gate: 'ready',
+    accounts: [] as unknown[],
     esun: { environmentKnown: true, environment: 'production' },
     trading: new Set<() => void>(),
     gates: new Set<() => void>(),
@@ -15,14 +16,15 @@ const h = vi.hoisted(() => ({
 vi.mock('../../lib/trading-state', () => ({ getTradingState: () => h.state, subscribeTradingState: (l: () => void) => { h.trading.add(l); return () => h.trading.delete(l); } }));
 vi.mock('../../lib/stream', () => ({ onOrderEvent: (l: (ev: unknown) => void) => { h.order.add(l); return () => h.order.delete(l); } }));
 vi.mock('../../lib/trade', () => ({ notify: h.notify }));
-vi.mock('../../lib/account-store', () => ({ getAccountState: () => ({ accounts: [STOCK] }) }));
+vi.mock('../../lib/account-store', () => ({ getAccountState: () => ({ accounts: h.accounts }) }));
 vi.mock('../../lib/esun', () => ({ esunTradeService: { getSnapshot: () => h.esun } }));
 vi.mock('./resume-gate-runtime', () => ({ getResumeGate: () => ({ state: h.gate }), subscribeResumeGate: (l: () => void) => { h.gates.add(l); return () => h.gates.delete(l); } }));
 
-import { AWAY_KEY, awayBaseline, awayItems, startAwaySummary } from './away-summary';
+import { AWAY_KEY, AWAY_WAIT_MS, awayBaseline, awayItems, startAwaySummary } from './away-summary';
 import { AWAY_LINES, awayNotice } from './away-notice';
 
 const STOCK = { account_type: 'S', broker_id: '9A95', account_id: '1234567' };
+const ESUN = { account_type: 'S', broker_id: '884A', account_id: '7654321' };
 const T0 = Date.UTC(2026, 11, 24, 2, 0, 0); // 台北 10:00
 const trade = (id: string, dealt: number, extra: Record<string, unknown> = {}, placed = T0 - 60_000) => ({
     account: STOCK,
@@ -30,6 +32,7 @@ const trade = (id: string, dealt: number, extra: Record<string, unknown> = {}, p
     order: { id, seqno: id, ordno: `B${id}`, action: 'Buy', quantity: 5, order_lot: 'Common', account: STOCK },
     status: { id, status: dealt >= 5 ? 'Filled' : 'Submitted', deal_quantity: dealt, cancel_quantity: 0, order_ts: placed / 1000, status_code: '', msg: '', deals: [], ...extra },
 }) as unknown as AccountedTrade;
+const esunTrade = (...args: Parameters<typeof trade>) => { const t = trade(...args); return { ...t, account: ESUN, order: { ...t.order, account: ESUN } } as AccountedTrade; };
 const REFUSED = { status: 'Failed', status_code: '88', msg: '餘額不足' };
 const deal = (tradeId: string, quantity: number, eventId: string) =>
     ({ kind: 'deal', market: 'stock', code: '2330', action: 'Buy', price: 1, quantity, seqno: tradeId, ordno: `B${tradeId}`, tradeId, orderLot: 'Common', eventId, raw: {} }) as OrderEventReport;
@@ -108,6 +111,7 @@ describe('startAwaySummary', () => {
         store.clear();
         h.notify.mockClear();
         h.gate = 'ready';
+        h.accounts = [STOCK];
         h.esun = { environmentKnown: true, environment: 'production' };
         h.state = stateOf([trade('1', 0)]);
         doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
@@ -152,6 +156,102 @@ describe('startAwaySummary', () => {
         await update([trade('1', 2)]);
         expect(h.notify).toHaveBeenCalledTimes(1);
         expect(h.notify.mock.calls[0]![0].note).toContain('還沒讀到');
+    });
+
+    it('資料可能過期時先說讀到的；同步完成後只補還沒說過的', async () => {
+        h.state = stateOf([trade('1', 0), trade('2', 0), trade('3', 0)]);
+        stop = startAwaySummary();
+        await away();
+        report(deal('1', 1, 'e1'));
+        await update([trade('1', 3), trade('2', 0), trade('3', 0)]);
+        await gate('stale-data');
+        await update([trade('1', 3), trade('2', 0), trade('3', 0)]);
+        expect(body()).toEqual([[['1', 2]]]);
+        // 回來後的成交已跳過通知；離開期間的另一筆被拒現在才讀到
+        report(deal('1', 1, 'e2'));
+        const now = [trade('1', 5), trade('2', 0, REFUSED), trade('3', 0)];
+        await gate('resyncing');
+        await update(now);
+        await gate('ready');
+        expect(body()).toEqual([[['1', 2]], [['1', 1], ['2', 5]]]);
+        expect(h.notify.mock.calls[1]![0].note).toBeUndefined();
+        await update([trade('1', 5), trade('2', 0, REFUSED), trade('3', 5)]);
+        expect(h.notify).toHaveBeenCalledTimes(2);
+    });
+
+    describe('有券商還沒接上', () => {
+        /** 離開時兩個券商都在；頁面被丟掉後重開，玉山還沒接上 */
+        async function reopen() {
+            h.accounts = [STOCK, ESUN];
+            h.state = stateOf([trade('1', 0), esunTrade('8', 0), esunTrade('9', 0)]);
+            stop = startAwaySummary();
+            set(false);
+            stop();
+            await vi.advanceTimersByTimeAsync(600_000);
+            doc.visibilityState = 'visible';
+            h.accounts = [STOCK];
+            h.esun = { environmentKnown: false, environment: '' };
+            h.state = stateOf([], { ordersSnapshotEnv: null });
+            stop = startAwaySummary();
+        }
+        const connected = async () => {
+            h.accounts = [STOCK, ESUN];
+            h.esun = { environmentKnown: true, environment: 'production' };
+            // 帳戶剛接上：lib 先清掉整批讀取的紀錄
+            await update([trade('1', 5)], { ordersSnapshotEnv: null });
+        };
+
+        it('先整理讀到的並說明缺玉山；玉山讀完後補上，永豐的不重複', async () => {
+            await reopen();
+            await update([trade('1', 5)]);
+            expect(body()).toEqual([[['1', 5]]]);
+            expect(h.notify.mock.calls[0]![0].note).toContain('玉山的委託還沒讀到');
+            await connected();
+            expect(h.notify).toHaveBeenCalledTimes(1);
+            await update([trade('1', 5), esunTrade('8', 5), esunTrade('9', 0, REFUSED)]);
+            expect(body()).toEqual([[['1', 5]], [['8', 5], ['9', 5]]]);
+            expect(h.notify.mock.calls[1]![0].note).toBeUndefined();
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS);
+            expect(h.notify).toHaveBeenCalledTimes(2);
+        });
+
+        it('一直沒接上：時間到明說一次，不當成沒有變動；之後接上仍會補', async () => {
+            await reopen();
+            await update([trade('1', 0)]);
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS - 1_000);
+            expect(h.notify).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(2_000);
+            await update([trade('1', 0)]);
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS);
+            expect(h.notify).toHaveBeenCalledTimes(1);
+            expect(h.notify.mock.calls[0]![0].title).toContain('玉山的委託還沒讀到');
+            await connected();
+            await update([trade('1', 0), esunTrade('8', 5)]);
+            expect(h.notify.mock.calls[1]![0].orders).toEqual([expect.objectContaining({ tradeId: '8', quantity: 5 })]);
+        });
+
+        it('等的時候又離開：玉山沿用原本的紀錄，整理過的與自己剛下的單不重複', async () => {
+            await reopen();
+            await update([trade('1', 3)]);
+            expect(body()).toEqual([[['1', 3]]]);
+            const mine = trade('5', 0, REFUSED, Date.now() + 1_000);
+            await update([trade('1', 3), mine]);
+            h.gate = 'ready';
+            await away();
+            await connected();
+            await update([trade('1', 4), mine, esunTrade('8', 5)]);
+            await gate('ready');
+            expect(body()).toEqual([[['1', 3]], [['1', 1], ['8', 5]]]);
+        });
+
+        it('玉山已切換環境：不等原本的帳戶', async () => {
+            await reopen();
+            h.esun = { environmentKnown: true, environment: 'simulation' };
+            await update([trade('1', 5)]);
+            expect(h.notify.mock.calls[0]![0].note).toBeUndefined();
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS * 2);
+            expect(h.notify).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('離開不到 5 秒不整理；看得到畫面時收到的回報不重複', async () => {
