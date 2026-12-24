@@ -105,8 +105,9 @@ describe('N 分 K 分桶：歷史與即時同一個函式', () => {
         expect(clock.barTime(at(8, 45), 60)).toBe(at(9, 0));
     });
 
-    it('日盤較長的期貨沒有可靠的時段表：維持整點對齊', () => {
-        expect(chartMarketFor({ security_type: 'FUT', underlying_kind: 'C' }, { anchor: 'session' }).anchorKind).toBeNull();
+    it('日盤較長的期貨（黃金等）照自己的時段從開盤起算', () => {
+        expect(chartMarketFor({ security_type: 'FUT', underlying_kind: 'C' }, { anchor: 'session' }).anchorKind).toBe('FUT_LONG');
+        expect(chartMarketFor({ security_type: 'FUT', root: 'CDF', underlying_kind: 'S' }, { anchor: 'session' }).anchorKind).toBe('FUT_LATE');
     });
 });
 

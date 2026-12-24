@@ -147,3 +147,30 @@ describe('通知', () => {
         expect(n.alerts).toHaveLength(5);
     });
 });
+
+describe('有夜盤的股票期貨（台積電、聯電、元大台灣50）', () => {
+    const at = (s: string) => Date.parse(`${s}+08:00`);
+    const cdf = { security_type: 'FUT', exchange: 'TAIFEX', region: 'TW', code: 'CDFA7', root: 'CDF', name: '台積電期貨 202701', underlying_kind: 'S', underlying_code: '2330', delivery_date: '2027-01-20', last_trading_date: '2027-01-20' } as unknown as ContractInfo;
+    const other = { ...cdf, code: 'DHFA7', root: 'DHF', name: '鴻海期貨 202701', underlying_code: '2317' } as ContractInfo;
+    it('夜盤的成交算現在的，過了午夜也是；日盤的成交到夜盤就不算', () => {
+        const now = at('2026-12-25T01:55:00');
+        expect(tradeIsToday(cdf, at('2026-12-25T01:53:42'), now)).toBe(true);
+        expect(tradeIsToday(cdf, at('2026-12-24T23:40:53'), now)).toBe(true);
+        expect(tradeIsToday(cdf, at('2026-12-24T13:40:00'), now)).toBe(false);
+        expect(tradeIsToday(cdf, at('2026-12-25T01:53:42'), at('2026-12-25T08:46:00'))).toBe(false);
+        expect(tradeIsToday(other, at('2026-12-24T13:40:00'), now)).toBe(false);
+    });
+    it('交易時間：日盤到 13:45、夜盤 17:25 到 05:00；其他股票期貨沒有夜盤', () => {
+        const open = (c: ContractInfo, s: string) => inSession(c, at(`2026-12-24T${s}`));
+        expect([open(cdf, '13:44:00'), open(cdf, '13:46:00'), open(cdf, '17:24:00'), open(cdf, '17:26:00'), inSession(cdf, at('2026-12-25T04:59:00')), inSession(cdf, at('2026-12-25T05:01:00'))])
+            .toEqual([true, false, false, true, true, false]);
+        expect(open(other, '17:26:00')).toBe(false);
+    });
+    it('日盤與夜盤各記一份高低點；夜盤開盤前的試撮不判', () => {
+        const prices = (s: string) => ({ high: 2140, low: 2120, at: at(s) });
+        expect(seenDay(cdf, prices('2026-12-24T13:00:00')).key).not.toBe(seenDay(cdf, prices('2026-12-24T18:00:00')).key);
+        expect(seenDay(cdf, prices('2026-12-24T18:00:00')).key).toBe(seenDay(cdf, prices('2026-12-25T01:00:00')).key);
+        expect(trialSnapshot(cdf, { datetime: '2026-12-24T17:20:00' })).toBe(true);
+        expect(trialSnapshot(cdf, { datetime: '2026-12-24T18:20:00' })).toBe(false);
+    });
+});

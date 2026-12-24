@@ -5,11 +5,12 @@
 
 import { lastDayTo1330, taipeiInstant, taipeiParts } from '../../lib/conditional/session';
 import { marketTime } from '../../lib/display-book';
-import { lastOpen, limitsCurrent, nextOpen, quoteReference } from '../../lib/limit-state';
+import { lastOpen as commonLastOpen, limitsCurrent, nextOpen as commonNextOpen, quoteReference } from '../../lib/limit-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot, SseTick } from '../../lib/types/market';
 import type { AlertNotice } from './price-alert-link';
 import { roundToTick } from '../../lib/utils/ticksize';
+import { hasNight as stockFutureNight, inSession as stockFutureOpen, lastSession, nextStart } from './deriv-sessions';
 import { formatNumber, formatQuotePrice } from './num-format';
 import { alertableType, MAX_PCT, MIN_PCT, validPct, type AlertDraft, type PriceAlert, type SeenDay } from './price-alerts';
 
@@ -17,6 +18,10 @@ import { alertableType, MAX_PCT, MIN_PCT, validPct, type AlertDraft, type PriceA
 const TRIAL_MS = 30 * 60_000;
 /** 任一個週三 23:59（台北）：最近一次開盤在下午，就是有夜盤的商品 */
 const WEDNESDAY_NIGHT = Date.UTC(2026, 11, 23, 15, 59);
+
+// lib/limit-state 把股票期貨都當成沒有夜盤；台積電、聯電、元大台灣50 等有夜盤的另外看
+const lastOpen = (c: ContractInfo, now: number): number => (stockFutureNight(c) ? lastSession(c, now).start : commonLastOpen(c, now));
+const nextOpen = (c: ContractInfo, now: number): number => (stockFutureNight(c) ? nextStart(c, now) : commonNextOpen(c, now));
 
 export const hasNight = (c: ContractInfo): boolean => taipeiParts(lastOpen(c, WEDNESDAY_NIGHT)).h >= 15;
 
@@ -33,6 +38,7 @@ export const trialSnapshot = (c: ContractInfo, s: Pick<Snapshot, 'datetime'>): b
 
 /** 交易時間內（國定假日不知道，照平日算）：股票到 13:30；期貨選擇權日盤到 13:45，夜盤 17:25 才開的到 16:15；夜盤到隔天 05:00。最後交易日 13:30 就結束的，那天到 13:30、沒有夜盤 */
 export function inSession(c: ContractInfo, now: number): boolean {
+    if (stockFutureNight(c)) return stockFutureOpen(c, now);
     const open = lastOpen(c, now);
     const p = taipeiParts(open);
     const close = (h: number, mi: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, h, mi);

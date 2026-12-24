@@ -59,7 +59,7 @@ export interface ChartMarket {
     now(): number;
     /** 歷史查詢起訖日 */
     queryRange(period: ChartPeriod): { start: string; end: string };
-    /** N 分 K 從開盤起算時的時段種類；null＝整點對齊（預設、日盤較長的期貨） */
+    /** N 分 K 從開盤起算時的時段種類；null＝整點對齊（預設） */
     anchorKind: SessionKind | null;
     /** K 線：1 分 K 標籤 → N 分 K／日 K 標籤（歷史聚合用；barTime 也經過它） */
     labelTime(label: number, minutes: number): number;

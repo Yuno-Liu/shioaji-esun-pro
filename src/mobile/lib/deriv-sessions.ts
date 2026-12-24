@@ -1,7 +1,7 @@
 // src/mobile/lib/deriv-sessions.ts — 「股期・權證」面板的交易時段：股票、權證 09:00–13:30，股票與 ETF 期貨依 lib/futures-hours
 //
 // lib/limit-state 的 lastOpen 把股票期貨都當成沒有夜盤，但台積電、聯電、元大台灣50 等少數幾種有（17:25 到隔天 05:00），
-// 所以面板的「現在有沒有在交易」「這一筆是哪個時段的」都看這裡。國定假日不知道，照平日算。
+// 所以面板的「現在有沒有在交易」「這一筆是哪個時段的」都看這裡，到價提醒（lib/price-alert-rules）遇到這幾種期貨時也是。國定假日不知道，照平日算。
 
 import { lastDayTo1330, taipeiInstant, taipeiParts } from '../../lib/conditional/session';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -42,6 +42,14 @@ export function lastSession(c: ContractInfo, at: number): Session {
     for (let ms = at; ; ms -= DAY_MS) {
         const found = sessionsOn(c, ms).filter(s => s.start <= at).at(-1);
         if (found) return found;
+    }
+}
+
+/** at 之後最近一次開盤 */
+export function nextStart(c: ContractInfo, at: number): number {
+    for (let ms = at; ; ms += DAY_MS) {
+        const found = sessionsOn(c, ms).find(s => s.start > at);
+        if (found) return found.start;
     }
 }
 
