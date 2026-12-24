@@ -114,7 +114,7 @@ import { navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket } from '../lib/mobile-store';
 import { displayCode, isValidProductKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
-import { noteWatchOrder, rememberSymbolList, type SymbolEntry } from '../lib/symbol-list';
+import { dropSourceSymbolList, noteWatchOrder, rememberSymbolList, type SymbolEntry } from '../lib/symbol-list';
 import { useWatchDensity, useWatchLimitRow } from '../lib/watch-prefs';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
@@ -560,7 +560,7 @@ export function WatchlistPage() {
         }
         navigate({ name: 'trade', code });
     }, []);
-    // 從自選列開啟：記下目前畫面的順序給交易頁的上一檔／下一檔（從搜尋開啟時不記）
+    // 從自選列開啟：記下目前畫面的順序給交易頁的上一檔／下一檔（從搜尋開啟時不記，也不沿用之前的清單）
     const listRefs = useRef<{ title: string; entries: SymbolEntry[] }>({ title: '', entries: [] });
     const openFromList = useCallback((code: string) => {
         rememberSymbolList(listRefs.current.title, listRefs.current.entries, code);
@@ -917,6 +917,7 @@ export function WatchlistPage() {
                             onAdd={onAdd}
                             onOpenTrade={code => {
                                 setSearchOpen(false);
+                                dropSourceSymbolList(code);
                                 openTrade(code);
                             }}
                         />

@@ -73,12 +73,27 @@ export function symbolListFor(code: string): SymbolList | null {
     return state.derived?.current === code ? state.derived : null;
 }
 
-/** 在同一份清單裡換商品（上一檔／下一檔、或以搜尋換到清單裡的另一檔）；不在清單內時不動 */
+/**
+ * 不是從清單點進來（搜尋、指數列、相關公司）時，在導覽之前呼叫：之前的清單剛好停在這一檔的話丟掉，改用目前自選清單。
+ * 返回鍵與［交易］分頁不呼叫，回到原本的頁面時清單還在。
+ */
+export function dropSourceSymbolList(code: string): void {
+    if (state.source?.current === code) set({ source: null });
+}
+
+/**
+ * 在同一份清單裡換商品（上一檔／下一檔、或以搜尋換到清單裡的另一檔）。
+ * 其他情況（用自選補上的清單、或換到清單外）時，剛好停在 to 的舊來源清單不適用，丟掉。
+ */
 export function moveSymbolList(from: string, to: string): void {
     const list = symbolListFor(from);
-    if (!list || !list.entries.some(e => e.key === to)) return;
-    const next = { ...list, current: to };
-    set(list === state.source ? { source: next } : { derived: next });
+    const next = list?.entries.some(e => e.key === to) ? { ...list, current: to } : null;
+    if (next && list === state.source) {
+        set({ source: next });
+        return;
+    }
+    dropSourceSymbolList(to);
+    if (next) set({ derived: next });
 }
 
 export function subscribeSymbolList(listener: () => void): () => void {

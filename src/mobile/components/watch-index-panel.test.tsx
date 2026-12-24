@@ -34,6 +34,7 @@ vi.mock('../../lib/theme-store', async importOriginal => ({
     useThemeSettings: () => ({ mode: 'dark', convention: 'tw', fontScale: 1.15 }),
 }));
 
+import { rememberSymbolList, symbolListFor } from '../lib/symbol-list';
 import { resetSparklinesForTest } from '../lib/watch-sparkline-data';
 import { fmtYi } from './watch-index-panel';
 import { INDEX_PANEL_KEY, resetIndexSnapshotsForTest, WATCH_INDICES, WatchIndexStrip } from './watch-index-strip';
@@ -251,8 +252,11 @@ describe('展開面板', () => {
         expect(sparkProps('IX0001').reference).toBe(22770);
         expect(sparkProps('IX0001').tick).toBeUndefined();
         expect(sparkProps('IX0043').reference).toBe(260);
+        rememberSymbolList('盤中異動', [{ key: 'IX0043' }, { key: '2603' }], 'IX0043');
         await act(async () => { column('IX0043').props.onClick(); });
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: 'IX0043' });
+        // 不沿用之前剛好停在這個指數的來源清單（上一檔／下一檔）
+        expect(symbolListFor('IX0043')).toBeNull();
         expect(m.navigate).toHaveBeenCalledTimes(1);
     });
 

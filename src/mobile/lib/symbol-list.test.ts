@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import {
     deriveSymbolList,
     dropDerivedSymbolList,
+    dropSourceSymbolList,
     inWatchOrder,
     moveSymbolList,
     noteWatchOrder,
@@ -32,6 +33,24 @@ describe('來源清單', () => {
         expect(symbolListFor('2317')?.title).toBe('持倉');
         moveSymbolList('2317', '9999');
         expect(symbolListFor('2317')).not.toBeNull();
+    });
+
+    it('直接開啟來源清單剛好停住的那一檔：丟掉；開別檔不影響', () => {
+        rememberSymbolList('盤中異動', items('2330', '2317'), '2330');
+        dropSourceSymbolList('2317');
+        expect(symbolListFor('2330')?.title).toBe('盤中異動');
+        dropSourceSymbolList('2330');
+        expect(symbolListFor('2330')).toBeNull();
+    });
+
+    it('自選補上的清單走到舊來源清單停住的那一檔：留在自選；同一份來源清單照走', () => {
+        rememberSymbolList('盤中異動', items('2330', '2603'), '2330');
+        deriveSymbolList('自選「主要」', items('2317', '2330'), '2317');
+        moveSymbolList('2317', '2330');
+        expect(symbolListFor('2330')?.title).toBe('自選「主要」');
+        rememberSymbolList('盤中異動', items('2330', '2603'), '2330');
+        moveSymbolList('2330', '2603');
+        expect(symbolListFor('2603')?.title).toBe('盤中異動');
     });
 
     it('點的商品不在清單裡：不記，也清掉上一份', () => {
