@@ -312,7 +312,7 @@ export function IndexOverview() {
     return (
         <>
             <div className={ms.inset}>
-                <Segmented<string> items={INDEX_ITEMS} value={code} onChange={pick} semantics='toggle' ariaLabel='指數' size='compact' testId='overview-index' />
+                <Segmented<string> items={INDEX_ITEMS} value={code} onChange={pick} semantics='toggle' ariaLabel='指數' testId='overview-index' />
             </div>
             <IndexPanel key={code} index={WATCH_INDICES.find(i => i.contract.code === code)!} showValue />
         </>
