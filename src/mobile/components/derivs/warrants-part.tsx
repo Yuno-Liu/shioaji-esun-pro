@@ -3,6 +3,7 @@
 // - 打開這一頁才讀清單（一檔股票最多一千多檔）。篩選、排序都在手機上做，每次多顯示 PAGE 列。
 // - 行情只查畫面上看得到的列（捲動停下才查），每檔最多 WARRANT_REFRESH_MS 查一次；和現貨合在同一個請求。
 // - 篩選與順序用同一個股價算好後就固定，不跟著行情跳動，避免點錯列；按［重新篩選］或改條件才重算。列上的價內外 % 用最新的股價。
+//   重新打開面板、或離開很久再回來時，等查到新的股價才算，不用之前留下的。
 // - 依成交量排序要知道每一檔的量：一次查完符合的全部，最多 BATCH_MAX 檔，超過就請使用者縮小範圍。
 // - 只列資料，不算隱含波動率、不推薦。
 
@@ -31,6 +32,8 @@ import { ChangeText, FeedStatus, LoadFailed, monthDay, openDeriv, PriceText, sto
 
 export const WARRANT_REFRESH_MS = 15_000;
 export const PAGE = 40;
+/** 離開後回來：篩選用的股價比這個舊就重算，否則留著原本的順序與位置 */
+export const BASIS_KEEP_MS = 10 * 60_000;
 /** 捲動停下這麼久才查新出現的列 */
 export const SETTLE_MS = 300;
 
@@ -134,9 +137,17 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
     const [sort, setSort] = useState(last.sort);
     const [limit, setLimit] = useState(PAGE);
     const spotNow = spotOf(stock, state, today);
-    // 篩選與順序用的股價：第一次查到就固定，之後改條件或按［重新篩選］才換
-    const [basis, setBasis] = useState<Spot | null | undefined>(spotNow);
-    if (basis === undefined && spotNow !== undefined) setBasis(spotNow);
+    // 篩選與順序用的股價：查到就固定，之後改條件或按［重新篩選］才換（undefined＝等股價）
+    const [basis, setBasis] = useState<Spot | null | undefined>(undefined);
+    /** 那個股價是什麼時候查的；null＝查詢失敗，暫時用參考價 */
+    const basisAsked = useRef<number | null>(null);
+    const takeSpot = () => {
+        const current = feed.getState();
+        const next = spotOf(stock, current, today);
+        if (next === undefined) return;
+        basisAsked.current = current.answers.get(stock.code)?.asked ?? null;
+        setBasis(next);
+    };
     const ready = basis !== undefined;
     const spot = basis?.price ?? null;
 
@@ -163,9 +174,16 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
             }));
             setVolumes({ of: contracts, map: ok ? map : null, at: feed.getState().askedAt ?? Date.now() });
         });
-        return () => { alive = false; };
+        return () => {
+            alive = false;
+            feed.cancelBulk();
+        };
     }, [wantsVolume, stock, contracts, feed, round]);
     const volume = volumes?.of === contracts ? volumes : null;
+    // 成交量沒有查到都是因為更新停了：恢復（按重試、回到前景、流量恢復）之後再查一次
+    const noVolume = wantsVolume && volume !== null && volume.map === null;
+    const failed = state.error !== null;
+    useEffect(() => { if (noVolume && !failed) setRound(n => n + 1); }, [noVolume, failed]);
     const byVolume = wantsVolume && !!volume?.map;
     const sorted = useMemo(
         () => sortWarrants(matched, sort === 'volume' && !byVolume ? 'money' : sort, spot, volume?.map ?? new Map()),
@@ -195,6 +213,12 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
             feed.want([], WARRANT_REFRESH_MS);
         };
     }, [plan, feed]);
+    // 要排在上面的 plan 之後：上次打開時留下的舊價，由 feed.want 先拿掉，不會拿來當篩選的股價
+    useEffect(() => {
+        const answered = feed.getState().answers.has(stock.code);
+        if (basis === undefined || (answered && basisAsked.current === null)) takeSpot();
+        else if (!answered && !state.error && basisAsked.current !== null && Date.now() - basisAsked.current > BASIS_KEEP_MS) setBasis(undefined);
+    }, [basis, state, feed, stock, today]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const change = (next: Partial<WarrantFilter>, nextSort = sort) => {
         const f = { ...filter, ...next };
@@ -202,13 +226,14 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
         setFilter(f);
         setSort(nextSort);
         setLimit(PAGE);
-        if (spotNow !== undefined) setBasis(spotNow);
+        takeSpot();
     };
     const refresh = () => {
         setLimit(PAGE);
-        if (spotNow !== undefined) setBasis(spotNow);
+        takeSpot();
         feed.retry();
-        setRound(n => n + 1);
+        // 剛才沒查到的由上面的 effect 重查，不重複送
+        if (!noVolume) setRound(n => n + 1);
     };
     const title = `${stockName(stock)} 權證`;
     const sortedRef = useRef(sorted);
@@ -216,7 +241,6 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
     const open = useCallback((code: string) => openDeriv(title, sortedRef.current.map(w => ({ key: w.code, name: w.name })), code), [title]);
 
     const day = newestTradeDay([{ contract: stock, answer: state.answers.get(stock.code) }, ...shown.map(w => ({ contract: contracts.get(w.code)!, answer: state.answers.get(w.code) }))]);
-    const failed = state.error !== null;
     const waitingVolume = wantsVolume && !volume && !failed;
     return (
         <div className={s.stack} data-testid='deriv-warrants'>
@@ -248,7 +272,7 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
             {tooMany && (
                 <InlineNote tone='info' role='status' testId='deriv-too-many'>{`依成交量排序一次最多查 ${BATCH_MAX} 檔，目前符合 ${fmtInt(matched.length)} 檔。請縮小到期或價內外的範圍；現在依價內外排列。`}</InlineNote>
             )}
-            {wantsVolume && volume && !volume.map && !failed && <InlineNote tone='warn' role='status' testId='deriv-no-volume'>成交量沒有查到，現在依價內外排列。</InlineNote>}
+            {noVolume && <InlineNote tone='warn' role='status' testId='deriv-no-volume'>成交量沒有查到，現在依價內外排列。</InlineNote>}
             {!ready || waitingVolume
                 ? <Skeleton label={ready ? '成交量查詢中…' : '股價查詢中…'} rows={6} testId='deriv-warrants-waiting' />
                 : matched.length === 0

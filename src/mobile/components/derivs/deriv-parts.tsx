@@ -10,7 +10,7 @@ import type { PriceView, Trade } from '../../lib/deriv-prices';
 import { navigate } from '../../lib/hash-router';
 import { formatQuotePrice } from '../../lib/num-format';
 import { inSession } from '../../lib/price-alert-rules';
-import type { FeedState, SnapshotFeed } from '../../lib/snapshot-feed';
+import { closeSettled, type FeedState, type SnapshotFeed } from '../../lib/snapshot-feed';
 import { rememberSymbolList, type SymbolEntry } from '../../lib/symbol-list';
 import { taipeiClock } from '../../lib/taipei-clock';
 import * as s from '../../styles/derivs.css';
@@ -85,6 +85,7 @@ export function ChangeText({ contract, trade }: { contract: ContractInfo; trade:
 /** 查詢時間、失敗與「不是今天的資料」 */
 export function FeedStatus({ feed, state, contract, seconds, day, today }: { feed: SnapshotFeed; state: FeedState; contract: ContractInfo; seconds: number; day: string | null; today: string }) {
     const { error, askedAt } = state;
+    const pace = inSession(contract, Date.now()) ? `每 ${seconds} 秒更新` : askedAt !== null && !closeSettled(contract, askedAt) ? '已收盤，稍後再查一次收盤價' : '非交易時間不更新';
     useReloadAfterQuotaReset(error, feed.retry);
     return (
         <>
@@ -97,7 +98,7 @@ export function FeedStatus({ feed, state, contract, seconds, day, today }: { fee
                 </InlineNote>
             ) : askedAt === null ? <p className={s.line} role='status'>行情查詢中…</p> : (
                 <p className={s.line} data-testid='deriv-asked'>
-                    {`${taipeiClock(askedAt)} 查詢，${inSession(contract, Date.now()) ? `每 ${seconds} 秒更新` : '非交易時間不更新'}。每一列寫的是最後一筆成交的時間。`}
+                    {`${taipeiClock(askedAt)} 查詢，${pace}。每一列寫的是最後一筆成交的時間。`}
                 </p>
             )}
         </>

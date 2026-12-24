@@ -26,7 +26,7 @@ import { resetFuturesListsForTest } from '../../lib/futures-lists';
 import { resetSheetStackForTest } from '../../lib/sheet-stack';
 import { loadStockFutures, resetStockDerivsForTest } from '../../lib/stock-derivs';
 import { DerivSheet } from './deriv-sheet';
-import { PAGE, resetWarrantFilterForTest, SETTLE_MS, WARRANT_REFRESH_MS } from './warrants-part';
+import { BASIS_KEEP_MS, PAGE, resetWarrantFilterForTest, SETTLE_MS, WARRANT_REFRESH_MS } from './warrants-part';
 
 const stock = {
     exchange: 'TSE', code: '2330', security_type: 'STK', target_code: null, name: '台積電', currency: 'TWD', region: 'TW',
@@ -47,6 +47,7 @@ const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 const press = (id: string) => act(async () => { one(id).props.onClick(); });
 const pick = (id: string, value: string) => act(async () => { one(id).props.onChange({ target: { value } }); });
 const sent = () => m.snapshots.mock.calls.map(([list]) => (list as { code: string }[]).map(c => c.code));
+const show = (on: boolean) => act(async () => { view!.update(createElement(DerivSheet, { open: on, onClose: () => undefined, contract: stock })); });
 const setVisible = (v: boolean) => act(async () => { m.visible = v; m.listeners.forEach(l => l()); });
 async function open(part: 'futures' | 'warrants' = 'futures', contract = stock) {
     openDerivSheet(contract.code);
@@ -248,6 +249,96 @@ describe('權證', () => {
         expect(sent().filter(l => l.length === 8)).toHaveLength(2);
     });
 
+    it('關掉一小時後再打開：等新的股價才篩選，不用上次留下的', async () => {
+        await open('warrants');
+        const before = codes('deriv-warrant');
+        await show(false);
+        await wait(3600_000);
+        expect(all('deriv-warrants')).toHaveLength(0);
+        table[2330] = quote({ close: 2400, datetime: '2026-12-25T11:00:00' });
+        await show(true);
+        await wait(SETTLE_MS + 1_500);
+        expect(text(one('deriv-count'))).toContain('以股價 2,400（11:00）計算');
+        expect(codes('deriv-warrant')).not.toEqual(before);
+    });
+
+    it('面板開著、App 在背景：一下子就回來時順序不變，離開很久才用新的股價重算', async () => {
+        await open('warrants');
+        const before = codes('deriv-warrant');
+        table[2330] = quote({ close: 2400 });
+        await setVisible(false);
+        await wait(BASIS_KEEP_MS / 2);
+        await setVisible(true);
+        await wait(2_000);
+        expect(codes('deriv-warrant')).toEqual(before);
+        await setVisible(false);
+        await wait(BASIS_KEEP_MS);
+        await setVisible(true);
+        await wait(2_000);
+        expect(text(one('deriv-count'))).toContain('以股價 2,400');
+        expect(codes('deriv-warrant')).not.toEqual(before);
+    });
+
+    it('等待中的成交量查詢：改掉排序、切到股期或關面板後不再送出', async () => {
+        for (const leave of [() => pick('deriv-sort', 'expiry'), () => press('deriv-tab-futures'), () => show(false)]) {
+            await open('warrants');
+            await wait(WARRANT_REFRESH_MS - 5_000);
+            let release!: () => void;
+            const usual = m.snapshots.getMockImplementation()!;
+            m.snapshots.mockImplementationOnce(list => new Promise(r => { release = () => r(usual(list)); }));
+            while (!release) await wait(500);
+            const n = sent().length;
+            await pick('deriv-sort', 'volume');
+            await leave();
+            await act(async () => { release(); });
+            await wait(3_000);
+            // 整批的是不含現貨的 8 檔
+            expect(sent().slice(n).filter(l => l.length === 8 && !l.includes('2330'))).toEqual([]);
+            await act(async () => view!.unmount());
+            resetSheetStackForTest();
+            resetWarrantFilterForTest();
+        }
+    });
+
+    it('成交量沒有查到：寫明，按重試只再查一次整批並照成交量排', async () => {
+        table['035234'] = quote({ total_volume: 900 });
+        await open('warrants');
+        m.snapshots.mockRejectedValueOnce(new Error('500'));
+        await pick('deriv-sort', 'volume');
+        await wait(2_000);
+        expect(text(one('deriv-no-volume'))).toContain('現在依價內外排列');
+        const n = sent().length;
+        await wait(30_000);
+        expect(sent()).toHaveLength(n);
+        await press('deriv-feed-retry');
+        await wait(3_000);
+        expect(sent().slice(n).filter(l => l.length === 8 && !l.includes('2330'))).toHaveLength(1);
+        expect(all('deriv-no-volume')).toHaveLength(0);
+        expect(codes('deriv-warrant')[0]).toBe('035234');
+        // 失敗後按［重新篩選］也只查一次整批
+        m.snapshots.mockRejectedValueOnce(new Error('500'));
+        await press('deriv-refresh');
+        await wait(2_000);
+        expect(all('deriv-no-volume').length).toBeGreaterThan(0);
+        m.snapshots.mockReset().mockImplementation(async (list: { code: string }[]) => list.map(c => ({ code: c.code, ...(table[c.code] ?? quote()) })));
+        await press('deriv-refresh');
+        await wait(3_000);
+        expect(sent().filter(l => l.length === 8 && !l.includes('2330'))).toHaveLength(1);
+        expect(codes('deriv-warrant')[0]).toBe('035234');
+    });
+
+    it('暫緩收盤：收盤後還會再查一次，查到之前不說是最後的價格', async () => {
+        vi.setSystemTime(Date.parse('2026-12-25T13:31:30+08:00'));
+        table[2330] = quote({ close: 2120, datetime: '2026-12-25T13:24:50' });
+        await open('warrants');
+        expect(text(one('deriv-asked'))).toContain('稍後再查一次收盤價');
+        table[2330] = quote({ close: 2130, datetime: '2026-12-25T13:33:00' });
+        await wait(5 * 60_000);
+        expect(text(one('deriv-asked'))).toContain('非交易時間不更新');
+        await press('deriv-refresh');
+        expect(text(one('deriv-count'))).toContain('以股價 2,130（13:33）');
+    });
+
     it('符合的太多：不查成交量，請使用者縮小範圍', async () => {
         m.warrants.mockResolvedValue(many(501));
         await open('warrants');
@@ -262,6 +353,13 @@ describe('權證', () => {
         m.snapshots.mockRejectedValue(new Error('500'));
         await open('warrants');
         expect(text(one('deriv-count'))).toContain('以參考價 2,120（沒有可用的成交價）計算');
+        // 重試查到股價後就換成股價
+        const down = m.snapshots.getMockImplementation()!;
+        m.snapshots.mockImplementation(async (list: { code: string }[]) => list.map(c => ({ code: c.code, ...(table[c.code] ?? quote()) })));
+        await press('deriv-feed-retry');
+        await wait(2_000);
+        expect(text(one('deriv-count'))).toContain('以股價 2,120（10:00）計算');
+        m.snapshots.mockImplementation(down);
         await act(async () => view!.unmount());
         resetSheetStackForTest();
         await open('warrants', { ...stock, update_date: '2026-12-20' });
