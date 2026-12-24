@@ -840,6 +840,7 @@ GroupedSection：持倉：現股 3 張 · 均價 1,052.5 · +97,500 ／ 未成�
 ```
 
 - 價量全面改系統字 tabular（移除 `trade.css.ts` 9 處 mono）；統計格、標頭文字格式與 data-testid 全部沿用（`trade-price`、`trade-stats`、`trade-stat-*`、`trade-limit`、`trade-simtrade`、`trade-info`、`trade-summary`、`trade-working-link`、`trade-buy`、`trade-sell`）。
+- 期貨、選擇權資訊列的時段文字照商品的交易時間（2026-12-25；`sessionText`），和同一頁的圖一致：台積電期貨寫「夜盤 17:25–05:00」，黃金期貨寫「日盤 08:45–16:15」。沒有夜盤的股票期貨、股票選擇權晚上也寫日盤。櫃買、非金電等少數指數期貨分不出沒有夜盤，晚上仍寫「夜盤 15:00–05:00」。
 - 交易鍵列：以 `ShellSlot slot="bottom"` 放進底部配件槽（測試原地渲染）；實心 up／down＋inkLarge、白字 actionLabel、文字「買 進」「賣 出」不變；組合商品時停用並在上方顯示 InlineNote warn「組合商品不支援手機下單」。
 - 精簡標頭（`data-testid="trade-compact"`，不得重用其他 testid）：主價列下緣哨兵以 IntersectionObserver（root＝main）偵測離開時，於 `ShellSlot slot="top"` 顯示 40px **實心** panel＋下緣髮絲線：「2330 台積電」（subhead 600）＋numMd 價格＋numSm 漲跌；opacity＋translateY(−8px→0) 200ms CSS 轉場。沒有 IntersectionObserver（測試）時不顯示。
 - 五檔（`depth-ladder.tsx`）：每格加 VolumeBar（從中線往外長）；最佳一檔價 600；自己的委託「我 買2」為 accent 外框小膠囊；點價格格開下單面板只帶價（沿用 `onPick`）；**ticket 變體也顯示內外盤比**（移除 `:139` 的 `ticket ? null :`）；比例條改 RatioBar。整股／盤中零股改 Segmented compact toggle（`depth-odd-toggle` 保留）。
