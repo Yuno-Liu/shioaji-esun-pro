@@ -77,7 +77,7 @@ vi.mock('../../../lib/quote-quota', async importOriginal => {
 
 import { markOldFrame, noteAllFeedsBroken } from '../../../lib/book-continuity';
 import { pinQuote } from '../../../lib/quote-ownership';
-import { CLOCK_MS, createChainFeed, MAX_SUBS, RESEND_GAP_MS, SNAPSHOT_EARLY_GAP_MS, SNAPSHOT_GAP_MS, SUB_GAP_MS, type ChainFeed } from './chain-feed';
+import { CLOCK_MS, createChainFeed, MAX_SUBS, REREAD_MS, RESEND_GAP_MS, SNAPSHOT_EARLY_GAP_MS, SNAPSHOT_GAP_MS, SUB_GAP_MS, type ChainFeed } from './chain-feed';
 import { buildRows, contractsFrom, LIVE_CAP, NEAR_SPAN } from './chain-model';
 import { centeredRange } from '../../../lib/option-window';
 import type { ChainContract } from '../../../lib/option-expiry';
@@ -560,6 +560,33 @@ describe('快照', () => {
             wantAt(ATM + 15);
             await run(60_000);
             expect(m.snapshots).toHaveBeenCalledTimes(1);
+        });
+
+        it('離開很久才回到原本的位置：馬上重讀；伺服器沒有給也只重讀一次', async () => {
+            start(ATM - 20);
+            await run(200);
+            wantAt(ATM + 22);
+            await run(REREAD_MS + 5_000);
+            m.snapshots.mockImplementation(async (list: ContractBase[]) => { at.push(Date.now() - NOW); return answer(list).slice(0, 2); });
+            const before = at.length;
+            wantAt(ATM - 20);
+            await run(SNAPSHOT_EARLY_GAP_MS);
+            expect(at).toHaveLength(before + 1);
+            await run(SNAPSHOT_GAP_MS - SNAPSHOT_EARLY_GAP_MS - 100);
+            expect(at).toHaveLength(before + 1);
+        });
+
+        it('讀取失敗後離開再回來、換到期日：一樣不提早', async () => {
+            m.snapshots.mockImplementation(async () => { at.push(Date.now() - NOW); throw new Error('500'); });
+            start(ATM - 20);
+            await run(100);
+            feed.stop();
+            wantAt(ATM + 15);
+            feed.setActive(true);
+            await run(SNAPSHOT_GAP_MS - 200);
+            expect(at).toEqual([0]);
+            await run(200);
+            expect(at).toHaveLength(2);
         });
 
         it('休市中換位置：沒讀過的提早讀一次就停', async () => {
