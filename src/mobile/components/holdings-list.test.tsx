@@ -23,6 +23,8 @@ const m = vi.hoisted(() => ({
     ensureContract: vi.fn(),
     apiGet: vi.fn(),
     useQuote: vi.fn(() => undefined),
+    useTickQuote: vi.fn(() => undefined),
+    visible: false,
     shioaji: {
         fetchKbars: vi.fn(),
         fetchSnapshots: vi.fn(),
@@ -54,6 +56,7 @@ vi.mock('../../lib/contracts-cache', () => ({
 }));
 vi.mock('../../lib/privacy', () => ({ usePrivacyMoney: () => m.priv, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
 vi.mock('../../hooks/use-stream', () => ({ useQuote: m.useQuote }));
+vi.mock('../hooks/use-paced-quote', () => ({ useTickQuote: m.useTickQuote }));
 vi.mock('../../lib/shioaji', () => m.shioaji);
 vi.mock('../../lib/trade', () => ({ ...m.trade, notify: vi.fn() }));
 vi.mock('../../lib/api', () => ({ apiGet: m.apiGet }));
@@ -66,7 +69,9 @@ import { BottomSheet } from './bottom-sheet';
 import { holdingTagParts, HoldingsList, mergeHoldings } from './holdings-list';
 
 class FakeIO {
-    observe() { /* 不需要可見度 */ }
+    constructor(private readonly notify: (entries: object[]) => void) { /* 只記下回呼 */ }
+    /** 預設沒有可見的列；m.visible 為 true 時一觀察就可見 */
+    observe(target: object) { if (m.visible) this.notify([{ target, isIntersecting: true }]); }
     unobserve() { /* 不需要可見度 */ }
     disconnect() { /* 不需要可見度 */ }
 }
@@ -103,12 +108,13 @@ beforeEach(() => {
     resetWatchPrefsForTest();
     setWatchSparklineEnabled(false);
     m.priv = false;
+    m.visible = false;
     m.contracts.clear();
     m.contracts.set('2330', contract('2330', '台積電', 'STK'));
     m.contracts.set('2317', contract('2317', '鴻海', 'STK'));
     m.contracts.set('TXFL6', contract('TXFL6', '臺股期貨', 'FUT', 'TAIFEX'));
     m.contracts.set('TXO20000L6', contract('TXO20000L6', '臺指選擇權', 'OPT', 'TAIFEX'));
-    for (const f of [m.navigate, m.openTicket, m.openOrderAction, m.refreshTradingState, m.ensureContract, m.apiGet, m.useQuote, onOpen]) f.mockClear();
+    for (const f of [m.navigate, m.openTicket, m.openOrderAction, m.refreshTradingState, m.ensureContract, m.apiGet, m.useQuote, m.useTickQuote, onOpen]) f.mockClear();
     for (const f of [...Object.values(m.shioaji), ...Object.values(m.trade)]) f.mockClear();
     setTrading([]);
 });
@@ -151,6 +157,16 @@ describe('mergeHoldings／holdingTagParts', () => {
 });
 
 describe('HoldingsList', () => {
+    it('可見列只訂成交（同自選列），不訂用不到的五檔', async () => {
+        m.visible = true;
+        setTrading([stock('2330', 2000)]);
+        await act(async () => {
+            view = create(createElement(HoldingsList, { metric: 'pct', onOpen }), { createNodeMock: () => ({ getAttribute: () => null, dataset: {} }) });
+        });
+        expect(m.useTickQuote).toHaveBeenCalledWith('2330');
+        expect(m.useQuote).not.toHaveBeenCalled();
+    });
+
     it('讀取中 Skeleton；沒有持倉 EmptyState；持倉出現、增減時動態更新（順序＝第一次出現）', async () => {
         setTrading([], query({ updatedAt: null }));
         await render();

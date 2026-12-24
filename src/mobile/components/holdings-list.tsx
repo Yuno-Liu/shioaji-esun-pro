@@ -23,13 +23,14 @@
 //   只有股價類排序開啟（或選擇、按［⟳］）時的批次快照 POST 1 個（≤500 檔一批；5 秒內沿用）；持倉順序與股票代號 0 個。
 
 import { memo, useCallback, useEffect, useMemo, useReducer, useState } from 'react';
-import { useQuote, type PriceQuoteState } from '../../hooks/use-stream';
+import type { PriceQuoteState } from '../../hooks/use-stream';
 import { getCachedContract, useContract } from '../../lib/contracts-cache';
 import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
 import { useTradingState } from '../../lib/trading-state';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
 import type { AccountedPosition } from '../../lib/types/portfolio';
+import { useTickQuote } from '../hooks/use-paced-quote';
 import { navigate } from '../lib/hash-router';
 import { openTicket } from '../lib/mobile-store';
 import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
@@ -101,7 +102,7 @@ const holdingsSig = (positions: readonly AccountedPosition[]) =>
 
 /** 只在列可見時掛載：訂閱行情交給列（同自選的 WatchQuoteProbe） */
 function HoldingQuoteProbe({ code, onQuote }: { code: string; onQuote: (q: PriceQuoteState | undefined) => void }) {
-    const quote = useQuote(code, { narrow: true });
+    const quote = useTickQuote(code);
     useEffect(() => { onQuote(quote); }, [quote, onQuote]);
     return null;
 }
