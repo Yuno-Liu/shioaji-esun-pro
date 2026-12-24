@@ -29,7 +29,7 @@
 //   現股多單＝Buy＋Cash；融資多單＝Buy＋MarginTrading；融券空單＝Sell＋ShortSelling（信用一律整張）；
 //   現股空單（當沖先賣）＝Sell＋Cash＋daytradeShort，只在 contract.day_trade==='Yes' 時可用，否則停用並說明。
 //   下單面板以「目前選取的帳戶」下單，持倉帳戶不同時先確認切換帳戶；面板內仍需預覽並滑動確認才會送出。
-// - 看圖：navigate({ name: 'trade', code })。
+// - 看圖：navigate({ name: 'trade', code })，並記下畫面順序供交易頁的上一檔／下一檔（lib/symbol-list.ts）。
 // - 版面（設計規格 §7.7，流程與 testid 不變）：分組型頁面；PageHeader「持倉」＋遮蔽金額鍵＋⟳；Segmented 市場、PopUpButton 帳戶與排序；
 //   對帳／連線說明用 InlineNote；依帳戶分組（footnote 組標頭＋GroupedSection）；每筆：代碼名稱、條件小膠囊、
 //   「多／空 N 張」實心膠囊、損益 numMd；均價、現價、報酬率／昨餘、成本、市值 numSm；損益條 scaleX（中線為 0）；
@@ -126,6 +126,7 @@ import { getMobileUi, openTicket, type TicketCond, type TicketLot } from '../lib
 import { readPositionsView, writePositionsView, type PositionsView } from '../lib/positions-view';
 import { assertStillClosable, closeActionText, closeGateProblem, closePlanFor, CLOSE_TEXT, executeClose, positionKey, type ClosePlan } from '../lib/position-close';
 import { getResumeGate } from '../lib/resume-gate-runtime';
+import { rememberSymbolList } from '../lib/symbol-list';
 import { orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
 import { holdUntilOrdersRead } from '../lib/unsettled';
 import * as controls from '../styles/controls.css';
@@ -434,6 +435,7 @@ interface RowProps {
     onAddOn: (contract: ContractInfo | undefined) => void;
     onToggleDetail: () => void;
     onOpenPnl: () => void;
+    onChart: () => void;
     /** 精簡列展開時：嵌在精簡列的 li 內（div＋id，供 aria-controls），不重複第一行（代碼、條件、多空數量、損益已在精簡列） */
     embeddedId?: string;
     /** 選取模式（多選市價出清）；一般模式為 null／undefined。嵌入的詳細卡片不使用 */
@@ -511,7 +513,7 @@ function pnlSrLabel(rp: RowPnl): string {
     return d !== undefined && d < 1 ? `淨損益（含手續費 ${discountText(d)} 折、證交稅）` : '淨損益（含手續費、證交稅）';
 }
 
-function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsPnl, ydNotice, expanded, rp, day, onClose, onAddOn, onToggleDetail, onOpenPnl, embeddedId, select, onToggleSelect }: RowProps) {
+function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsPnl, ydNotice, expanded, rp, day, onClose, onAddOn, onToggleDetail, onOpenPnl, onChart, embeddedId, select, onToggleSelect }: RowProps) {
     const contract = useContract(p.code);
     const long = p.direction === 'Buy';
     const stock = isStockPosition(p);
@@ -637,7 +639,7 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                 <button type='button' className={styles.action.close} disabled={closeDisabled} onClick={onClose} data-testid='position-close'>平倉</button>
                 <button type='button' className={styles.action.addOn} disabled={addOnReason !== null} onClick={() => onAddOn(contract)} data-testid='position-add'>加碼</button>
                 <CondPositionButton p={p} contract={contract} className={styles.action.addOn} />
-                <button type='button' className={styles.action.chart} onClick={() => navigate({ name: 'trade', code: p.code })} data-testid='position-chart'>
+                <button type='button' className={styles.action.chart} onClick={onChart} data-testid='position-chart'>
                     看圖
                     <ChevronRight className={styles.actionIcon} aria-hidden='true' focusable='false' />
                 </button>
@@ -1324,14 +1326,21 @@ export function PositionsPage() {
         if (!batchRunning) setBatch(null);
     };
 
+    // 看圖：把畫面上的順序（篩選、排序、依帳戶分組後）交給交易頁的上一檔／下一檔
+    const openChart = (code: string) => {
+        rememberSymbolList('持倉', groups.flatMap(g => g.rows).map(p => ({ key: p.code, name: getCachedContract(p.code)?.name })), code);
+        navigate({ name: 'trade', code });
+    };
+
     // ---- 列的動作（memo 列用）：穩定的轉接函式，每次呼叫都轉給最新一次提交的處理函式 ----
-    const latestRowHandlers = useRef({ openClose, onAddOn, toggleDetail, toggleTwDetail, toggleCompact, toggleSelect });
+    const latestRowHandlers = useRef({ openClose, onAddOn, openChart, toggleDetail, toggleTwDetail, toggleCompact, toggleSelect });
     useLayoutEffect(() => {
-        latestRowHandlers.current = { openClose, onAddOn, toggleDetail, toggleTwDetail, toggleCompact, toggleSelect };
+        latestRowHandlers.current = { openClose, onAddOn, openChart, toggleDetail, toggleTwDetail, toggleCompact, toggleSelect };
     });
     const rowActions = useMemo(() => ({
         close: (p: AccountedPosition) => latestRowHandlers.current.openClose(p),
         addOn: (p: AccountedPosition, contract: ContractInfo | undefined) => latestRowHandlers.current.onAddOn(p, contract),
+        chart: (code: string) => latestRowHandlers.current.openChart(code),
         toggleDetail: (key: string) => latestRowHandlers.current.toggleDetail(key),
         toggleTwDetail: (key: string) => latestRowHandlers.current.toggleTwDetail(key),
         toggleCompact: (key: string) => latestRowHandlers.current.toggleCompact(key),
@@ -1529,6 +1538,7 @@ export function PositionsPage() {
                                     onAddOn: (contract) => rowActions.addOn(p, contract),
                                     onToggleDetail: tw ? () => rowActions.toggleTwDetail(key) : () => rowActions.toggleDetail(key),
                                     onOpenPnl: () => setPnlKey(key),
+                                    onChart: () => rowActions.chart(p.code),
                                 };
                                 // 選取模式：每列勾選鍵（不可列入時停用並顯示原因）
                                 const select: RowSelect | null = selecting ? { checked: selected.has(key), reason: selectReasonOf(p) } : null;

@@ -145,6 +145,7 @@ import {
     WatchlistPage,
     WatchQuoteProbe,
 } from './watchlist-page';
+import { symbolListFor } from '../lib/symbol-list';
 
 // ---- 假的 IntersectionObserver：測試手動決定哪些元素可見 ----
 type Entry = { target: object; isIntersecting: boolean };
@@ -408,6 +409,16 @@ describe('WatchlistPage interactions', () => {
         await render();
         await act(async () => { rowButton('2317').props.onClick(); });
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2317' });
+    });
+
+    it('點列時把畫面上的順序交給上一檔／下一檔；從搜尋開啟不記', async () => {
+        await render();
+        const order = view!.root.findAll(n => n.type === 'li' && typeof n.props['data-code'] === 'string').map(n => n.props['data-code'] as string);
+        await act(async () => { rowButton('2454').props.onClick(); });
+        const list = symbolListFor('2454')!;
+        expect(list.title).toMatch(/^自選「.+」$/);
+        expect(list.entries.map(e => e.key)).toEqual(order);
+        expect(order.length).toBeGreaterThan(2);
     });
 
     it('long press opens actions instead of navigating; remove needs a second tap', async () => {

@@ -39,6 +39,7 @@ import type { LimitState } from '../lib/limit-hit';
 import { openTicket } from '../lib/mobile-store';
 import { requestSparkContract } from '../lib/ranking-spark-contracts';
 import { usePunishedCodes, usePunishedListLoaded } from '../lib/regulatory-punish';
+import { rememberSymbolList } from '../lib/symbol-list';
 import { taipeiClock } from '../lib/taipei-clock';
 import { focusRing, pressable } from '../styles/primitives.css';
 import * as styles from '../styles/watchlist.css';
@@ -385,6 +386,14 @@ export function RankingList({ watchedCodes, canAdd, onAdd, onOpen }: RankingList
         [items, filters, punished, punishLoaded],
     );
     const hidden = items ? items.length - shown.length : 0;
+    // 點列時把畫面上的順序（含篩選）交給交易頁的上一檔／下一檔
+    const viewRef = useRef({ label: def.label, shown });
+    viewRef.current = { label: def.label, shown };
+    const open = useCallback((code: string) => {
+        const v = viewRef.current;
+        rememberSymbolList(`排行「${v.label}」`, v.shown.map(({ item }) => ({ key: item.code, name: item.name })), code);
+        onOpen(code);
+    }, [onOpen]);
 
     return (
         <div data-testid='ranking'>
@@ -490,7 +499,7 @@ export function RankingList({ watchedCodes, canAdd, onAdd, onOpen }: RankingList
                             watched={watchedCodes.has(item.code)}
                             canAdd={canAdd && adding === null}
                             adding={adding === item.code}
-                            onOpen={onOpen}
+                            onOpen={open}
                             onAdd={add}
                         />
                     ))}

@@ -17,13 +17,14 @@
 // 點列只呼叫 navigate({ name: 'trade', code })：沒有下單鍵、不呼叫 openTicket／openOrderAction（§10 S1）；沒有聲音或震動。
 
 import { Activity } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { getMarketPulseSnapshot, retainMarketPulseStreams, subscribeMarketPulse } from '../../../lib/market-pulse';
 import { subscribeEtfNames } from '../../../lib/etf-runtime-catalog';
 import { ensureEquityNamesFresh, subscribeEquityNames } from '../../../lib/stock-runtime-catalog';
 import type { ScannerSignalEvent } from '../../../lib/types/market';
 import { instrumentText, useVisibleRowName } from '../../lib/contract-names';
 import { navigate } from '../../lib/hash-router';
+import { rememberSymbolList } from '../../lib/symbol-list';
 import * as ms from '../../styles/market-signals.css';
 import { Chip } from '../../ui/chip';
 import { EmptyState } from '../../ui/empty-state';
@@ -123,10 +124,11 @@ interface SignalRowProps {
     /** 記憶體中的名稱（signalName）：由父層讀取後傳入，名稱目錄更新時只有名稱改變的列重繪 */
     knownName: string | null | undefined;
     tracker: VisibilityTracker | null;
+    onOpen: (code: string) => void;
 }
 
 // memo：清單每 500ms 重算一次，訊號物件不變的列不重繪
-const SignalRow = memo(function SignalRow({ signal, fallbackVisible, knownName, tracker }: SignalRowProps) {
+const SignalRow = memo(function SignalRow({ signal, fallbackVisible, knownName, tracker, onOpen }: SignalRowProps) {
     const code = signal.quote.code;
     const ref = useRef<HTMLButtonElement | null>(null);
     // 記憶體中的名稱優先；沒有時只為可見列向永豐查一次合約（lib/contract-names）
@@ -148,7 +150,7 @@ const SignalRow = memo(function SignalRow({ signal, fallbackVisible, knownName, 
         '開啟交易頁',
     ].filter(Boolean).join('，');
     return (
-        <button ref={ref} type='button' className={ms.row} aria-label={aria} data-testid='signal-row' data-code={code} onClick={() => navigate({ name: 'trade', code })}>
+        <button ref={ref} type='button' className={ms.row} aria-label={aria} data-testid='signal-row' data-code={code} onClick={() => onOpen(code)}>
             <span className={ms.rowTop}>
                 <span className={ms.rowTitle}>
                     <span className={ms.rowName} data-testid='signal-row-name'>{name ?? code}</span>
@@ -193,6 +195,13 @@ export function MarketSignals() {
     // lib 的 signals 陣列原地變動：以 version 為重算訊號（namesVersion 讓名稱到達時重繪列）
     // eslint-disable-next-line react-hooks/exhaustive-deps
     const rows = useMemo(() => visibleSignals(getMarketPulseSnapshot().signals, filters), [version, filters, namesVersion]);
+    // 點列時把當下的順序（新的在上、同一檔只留一次）交給交易頁的上一檔／下一檔；之後進來的訊號不影響
+    const rowsRef = useRef(rows);
+    rowsRef.current = rows;
+    const open = useCallback((code: string) => {
+        rememberSymbolList('盤中異動', rowsRef.current.map(s => ({ key: s.quote.code, name: signalName(s.quote.code, s.exchange) ?? undefined })), code);
+        navigate({ name: 'trade', code });
+    }, []);
     const gap = getMarketPulseSnapshot().gap;
     const tracker = useVisibilityTracker();
 
@@ -211,6 +220,7 @@ export function MarketSignals() {
                         fallbackVisible={i < FALLBACK_VISIBLE_ROWS}
                         knownName={signalName(signal.quote.code, signal.exchange)}
                         tracker={tracker}
+                        onOpen={open}
                     />
                 ))}
             </GroupedSection>

@@ -13,13 +13,14 @@
 // 點列：只關閉面板並 navigate 到交易頁；沒有下單、改單、刪單入口（§10 S1）。
 
 import { useEffect, useRef, useState } from 'react';
-import { useContract } from '../../../lib/contracts-cache';
+import { getCachedContract, useContract } from '../../../lib/contracts-cache';
 import { getIcBootstrapStatus, getIcState, getIcSubError, projectionKey, retainIndexComponents } from '../../../lib/index-components';
 import { IC_INDICES, type IcIndexCode } from '../../../lib/sector-flow-ic';
 import type { IcProjection, IcRankingEntry } from '../../../lib/types/market';
 import { fmtPct, fmtPrice } from '../../../lib/utils/format';
 import { instrumentText, useVisibleRowName } from '../../lib/contract-names';
 import { quoteLimit, type LimitState } from '../../lib/limit-hit';
+import { rememberSymbolList } from '../../lib/symbol-list';
 import * as s from '../../styles/sector.css';
 import { limitPrice } from '../../styles/watchlist.css';
 import { GroupedSection } from '../../ui/grouped';
@@ -108,12 +109,14 @@ export interface SectorMembersProps {
     group: string;
     /** 產業頁正在 retain（不在建底錯誤冷卻中）；false 時不 retain、只顯示已快取的列 */
     enabled: boolean;
+    /** 產業名稱（交易頁上一檔／下一檔的清單名稱） */
+    name: string;
     /** 點列：呼叫端關閉面板並開交易頁 */
     onPick(code: string): void;
 }
 
 /** 成分股清單；資料由父層每秒重繪時直接讀 index_components store（不另掛監聽） */
-export function SectorMembers({ index, group, enabled, onPick }: SectorMembersProps) {
+export function SectorMembers({ index, group, name, enabled, onPick }: SectorMembersProps) {
     useSectorMembersRetain(index, group, enabled);
     const [sort, setSort] = useState<MemberSort>('amount');
     const tracker = useVisibilityTracker();
@@ -123,10 +126,16 @@ export function SectorMembers({ index, group, enabled, onPick }: SectorMembersPr
     const subError = getIcSubError(index, key);
     const bootstrap = getIcBootstrapStatus(index).status;
 
+    // 點列時把畫面上的順序交給交易頁的上一檔／下一檔
+    const pick = (code: string) => {
+        rememberSymbolList(`產業「${name}」`, entries.map(e => ({ key: e.code, name: getCachedContract(e.code)?.name })), code);
+        onPick(code);
+    };
+
     let body;
     if (entries.length > 0) {
         body = entries.map((entry, i) => (
-            <MemberRow key={entry.code} entry={entry} index={i} tracker={tracker} sim={state?.simtrade === true} onPick={onPick} />
+            <MemberRow key={entry.code} entry={entry} index={i} tracker={tracker} sim={state?.simtrade === true} onPick={pick} />
         ));
     } else {
         const text = subError

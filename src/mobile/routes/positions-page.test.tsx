@@ -188,6 +188,7 @@ import { addOnBlockReason, addOnPlanFor, batchGateProblem, batchLegs, batchSelec
 import { CLOSE_TEXT } from '../lib/position-close';
 import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { beginOrderDispatch, ENV_SWITCH_NOT_SENT, orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
+import { symbolListFor } from '../lib/symbol-list';
 
 const stockAcc = { account_type: 'S', broker_id: '9A95', account_id: '1234567', person_id: 'A', signed: true, username: '' };
 const stockAcc2 = { account_type: 'S', broker_id: 'ESUN1', account_id: '7777777', person_id: 'A', signed: true, username: '' };
@@ -515,6 +516,10 @@ describe('PositionsPage 顯示', () => {
         await render();
         await click(inRow('TXFL6', 'position-chart'));
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: 'TXFL6' });
+        // 上一檔／下一檔照畫面上的列（同一檔只留一次）
+        const shown = view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === 'position-row').map(n => n.props['data-code'] as string);
+        expect(symbolListFor('TXFL6')?.title).toBe('持倉');
+        expect(symbolListFor('TXFL6')?.entries.map(e => e.key)).toEqual([...new Set(shown)]);
     });
 });
 

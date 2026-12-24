@@ -19,7 +19,7 @@
 // - 排序：components/watch-sort.tsx（固定清單預設股票代號：標的代號、一般在小型前）。
 
 import { ChevronsUpDown } from 'lucide-react';
-import { createContext, memo, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { PriceQuoteState } from '../../hooks/use-stream';
 import { getCachedContract, primeContract } from '../../lib/contracts-cache';
 import { retainQuote } from '../../lib/quote-ownership';
@@ -28,6 +28,7 @@ import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
 import { FUTURES_LISTS, loadFuturesLists, msToTaipeiMidnight, peekFuturesLists, taipeiDate, type FuturesListId, type FuturesLists, type FuturesRow } from '../lib/futures-lists';
 import { openTicket } from '../lib/mobile-store';
+import { rememberSymbolList } from '../lib/symbol-list';
 import { fill, focusRing, pressable } from '../styles/primitives.css';
 import * as sortStyles from '../styles/watch-sort.css';
 import * as styles from '../styles/watchlist.css';
@@ -266,7 +267,14 @@ function FuturesRows({ listId, label, rows, metric, onCycleMetric, onOpen }: Omi
     const shown = useMemo(() => (order ? order.flatMap(c => byCode.get(c) ?? []) : rows), [order, byCode, rows]);
     const [actionCode, setActionCode] = useState<string | null>(null);
 
-    const open = useCallback((code: string) => { primeRow(contracts, code); onOpen(code); }, [contracts, onOpen]);
+    // 點列時把畫面上的順序交給交易頁的上一檔／下一檔
+    const shownRef = useRef(shown);
+    shownRef.current = shown;
+    const open = useCallback((code: string) => {
+        primeRow(contracts, code);
+        rememberSymbolList(label, shownRef.current.map(r => ({ key: r.code, name: r.contract.name })), code);
+        onOpen(code);
+    }, [contracts, label, onOpen]);
     const ticket = useCallback((code: string, action?: 'Buy' | 'Sell') => {
         primeRow(contracts, code);
         openTicket(action ? { code, action, source: 'other' } : { code, source: 'other' });

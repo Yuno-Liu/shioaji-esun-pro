@@ -424,6 +424,20 @@ describe('清單', () => {
 });
 
 describe('S1：只導覽，不下單', () => {
+    it('點列時把當下的順序（同一檔只留一次）交給上一檔／下一檔；之後進來的訊號不影響', async () => {
+        await mount();
+        await emit(scanner('2330'));
+        await emit(scanner('2603'));
+        await emit(scanner('2330', { rule: 'bid_price_surge' }));
+        await act(async () => { byTestId('signal-row').find(r => r.props['data-code'] === '2603')!.props.onClick(); });
+        const { symbolListFor } = await import('../../lib/symbol-list');
+        const keys = () => symbolListFor('2603')?.entries.map(e => e.key);
+        expect(symbolListFor('2603')?.title).toBe('盤中異動');
+        expect(keys()).toEqual(['2330', '2603']);
+        await emit(scanner('2454'));
+        expect(keys()).toEqual(['2330', '2603']);
+    });
+
     it('按遍所有按鈕（篩選、重試、訊號列）：openTicket／openOrderAction 與 lib 送單、改單、刪單 0 次；點列只 navigate 到交易頁', async () => {
         m.post.mockImplementation(async (_path: string, body: { exchange?: string }) =>
             (body?.exchange === 'OTC' ? { success: false, message: 'x' } : { success: true, message: '' }));

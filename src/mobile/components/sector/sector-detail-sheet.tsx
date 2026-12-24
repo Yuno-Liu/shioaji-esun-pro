@@ -95,6 +95,7 @@ export function SectorDetailSheet({ row, rows, market, status, weight, dataTime,
                     <SectorMembers
                         index={MARKET_INDEX[market]}
                         group={row.category}
+                        name={row.name}
                         enabled={live}
                         onPick={code => {
                             onClose();

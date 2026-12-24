@@ -712,7 +712,11 @@ describe('說明面板：成分股（群組內成交值排行）', () => {
         await mount();
         await openSemi();
         await settle();
+        const { symbolListFor } = await import('../lib/symbol-list');
+        const order = byTestId('sector-member').map(r => r.props['data-code'] as string);
         await act(async () => member('2454').props.onClick());
+        expect(symbolListFor('2454')?.title).toMatch(/^產業「.+」$/);
+        expect(symbolListFor('2454')?.entries.map(e => e.key)).toEqual(order);
         await settle();
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2454' });
         expect(byTestId('sector-member')).toHaveLength(0);
