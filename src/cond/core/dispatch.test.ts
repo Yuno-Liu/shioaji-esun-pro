@@ -102,13 +102,13 @@ describe('送出前的閘門：任一不符都不產生送單', () => {
         b.w.expectReplayEqual();
     });
 
-    it('進場讀不到委託或庫存：先問', () => {
-        for (const patch of [{ orders: null }, { positions: null }]) {
+    it('進場讀不到委託：先問；用不到庫存，讀不到照送', () => {
+        for (const [patch, sent] of [[{ orders: null }, 0], [{ positions: null }, 1]] as const) {
             const w = new World();
             const id = w.armEntry([stop()]);
             w.trade(95);
-            expect(w.prepare(id, patch)).toEqual([]);
-            expect(w.plan(id).status).toBe('needsConfirm');
+            expect(w.prepare(id, patch)).toHaveLength(sent);
+            expect(w.plan(id).status).toBe(sent ? 'firing' : 'needsConfirm');
         }
     });
 

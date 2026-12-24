@@ -52,6 +52,8 @@ export interface PrepareFacts {
     /** null＝這次沒有讀到：出場用最近一次的資料，進場轉 needsConfirm */
     orders: OrderRow[] | null;
     positions: PositionSnapshot[] | null;
+    /** 剛讀到庫存突然變成 0、還沒再讀一次確認：手上較早的庫存也不可拿來賣 */
+    positionDoubtful?: boolean;
     /** 每個 leg 用一個；伺服器保證沒有用過 */
     tags: string[];
     /** 使用者確認後送出時帶入；價格超出 priceRange 就不送 */

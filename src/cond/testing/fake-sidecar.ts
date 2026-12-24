@@ -66,6 +66,10 @@ export class FakeSidecar {
     /** 在回應前同步執行，用來製造競態 */
     onRequest: (path: string, body: Json) => void = () => undefined;
     held = 0;
+    /** 回應前再等一下（用測試時鐘製造回得慢的端點） */
+    delay: (path: string, body: Json) => Promise<void> | undefined = () => undefined;
+    /** 委託清單的內容是收到查詢當下的，不是回覆當下的 */
+    listAtStart = false;
 
     private readonly holds = new Map<string, { promise: Promise<void>; release: () => void }>();
     private readonly streams = new Set<ServerResponse>();
@@ -197,12 +201,14 @@ export class FakeSidecar {
         this.requests.push({ method: req.method ?? '', path, body });
         this.onRequest(path, body);
         if (path === '/api/v1/stream/data') { this.stream(res); return; }
+        const listed = this.listAtStart && path === '/api/v1/order/trades' ? structuredClone(this.trades) : null;
         const hold = this.holds.get(path);
         if (hold) {
             this.held += 1;
             await hold.promise;
             this.held -= 1;
         }
+        await this.delay(path, body);
         const json = (value: unknown, status = 200) => {
             const out = JSON.stringify(value);
             res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(out) });
@@ -251,7 +257,7 @@ export class FakeSidecar {
             case '/api/v1/portfolio/position_unit': return json(this.positions);
             case '/api/v1/order/trades':
                 if (body.refresh === true) this.cachedTrades = null;
-                return json(this.cachedTrades ?? this.trades);
+                return json(listed ?? this.cachedTrades ?? this.trades);
             case '/api/v1/order/place_order': return this.placeOrder(body, res, json);
             case '/api/v1/order/cancel_order': return this.cancelOrder(String(body.trade_id), json);
             default: return json({ message: 'not found' }, 404);

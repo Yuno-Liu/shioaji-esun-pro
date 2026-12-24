@@ -1,3 +1,4 @@
+import { POSITION_WAIT_MS } from './dispatch';
 import { describe, expect, it } from 'vitest';
 import { core } from './index';
 import { at, leaf, NEXT_DAY, POSITION, World } from './test-kit';
@@ -175,11 +176,38 @@ describe('保留帳', () => {
         expect(avail(w).oddShares).toBe(500);
     });
 
+    it('觸發前讀到的 0 不可結束停損；觸發後才讀到 0 才結束', () => {
+        const w = new World();
+        const id = w.arm([stop()]);
+        w.positions(0);
+        w.now += 5_000;
+        w.trade(95);
+        expect(w.prepare(id, { positions: null })).toEqual([]);
+        expect(w.plan(id).status).toBe('armed');
+        w.now += 1_000;
+        expect(w.prepare(id, { positions: w.snapshot(0) })).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'done', reason: 'noPosition' });
+    });
+
+    it('庫存突然變 0 還沒確認：不可用較早的庫存送出，等不到就先問', () => {
+        const w = new World();
+        const id = w.arm([stop()]);
+        w.trade(95);
+        expect(w.prepare(id, { positions: null, positionDoubtful: true })).toEqual([]);
+        expect(w.plan(id).status).toBe('armed');
+        w.now += POSITION_WAIT_MS;
+        expect(w.prepare(id, { positions: null, positionDoubtful: true })).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
+    });
+
     it('讀不到庫存：先問，不結束', () => {
         const w = new World();
         const id = w.arm([stop()]);
         w.state = { ...w.state, runtime: { ...w.state.runtime, positions: {} } };
         w.trade(95);
+        expect(w.prepare(id, { positions: [] })).toEqual([]);
+        expect(w.plan(id).status).toBe('armed');
+        w.now += POSITION_WAIT_MS;
         expect(w.prepare(id, { positions: [] })).toEqual([]);
         expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
         expect(avail(w)).toMatchObject({ held: null, available: null });
@@ -191,6 +219,8 @@ describe('保留帳', () => {
         w.state = { ...w.state, runtime: { ...w.state.runtime, positions: Object.fromEntries(Object.keys(w.state.runtime.positions).map(k => [k, w.snapshot(5000, old)[0]!])) } };
         const id = w.arm([stop()]);
         w.trade(95);
+        expect(w.prepare(id, { positions: [] })).toEqual([]);
+        w.now += POSITION_WAIT_MS;
         expect(w.prepare(id, { positions: [] })).toEqual([]);
         expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
         const fresh = new World();

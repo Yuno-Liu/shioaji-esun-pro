@@ -147,14 +147,12 @@ describe('鎖單只在剛鎖上時全部暫停', () => {
 });
 
 describe('讀不到委託清單', () => {
-    it('進場：先問 ordersUnreadable；庫存讀不到維持 positionUnknown', () => {
-        for (const [patch, reason] of [[{ orders: null }, 'ordersUnreadable'], [{ positions: null }, 'positionUnknown']] as const) {
-            const w = new World();
-            const id = w.armEntry([stop()]);
-            w.trade(95);
-            expect(w.prepare(id, patch)).toEqual([]);
-            expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason });
-        }
+    it('進場：先問 ordersUnreadable', () => {
+        const w = new World();
+        const id = w.armEntry([stop()]);
+        w.trade(95);
+        expect(w.prepare(id, { orders: null })).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'ordersUnreadable' });
     });
 });
 

@@ -1,3 +1,4 @@
+import { POSITION_WAIT_MS } from './dispatch';
 import { describe, expect, it } from 'vitest';
 import type { GapKind } from './model';
 import { at, leaf, prepares, World } from './test-kit';
@@ -108,6 +109,14 @@ describe('缺口後第一筆成交', () => {
     });
 });
 
+/** 一直讀不到：等到期限後才轉成先問 */
+const waitedOut = (w: World, id: string) => {
+    expect(w.plan(id).status).toBe('armed');
+    w.now += POSITION_WAIT_MS;
+    expect(w.prepare(id, { positions: null })).toEqual([]);
+    return w.plan(id);
+};
+
 describe('缺口後自動出場的資料要求', () => {
     it('庫存必須在缺口結束後才開始查詢，讀不到就先問', () => {
         for (const [startedAt, ok] of [[-1, false], [1, true]] as const) {
@@ -115,11 +124,21 @@ describe('缺口後自動出場的資料要求', () => {
             const end = w.now - 500;
             const keys = w.prepare(id, { positions: w.snapshot(10_000, end + startedAt) });
             expect(keys.length > 0).toBe(ok);
-            if (!ok) expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
+            if (!ok) expect(waitedOut(w, id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
         }
         const { w, id } = through('stream', 30, 94);
         expect(w.prepare(id, { positions: null })).toEqual([]);
-        expect(w.plan(id).reason).toBe('positionUnknown');
+        expect(waitedOut(w, id).reason).toBe('positionUnknown');
+    });
+
+    it('庫存晚幾秒才讀到：留在觸發流程，讀到缺口之後的就送一次', () => {
+        const { w, id } = through('stream', 30, 94);
+        expect(w.prepare(id, { positions: null })).toEqual([]);
+        expect(w.plan(id)).toMatchObject({ status: 'armed', reason: null });
+        w.now += 8_000;
+        expect(w.prepare(id, { positions: w.snapshot(10_000) })).toHaveLength(1);
+        expect(w.prepare(id)).toEqual([]);
+        w.expectReplayEqual();
     });
 
     it('沒有缺口時，出場可用最近一次的庫存與委託', () => {
