@@ -352,3 +352,23 @@ it('盤中零股：離開後再回來，舊的零股成交不當零股價；新�
     await wait(200);
     expect(shown()).toMatchObject({ last: 104.5, source: 'trade' });
 });
+
+it('中斷前要的快照晚到：不蓋掉中斷後重讀的，再開面板不用重讀', async () => {
+    await comeBack();
+    const answers: ((list: Snapshot[]) => void)[] = [];
+    m.snapshots.mockImplementation(() => new Promise(resolve => { answers.push(resolve); }));
+    await open();
+    await wait(0);
+    FakeEventSource.last.onerror!(); // 面板還開著
+    await wait(5_000);
+    await act(async () => { FakeEventSource.last.onopen!(); });
+    await wait(200);
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1]!([snap(105)]); });
+    await act(async () => { answers[0]!([snap(90)]); });
+    await act(async () => { root!.unmount(); });
+    await open();
+    await wait(0);
+    expect(shown()).toEqual({ last: 105, source: 'snapshot', field: '105' });
+    expect(answers).toHaveLength(2);
+});

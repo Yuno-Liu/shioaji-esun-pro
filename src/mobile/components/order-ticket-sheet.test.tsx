@@ -737,6 +737,30 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         expect(m.submit).toHaveBeenCalledTimes(1);
     });
 
+    it.each(['MKT', 'LMT'])('等最新價時預覽 %s 後取消：確認中不改價；市價取消後才帶入，限價取消後不改', async type => {
+        let cancel!: () => void;
+        m.submit.mockImplementation(() => new Promise((_r, reject) => { cancel = () => reject(new OrderConfirmCancelled()); }));
+        h.quote = undefined;
+        h.snapshotLoading = type === 'MKT';
+        await open({ code: '2330', action: 'Buy' });
+        await choosePriceType(type);
+        await act(async () => { void preview().props.onClick(); });
+        expect(m.submit).toHaveBeenCalledOnce();
+        const before = type === 'MKT' ? '市價' : '100'; // 限價：帶入的是參考價
+        h.snapshotLoading = false;
+        h.snapshot = { code: '2330', close: 98 };
+        await rerender();
+        const shown = () => (byTestId('ticket-price')[0]?.props.value ?? '');
+        expect(shown()).toBe(before);
+        h.snapshot = { code: '2330', close: 97 };
+        await rerender();
+        expect(shown()).toBe(before);
+        await act(async () => { cancel(); });
+        await choosePriceType('LMT');
+        expect(shown()).toBe(type === 'MKT' ? '97' : '100'); // 用取消當時的，不是確認中先帶的
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+    });
+
     it('while sending: preview disabled, no duplicate submit, sheet not dismissible', async () => {
         let resolve!: (v: unknown) => void;
         m.submit.mockImplementation(() => new Promise(r => { resolve = r; }));
@@ -1055,6 +1079,35 @@ describe('OrderTicketSheet — 盤中零股絕不以整股價格帶入（T1、#2
         expect(priceInput().props.value).toBe('');
         await click('整股');
         expect(priceInput().props.value).toBe('101');
+    });
+
+    it('等最新價時切到盤中零股：加減鍵從平盤起算；切回整股照樣等', async () => {
+        h.quote = undefined;
+        h.oddQuote = undefined;
+        h.snapshotLoading = true;
+        await open({ code: '2330', action: 'Buy' });
+        await click('零股');
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+        await click('整股');
+        expect(text(one('ticket-price-awaiting'))).toContain('正在取得最新價');
+        await click('零股');
+        await act(async () => { root().findAll(n => n.type === Stepper && n.props.testId === 'ticket-price')[0]!.props.onStep(1); });
+        expect(priceInput().props.value).toBe('100');
+    });
+
+    it.each(['從盤中零股開啟', '自動帶入的價被清空'])('%s，切回整股：先等最新價，等不到帶參考價', async how => {
+        h.quote = undefined;
+        h.oddQuote = undefined;
+        if (how === '從盤中零股開啟') await open({ code: '2330', action: 'Buy', lot: 'IntradayOdd' });
+        else { await open({ code: '2330', action: 'Buy' }); await click('零股'); }
+        h.snapshotLoading = true;
+        await click('整股');
+        expect(priceInput().props.value).toBe('');
+        expect(text(one('ticket-price-awaiting'))).toContain('正在取得最新價');
+        h.snapshotLoading = false;
+        await rerender();
+        expect(priceInput().props.value).toBe('100');
+        expect(text(one('ticket-price-source'))).toContain('參考價');
     });
 
     it('帶入盤中零股開啟：不以整股成交帶價', async () => {

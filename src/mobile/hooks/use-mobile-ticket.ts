@@ -586,11 +586,9 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     // 上一個時段的價、又還不知道這個時段開了沒（行情可能還沒到）：先不帶入，等 SESSION_PROOF_WAIT_MS 再決定
     const lotUnproven = usePendingProof(lot.unproven, opened);
     const lotPending = lotUnproven || snapshotLoading;
-    // 價格欄留空等最新價（使用者動過價格、或帶入之後就不再是）；帶價開啟、盤中零股不等
-    const [awaiting, setAwaiting] = useState(() => snapshotLoading && positivePrice(ticket.price) === null && (isFutures || ticket.lot !== 'IntradayOdd'));
-    const [initialPrice] = useState(() => (awaiting ? null : lotPending
-        ? openingTicketPrice(ticket, isFutures, null, null, contract)
-        : openingTicketPrice(ticket, isFutures, commonTrade, lot.snapshot, contract)));
+    // 價格欄空著、等整股價帶入（使用者動過價格、或帶入之後就不再是）。盤中零股不帶整股價（#204），切回整股時才帶
+    const [awaiting, setAwaiting] = useState(() => positivePrice(ticket.price) === null && (lotPending || (!isFutures && ticket.lot === 'IntradayOdd')));
+    const [initialPrice] = useState(() => (awaiting ? null : openingTicketPrice(ticket, isFutures, commonTrade, lot.snapshot, contract)));
     const [fields, setFields] = useState<TicketFields>(() => initialTicketFields(ticket, contract, initialPrice?.price ?? null));
     /** 價格欄自動帶入的來源；使用者動過價格後為 null */
     const [priceSource, setPriceSource] = useState<PriceSource | null>(() => initialPrice?.source ?? null);
@@ -621,13 +619,13 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     // 退路帶入的上一時段的價（previous）不算補帶過：本時段的行情到達後仍要更正
     const seeded = useRef(initialPrice !== null && initialPrice.source !== 'reference');
     const busyRef = useRef(false);
+    const [busy, setBusy] = useState(false);
     const better = lotPending ? null : marketPrice(commonTrade, lot.snapshot);
     const betterPrice = better?.price ?? null;
     const betterSource: PriceSource | null = better && lot.unproven ? 'previous' : better?.source ?? null;
     const notTradedYet = lot.waiting;
     useEffect(() => {
-        if (intradayOdd || seeded.current || busyRef.current) return;
-        if (snapshotLoading) return;
+        if (intradayOdd || seeded.current || busyRef.current || lotPending) return;
         const fill = (price: number | null, source: PriceSource | null) => {
             setAwaiting(false);
             setFields(f => ({ ...f, priceText: initialPriceText(contract, price) }));
@@ -643,7 +641,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
             const reference = positivePrice(sessionReference(contract));
             fill(reference, reference === null ? null : 'reference');
         }
-    }, [betterPrice, betterSource, notTradedYet, priceSource, contract, intradayOdd, snapshotLoading, awaiting]);
+    }, [betterPrice, betterSource, notTradedYet, priceSource, contract, intradayOdd, lotPending, awaiting, busy]);
 
     const priceStale = fields.priceType === 'LMT' && fields.priceText !== '' && priceSeq !== gate.resumeSeq;
 
@@ -661,7 +659,6 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         esunSwitching: activity.envSwitch !== null,
     });
 
-    const [busy, setBusy] = useState(false);
     const [feedback, setFeedback] = useState<TicketFeedback | null>(null);
     const mounted = useRef(true);
     useEffect(() => {
@@ -704,7 +701,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     /**
      * 單位切換（使用者操作）：數量歸 1；零股強制 限價＋ROD＋現股＋不當沖（比照桌面 order-ticket.tsx:1086-1096）。
      * 切到盤中零股時，價格若仍是自動帶入（使用者沒有手動輸入或確認）就清空（比照桌面 order-ticket.tsx:258-263，
-     * 絕不以整股價格帶入零股限價，#204）；之後切回整股／盤後零股時可再補帶一次整股價。使用者自己輸入的價格保留。
+     * 絕不以整股價格帶入零股限價，#204）；之後切回整股／盤後零股時和剛開啟一樣，再帶一次整股價。使用者自己輸入的價格保留。
      */
     const setOrderLot = (orderLot: TicketLot) => {
         if (isFutures || busyRef.current || orderLot === fields.orderLot) return;
@@ -715,6 +712,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         edit(clearAuto ? { ...patch, priceText: '' } : patch);
         if (clearAuto) {
             seeded.current = false;
+            setAwaiting(true);
             setPriceSource(null);
         }
     };
@@ -742,7 +740,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         let next: number;
         if (current > 0) next = stepPrice(contract, isOnTick(contract, current) ? current : roundToTick(contract, current), steps);
         else {
-            const base = lastPrice ?? (awaiting ? null : positivePrice(sessionReference(contract))); // 還在等最新價：不用參考價起算
+            const base = lastPrice ?? (awaiting && !intradayOdd ? null : positivePrice(sessionReference(contract))); // 還在等最新價：不用參考價起算
             if (base === null) return;
             next = roundToTick(contract, base);
         }
@@ -775,8 +773,9 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         if (busyRef.current || problem || !account || !fields.action) return;
         const input = buildMobileOrderInput(contract, account, { ...fields, action: fields.action }, creditHint);
         const isContextCurrent = captureContext();
-        // 按下預覽就是認可這個價格：確認中（busyRef）與取消之後都不再自動更改
-        seeded.current = true;
+        // 限價按下預覽就是認可這個價格：確認中（busyRef）與取消之後都不再自動更改。
+        // 市價沒有用到價格欄：確認中一樣不動，取消之後照常帶入
+        if (fields.priceType === 'LMT') seeded.current = true;
         busyRef.current = true;
         setBusy(true);
         setFeedback(null);

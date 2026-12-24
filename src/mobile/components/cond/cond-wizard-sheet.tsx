@@ -111,7 +111,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
     const known = trade ?? (priced ? (priced.close > 0 ? priced.close : null) : undefined);
     const last = known ?? null;
     useEffect(() => { if (code) ensureContract(code).catch(() => undefined); }, [code]);
-    // 價格預設：合約與現價到了才帶入，已經填過的不改
+    // 價格預設：合約與現價到了才帶入，每個條件只帶一次；使用者改過（含清空）的不再帶
     useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, known, condNow())); }, [contract, known === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 可賣張數（伺服器以股計，扣掉其他在途的賣單）
@@ -164,7 +164,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
             const problem = productProblem(c);
             if (problem) { setPickProblem(problem); return; }
             // 換商品：價格要重新帶入
-            setForm(f => ({ ...f, contract: contractRefOf(c), leaves: f.leaves.map(l => ('price' in l.f ? { ...l, f: { ...l.f, price: '' } } : l)), fixed: '', min: '', max: '' }));
+            setForm(f => ({ ...f, contract: contractRefOf(c), leaves: f.leaves.map(l => ('price' in l.f ? { ...l, priced: undefined, f: { ...l.f, price: '' } } : l)), fixed: '', min: '', max: '' }));
             setChanging(false);
         }).catch(() => setPickProblem('讀不到這檔股票的資料，請稍後再試'));
     };
@@ -183,7 +183,8 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
                 if (l.id !== id) return l;
                 // 停損改停利（或反過來）：原本的價格一定不對，重新帶入
                 const flip = f.purpose === 'exit' && l.kind === 'price' && p.mode !== undefined && p.mode !== l.f.mode;
-                return { ...l, f: { ...l.f, ...p, ...(flip ? { price: '' } : {}) } };
+                const priced = flip ? undefined : p.price !== undefined ? true as const : l.priced;
+                return { ...l, priced, f: { ...l.f, ...p, ...(flip ? { price: '' } : {}) } };
             }),
         };
         return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, known, condNow()) : next;

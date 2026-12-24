@@ -36,10 +36,11 @@ export function useLiveSnapshot(contract: ContractInfo | undefined, needed: bool
         if (!fetching || !contract) return;
         let active = true;
         fetchSnapshots([contract]).then(list => {
+            if (!active) return; // 訂閱又中斷過或面板關了：不蓋掉後來讀的
             const found = list.find(s => matchesSnapshot(s, contract.code, contract.target_code));
             if (!found) throw new Error('沒有快照');
             answers.set(code, { key, snapshot: found });
-            if (active) rerender(found);
+            rerender(found);
         }).catch(() => { if (active) setFailed(`${code}|${key}`); });
         return () => { active = false; };
     }, [fetching, key, code]); // eslint-disable-line react-hooks/exhaustive-deps

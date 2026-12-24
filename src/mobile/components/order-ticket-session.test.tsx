@@ -201,7 +201,7 @@ describe('上一個時段的成交價不當現價（#674）', () => {
     it('開啟時行情還沒到：先不帶上一個時段的價；五檔到了就是等待成交', async () => {
         h.snapshot = { datetime: '2026-12-23 13:30:00', close: 105 } as never;
         await open(stock, tpe(24, 9, 0, 5));
-        expect(price()).toBe('100');
+        expect(price()).toBe('');
         h.quote = { bidask: book('24', '09:00:03', '99.5', '100.5') };
         await rerender();
         await advance(SESSION_PROOF_WAIT_MS * 2);
@@ -235,7 +235,8 @@ describe('上一個時段的成交價不當現價（#674）', () => {
         expect(chipOff('成交')).toBe(true);
         expect(textAt('ticket-live-price')).toContain(WAITING_QUOTE);
         expect(textAt('ticket-quote-price')).toBe('100.0'); // 參考價，不是 105
-        expect(price()).toBe('100');
+        expect(price()).toBe(''); // 還不能確定：留空等，不先帶參考價再改掉
+        expect(textAt('ticket-price-awaiting')).toContain('正在取得最新價');
         await advance(SESSION_PROOF_WAIT_MS);
         expect(price()).toBe('105');
         expect(textAt('ticket-price-source')).toContain('上一時段的價');

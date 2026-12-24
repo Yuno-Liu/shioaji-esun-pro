@@ -109,12 +109,23 @@ function closeUnsure() {
     const desired = desiredNow();
     for (const [key, value] of [...unsure]) if (!desired.has(key)) { unsure.delete(key); noteFeed(value, 'closed'); }
 }
+/** 逾時後才成功的訂閱（withStreamTimeout 的 late）：還有人看就納入管理，離開時才退得掉；沒人看就退訂 */
+function settleLate(key: string, value: Desired, error: unknown) {
+    void (error as { late?: Promise<unknown> } | null)?.late?.then(() => {
+        queue = queue.catch(() => undefined).then(async () => {
+            if (!canOwn() || active.has(key)) return; // 已經納入管理的照一般退訂
+            // 不在 unsure＝中途離開過又回來，會重新訂閱
+            if (desiredNow().has(key)) { if (unsure.delete(key)) active.set(key, value); return; }
+            await withStreamTimeout(unsubscribeQuote(value.contract, value.type, ...oddOpts(value))).then(() => forget(key)).catch(() => undefined);
+        });
+    }).catch(() => undefined);
+}
 async function subscribeKey(key: string, value: Desired, failed: Set<string>, wait = <T>(request: Promise<T>) => request) {
     // 先記再送：請求送出後頁面才卸載，訂閱也不會漏記
     remember(key, value);
     channel?.postMessage({ kind: 'held', keys: [key] }); // 別的分頁正準備清理時也要看得到
     noteFeed(value, 'opening');
-    try { await wait(subscribeQuote(value.contract, value.type, ...oddOpts(value))); active.set(key, value); unsure.delete(key); } catch { failed.add(key); unsure.set(key, value); /* reconnect registry/manual re-acquire retries */ }
+    try { await wait(subscribeQuote(value.contract, value.type, ...oddOpts(value))); active.set(key, value); unsure.delete(key); } catch (e) { failed.add(key); unsure.set(key, value); settleLate(key, value, e); /* reconnect registry/manual re-acquire retries */ }
     noteFeed(value, 'open');
 }
 function sync(immediate = false) {
@@ -301,7 +312,7 @@ export function resendContractQuotes(contract: ContractBase, options?: RetainOpt
         for (const key of keys) {
             const value = desiredNow().get(key);
             if (!value || !canOwn()) continue;
-            if (active.has(key)) await withStreamTimeout(subscribeQuote(value.contract, value.type, ...oddOpts(value))).catch(() => undefined);
+            if (active.has(key)) await withStreamTimeout(subscribeQuote(value.contract, value.type, ...oddOpts(value))).catch(e => settleLate(key, value, e));
             else await subscribeKey(key, value, new Set(), withStreamTimeout);
         }
     });

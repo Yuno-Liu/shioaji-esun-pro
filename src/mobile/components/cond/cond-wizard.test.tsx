@@ -162,6 +162,33 @@ describe('流程', () => {
         expect(one('cond-c1-price').props.value).toBe('960');
     });
 
+    it('使用者清空的價格，重新連線後不補回；停損改停利、換商品才重新帶入', async () => {
+        const reconnect = async () => {
+            for (const live of [{ snapshot: undefined, loading: true }, { snapshot: { close: 1040 }, loading: false }]) {
+                m.tradeOld = true;
+                m.live = live;
+                await act(async () => { tree!.update(createElement(Host)); });
+            }
+        };
+        await start();
+        expect(one('cond-c1-price').props.value).toBe('950');
+        await type('cond-c1-price', '');
+        await reconnect();
+        expect(one('cond-c1-price').props.value).toBe('');
+        await click('cond-c1-mode-touchGte');
+        expect(one('cond-c1-price').props.value).toBe('1090'); // 1040 的 105%，貼齊 5 元一檔
+        await type('cond-c1-price', '');
+        await reconnect();
+        expect(one('cond-c1-price').props.value).toBe('');
+        await click('cond-prev');
+        await act(async () => { tree!.root.findAll(n => n.type === 'button' && text(n) === '更換')[0]!.props.onClick(); });
+        await type('cond-search', '2330');
+        await click('cond-search-result');
+        await reconnect();
+        await click('cond-next');
+        expect(one('cond-c1-price').props.value).toBe('1090');
+    });
+
     it('從空白開始：搜尋選股票（期貨不能選）、選目的才能往下；切換停利會重帶價格', async () => {
         await start({});
         expect(step()).toBe('purpose');

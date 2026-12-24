@@ -155,6 +155,53 @@ it('離開後不再送；前一次還沒結束也不再送', async () => {
     expect(m.unsubscribe.mock.calls.map(c => c[1])).toEqual(['Tick', 'BidAsk']);
 });
 
+/** 第 30 秒重送的成交訂閱逾時；回傳讓它晚到成功 */
+async function timedOut() {
+    let done!: () => void;
+    m.subscribe.mockReset().mockResolvedValue({ success: true }).mockImplementationOnce(() => new Promise<void>(resolve => { done = resolve; }));
+    await pass(45);
+    return async () => { done(); await vi.advanceTimersByTimeAsync(0); };
+}
+const dropped = () => m.unsubscribe.mock.calls.map(c => c[1]);
+
+it('重送逾時、離開後才成功：再退訂一次；還有人看就不退訂', async () => {
+    const leave = await look();
+    const stay = await look();
+    const arrive = await timedOut();
+    leave();
+    await pass(5);
+    await arrive();
+    expect(dropped()).toEqual([]);
+    const again = await timedOut();
+    stay();
+    await pass(5);
+    expect(dropped()).toEqual(['Tick', 'BidAsk']);
+    await again();
+    expect(dropped()).toEqual(['Tick', 'BidAsk', 'Tick']);
+});
+
+it('第一次失敗、重送逾時後才成功：還在看就留著，離開時退訂', async () => {
+    m.subscribe.mockRejectedValue(new Error('429'));
+    const leave = await look();
+    const arrive = await timedOut();
+    await arrive();
+    expect(dropped()).toEqual([]);
+    leave();
+    await pass(5);
+    expect(dropped().sort()).toEqual(['BidAsk', 'Tick']);
+});
+
+it('第一次失敗、重送逾時，離開後才成功：馬上退訂', async () => {
+    m.subscribe.mockRejectedValue(new Error('429'));
+    const leave = await look();
+    const late = await timedOut();
+    leave();
+    await pass(5);
+    expect(dropped()).toEqual(['BidAsk']);
+    await late();
+    expect(dropped()).toEqual(['BidAsk', 'Tick']);
+});
+
 it('第一次訂閱失敗的：30 秒後重新訂閱', async () => {
     m.subscribe.mockRejectedValue(new Error('429'));
     await look();
