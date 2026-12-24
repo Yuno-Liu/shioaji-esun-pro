@@ -13,7 +13,7 @@ vi.mock('../lib/shioaji', async (original) => ({
     ...await original<object>(), fetchContractInfo: contract, resolveContract: contract, fetchSnapshots: async () => [],
 }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: contract, primeContract: vi.fn(), keepWarrantDetails: (c: unknown) => c }));
-vi.mock('../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn() }));
+vi.mock('../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn(), getStreamStatus: () => 'live', subscribeStatusStore: () => () => undefined }));
 vi.mock('../lib/trade', () => ({ notify: api.notify }));
 
 type Member = { code: string; security_type: string };

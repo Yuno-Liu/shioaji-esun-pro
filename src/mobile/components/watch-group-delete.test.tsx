@@ -29,7 +29,7 @@ vi.mock('../../lib/shioaji', () => {
     return fns;
 });
 vi.mock('../../lib/contracts-cache', () => ({ ensureContract: api.resolveContract, primeContract: vi.fn(), refreshCachedContracts: vi.fn() }));
-vi.mock('../../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn() }));
+vi.mock('../../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn(), getStreamStatus: () => 'live', subscribeStatusStore: () => () => undefined }));
 vi.mock('../../lib/trade', () => ({ notify: api.notify }));
 
 import type { ContractInfo } from '../../lib/types/contract';

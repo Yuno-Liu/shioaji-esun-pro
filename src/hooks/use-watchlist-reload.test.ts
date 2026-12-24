@@ -38,6 +38,8 @@ vi.mock('../lib/contracts-cache', () => ({
 vi.mock('../lib/stream', () => ({
     onContractEvent: () => () => undefined,
     registerCodeAlias: vi.fn(),
+    getStreamStatus: () => 'live',
+    subscribeStatusStore: () => () => undefined,
 }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 
