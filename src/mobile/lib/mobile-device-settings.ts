@@ -1,4 +1,4 @@
-// src/mobile/lib/mobile-device-settings.ts — 手機「本裝置」設定（震動回饋、螢幕常亮、圖表長按選價下單、圖表我的成交）
+// src/mobile/lib/mobile-device-settings.ts — 手機「本裝置」設定（震動回饋、螢幕常亮、圖表長按選價下單、圖表我的成交、到價提醒音效）
 //
 // - 只存在本裝置的 localStorage（'sj-mobile-device-v1'），不與桌面共用；讀寫都包 try/catch，
 //   不可用（無痕、被封鎖、測試的 node 環境）時退回記憶體，只在本次有效。
@@ -18,13 +18,15 @@ export interface MobileDeviceSettings {
     chartPricePick: boolean;
     /** 交易圖表標示自己的成交（只顯示，不影響下單） */
     chartFills: boolean;
+    /** 到價提醒的音效（和成交音效分開） */
+    alertSound: boolean;
 }
 
 /**
  * 震動預設開：與規格 §5.5「成交時 Android 震動」的既有行為一致；螢幕常亮預設關（耗電）；
  * 圖表長按選價下單預設關（避免誤開下單面板，由使用者自行開啟）
  */
-export const DEFAULT_MOBILE_DEVICE_SETTINGS: Readonly<MobileDeviceSettings> = Object.freeze({ vibrate: true, wakeLock: false, chartPricePick: false, chartFills: true });
+export const DEFAULT_MOBILE_DEVICE_SETTINGS: Readonly<MobileDeviceSettings> = Object.freeze({ vibrate: true, wakeLock: false, chartPricePick: false, chartFills: true, alertSound: true });
 
 /** 成交短震的長度（毫秒） */
 export const FILL_VIBRATE_MS = 20;
@@ -39,6 +41,7 @@ export function sanitizeMobileDeviceSettings(v: unknown): MobileDeviceSettings {
         wakeLock: typeof o.wakeLock === 'boolean' ? o.wakeLock : d.wakeLock,
         chartPricePick: typeof o.chartPricePick === 'boolean' ? o.chartPricePick : d.chartPricePick,
         chartFills: typeof o.chartFills === 'boolean' ? o.chartFills : d.chartFills,
+        alertSound: typeof o.alertSound === 'boolean' ? o.alertSound : d.alertSound,
     };
 }
 
@@ -64,7 +67,7 @@ export function setMobileDeviceSettings(patch: Partial<MobileDeviceSettings>): M
     const next = sanitizeMobileDeviceSettings({ ...getMobileDeviceSettings(), ...patch });
     const prev = getMobileDeviceSettings();
     if (next.vibrate === prev.vibrate && next.wakeLock === prev.wakeLock && next.chartPricePick === prev.chartPricePick
-        && next.chartFills === prev.chartFills) return prev;
+        && next.chartFills === prev.chartFills && next.alertSound === prev.alertSound) return prev;
     current = next;
     try {
         if (typeof localStorage !== 'undefined') localStorage.setItem(MOBILE_DEVICE_SETTINGS_KEY, JSON.stringify(next));

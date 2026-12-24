@@ -57,6 +57,7 @@ import { resetSortBasisForTest } from '../lib/watch-sort';
 import { resetWatchPrefsForTest, setWatchSparklineEnabled } from '../lib/watch-prefs';
 import { BottomSheet } from './bottom-sheet';
 import { createSettledTracker, FuturesList, SCROLL_SETTLE_MS } from './futures-list';
+import { symbolListFor } from '../lib/symbol-list';
 
 class ControlledIO {
     els: unknown[] = [];
@@ -239,6 +240,8 @@ describe('FuturesList：下單路徑開實際月份合約（S1）', () => {
         await act(async () => { inRow('CDFK6', 'futures-row-button').props.onClick(); });
         expect(onOpen).toHaveBeenCalledWith('CDFK6');
         expect(m.primeContract).toHaveBeenCalledTimes(1);
+        expect(symbolListFor('CDFK6')?.title).toBe('股期近月');
+        expect(symbolListFor('CDFK6')?.entries.map(e => e.key)).toEqual(all('futures-row').map(r => r.props['data-code']));
         const primed = m.primeContract.mock.calls[0]![0] as ContractInfo;
         expect(primed.code).toBe('CDFK6');
         expect(primed.target_code).toBeNull();
@@ -260,14 +263,14 @@ describe('FuturesList：下單路徑開實際月份合約（S1）', () => {
         expect(onOpen).not.toHaveBeenCalled();
     });
 
-    it('長按：面板只有開啟交易頁、買進…、賣出…；買賣只開下單面板（實際月份）', async () => {
+    it('長按：面板只有開啟交易頁、到價提醒…、買進…、賣出…；買賣只開下單面板（實際月份）', async () => {
         await render();
         await settle();
         await longPress('CDFK6');
         expect(sheet('futures-actions').props.open).toBe(true);
         expect(sheet('futures-actions').props.title).toBe('CDFK6 台積電期貨 202611');
         const rows = sheet('futures-actions').findAll(n => typeof n.type === 'string' && String(n.props['data-testid'] ?? '').startsWith('futures-action-'));
-        expect(rows.map(r => r.props['data-testid'])).toEqual(['futures-action-open', 'futures-action-buy', 'futures-action-sell']);
+        expect(rows.map(r => r.props['data-testid'])).toEqual(['futures-action-open', 'futures-action-alert', 'futures-action-buy', 'futures-action-sell']);
         const press = (id: string) => act(async () => { all(id)[0]!.findByType('button').props.onClick(); });
         await press('futures-action-buy');
         expect(m.openTicket).toHaveBeenLastCalledWith({ code: 'CDFK6', action: 'Buy', source: 'other' });

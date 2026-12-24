@@ -67,6 +67,7 @@ vi.mock('../motion/haptics', () => ({ haptic: vi.fn(() => false) }));
 import { resetWatchPrefsForTest, setWatchSparklineEnabled } from '../lib/watch-prefs';
 import { BottomSheet } from './bottom-sheet';
 import { holdingTagParts, HoldingsList, mergeHoldings } from './holdings-list';
+import { symbolListFor } from '../lib/symbol-list';
 
 class FakeIO {
     constructor(private readonly notify: (entries: object[]) => void) { /* 只記下回呼 */ }
@@ -251,6 +252,7 @@ describe('HoldingsList', () => {
         await render();
         await act(async () => { inRow('2330', 'holding-row-button').props.onClick(); });
         expect(onOpen).toHaveBeenCalledWith('2330');
+        expect(symbolListFor('2330')).toMatchObject({ title: '持倉', entries: [{ key: '2330', name: '台積電' }] });
         await act(async () => { inRow('2330', 'holding-row-ticket').props.onClick(); });
         expect(m.openTicket).toHaveBeenLastCalledWith({ code: '2330', source: 'other' });
         // 長按（contextmenu）→ 操作面板；長按後的那次 click 被列吞掉（不開交易頁）
@@ -262,7 +264,7 @@ describe('HoldingsList', () => {
         expect(sheet().props.open).toBe(true);
         expect(sheet().props.title).toBe('2330 台積電');
         const rows = sheet().findAll(n => typeof n.type === 'string' && String(n.props['data-testid'] ?? '').startsWith('holding-action-'));
-        expect(rows.map(r => r.props['data-testid'])).toEqual(['holding-action-open', 'holding-action-buy', 'holding-action-sell']);
+        expect(rows.map(r => r.props['data-testid'])).toEqual(['holding-action-open', 'holding-action-alert', 'holding-action-buy', 'holding-action-sell']);
         expect(textOf(sheet())).not.toMatch(/移除|上移|下移|移到最上/);
         const btnIn = (id: string) => all(id)[0]!.findAll(n => n.type === 'button')[0]!;
         await act(async () => { btnIn('holding-action-buy').props.onClick(); });

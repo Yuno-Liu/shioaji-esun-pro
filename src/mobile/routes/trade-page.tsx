@@ -9,8 +9,10 @@
 // ├ 五檔／明細／公司 Segmented（tabs）＋同列右側［整股｜盤中零股］（股票；明細、公司分頁時隱藏但保留狀態、窄螢幕換行）
 // │   （五檔買賣同列：委買量｜買價｜賣價｜委賣量、量條、五檔總量、買賣比與內外盤比）
 // │   （公司：components/company/company-tab，切到該分頁才延遲載入並讀 shioaji-data；只導覽與開外部連結，不下單）
+// │   （加權、櫃買沒有五檔與公司資料：這一塊整個換成漲跌家數與影響指數最多的股票，components/market/index-overview，延遲載入）
 // ├ 持倉摘要（每筆持倉一個［平倉］，開與持倉頁相同的平倉面板，延遲載入）・未成交 N 筆 ›（#/orders；GroupedSection）
-// └［買 進］［賣 出］→ openTicket()（只開下單面板，送單一律經確認面板）；以 ShellSlot bottom 放進底部 chrome
+// └［上一檔］［下一檔］（components/symbol-nav.tsx；有來源清單時）［買 進］［賣 出］→ openTicket()（只開下單面板，送單一律經確認面板）；
+//   以 ShellSlot bottom 放進底部 chrome（TradeBar，換商品時不重建）
 //
 // 主價列下緣的哨兵離開 main 頂端時，ShellSlot top 顯示精簡標頭（trade-compact；實心 panel，沒有 IntersectionObserver 時不顯示）。
 // 標頭右上的 ☆（trade-watch-star）：開「加入自選」清單選擇面板（components/watch-picker-sheet.tsx，延遲載入），一次加入／移出
@@ -24,8 +26,8 @@
 // 不改寫路由。切換商品面板與 ☆ 共用。
 // 交易狀態（委託、持倉）只由葉節點訂閱：圖上的線、五檔的委託標記、持倉摘要（稽核 P2）；持倉市價重估不重繪標頭、五檔與圖表。
 
-import { ChevronDown, Star } from 'lucide-react';
-import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { BellPlus, BellRing, ChevronDown, Star } from 'lucide-react';
 import { flushSync } from 'react-dom';
 import { useSessionValues } from '../../hooks/use-session-values';
 import { contractMarket } from '../../lib/contract-market';
@@ -45,25 +47,40 @@ import { nowWallClockUtc } from '../../lib/utils/kbars';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { mobileAccountLabel } from '../components/account-switch-sheet';
 import { loadCompanyTab } from '../components/company/load-company-tab';
+import { loadIndexOverview } from '../components/market/load-index-overview';
 import { loadPositionCloseSheet } from '../components/load-position-close-sheet';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
 import { ChartPeriodRow } from '../components/chart-period-row';
+import { tradableContract } from '../components/quote-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
 import { CondTradeEntry } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
+import {
+    FullscreenPlaceholder,
+    SymbolNavButtons,
+    SymbolNavCaption,
+    SymbolNavContext,
+    SymbolPendingView,
+    TradeKeepContext,
+    useStepTab,
+} from '../components/symbol-nav';
 import { TickList } from '../components/tick-list';
 import { TradeChart } from '../components/trade-chart';
 import { loadTradeChipsSheet } from '../components/trade-info/load-trade-chips-sheet';
 import { TradeInfoStrip } from '../components/trade-info/trade-info-strip';
 import { useDocumentVisible } from '../components/trade-info/use-document-visible';
 import { TradeSwitchSheet } from '../components/trade-switch-sheet';
+import { WATCH_INDICES } from '../components/watch-index-strip';
 import { sameTrade, usePacedQuote } from '../hooks/use-paced-quote';
-import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
+import { useSymbolNav, WatchlistFallback } from '../hooks/use-symbol-nav';
+import { alertLines, chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
 import { DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
 import { formatRoute, navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket, setCurrentCode } from '../lib/mobile-store';
-import { isUsKey, isValidProductKey } from '../lib/product-key';
+import { displayCode, isUsKey, isValidProductKey } from '../lib/product-key';
+import { openPriceAlerts } from '../lib/price-alert-link';
+import { useAlerts } from '../lib/price-alerts';
 import { changeAbsText } from '../lib/chart-readout';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
@@ -72,6 +89,7 @@ import { positionKey } from '../lib/position-close';
 import { positionQtyText } from '../lib/position-text';
 import { recordRecentCode } from '../lib/recent-codes';
 import { usePunishedCodes, usePunishedListLoaded } from '../lib/regulatory-punish';
+import { moveSymbolList } from '../lib/symbol-list';
 import { orderLists } from '../lib/watch-list-order';
 import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
 import { loadUsTradeView } from './load-us-trade-view';
@@ -79,6 +97,7 @@ import * as controls from '../styles/controls.css';
 import * as layout from '../styles/layout.css';
 import { fill, focusRing, pressable } from '../styles/primitives.css';
 import { SIZE } from '../styles/tokens';
+import * as symbolNav from '../styles/symbol-nav.css';
 import * as styles from '../styles/trade.css';
 import { GroupedSection } from '../ui/grouped';
 import { IconButton } from '../ui/icon-button';
@@ -207,6 +226,10 @@ const PANEL_ITEMS = [
 // 不閒置預載、不增加首屏體積。載入失敗只在分頁內容區顯示「載入失敗」＋［重試］（retryableLazy 換新的 lazy 重新 import）。
 const CompanyTab = retryableLazy(() => loadCompanyTab().then(m => m.CompanyTab), 'CompanyTab');
 const resetCompanyTab = () => { CompanyTab.reset(); };
+
+// 加權、櫃買的漲跌家數與成分股（與市場頁「大盤」同一個元件）：只有這兩個指數的交易頁才 import。
+const IndexPanel = retryableLazy(() => loadIndexOverview().then(m => m.IndexPanel), 'IndexPanel');
+const resetIndexPanel = () => { IndexPanel.reset(); };
 
 // 「籌碼與當沖」說明面板（唯讀）：第一次點當沖資訊列才 import，不閒置預載；融資融券與券源的讀取也在面板模組內。
 const TradeChipsSheet = retryableLazy(() => loadTradeChipsSheet().then(m => m.TradeChipsSheet), 'TradeChipsSheet');
@@ -408,6 +431,24 @@ function WatchStar({ contract }: { contract: ContractInfo | undefined }) {
     );
 }
 
+/** 標頭的鈴：設定到價提醒（只通知，不下單）。這一檔有提醒時換成響鈴圖示；指數與組合商品沒有 */
+function AlertBell({ contract }: { contract: ContractInfo | undefined }) {
+    const alerts = useAlerts();
+    if (contract && !tradableContract(contract)) return null;
+    const count = contract ? alerts.filter(a => a.state === 'active' && a.code === contract.code).length : 0;
+    return (
+        <span className={styles.alertBell}>
+            <IconButton
+                ariaLabel={`到價提醒${count > 0 ? `，${count} 則提醒中` : ''}`}
+                icon={count > 0 ? BellRing : BellPlus}
+                disabled={!contract}
+                onClick={() => { if (contract) openPriceAlerts(contract.code); }}
+                testId='trade-alert-bell'
+            />
+        </span>
+    );
+}
+
 /** 商品資料還沒到：沒有參考價與漲跌停 */
 const NO_CONTRACT: Parameters<typeof useSessionValues>[0] = { security_type: 'IND', update_date: '', limit_up: 0, limit_down: 0, reference: 0 };
 
@@ -505,7 +546,10 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
                         )}
                     </div>
                 </div>
-                <WatchStar contract={contract} />
+                <div className={styles.headSide}>
+                    <WatchStar contract={contract} />
+                    <AlertBell contract={contract} />
+                </div>
             </div>
             <div ref={sentinelRef} className={styles.sentinel} aria-hidden='true' />
             {compact.available && (
@@ -577,7 +621,8 @@ const MemoDepthLadder = memo(DepthLadder);
 /** 圖上的水平線（委託、成本、漲跌停、參考價）：線的內容（priceLinesKey）沒變時沿用同一個陣列 */
 function TradeChartWithLines({ code, contract, period, onPeriodChange }: { code: string; contract: ContractInfo; period: ChartPeriod; onPeriodChange: (p: ChartPeriod) => void }) {
     const { trades, positions } = useTradingState();
-    const lines = useMemo(() => chartPriceLines({ contract, trades, positions }), [contract, trades, positions]);
+    const alerts = useAlerts();
+    const lines = useMemo(() => [...chartPriceLines({ contract, trades, positions }), ...alertLines(contract.code, alerts)], [contract, trades, positions, alerts]);
     const linesKey = priceLinesKey(lines);
     // 只依內容 key 換陣列：持倉市價重估時成本線不變，圖表不必重繪
     const stableLines = useMemo(() => lines, [linesKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -712,10 +757,11 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
     // 改由需要它的葉節點各自訂閱（圖上的線、五檔的委託標記、持倉摘要；稽核 P2）。
     const [period, setPeriodState] = useState<ChartPeriod>(loadPeriod);
     const setPeriod = useCallback((p: ChartPeriod) => { setPeriodState(p); savePeriod(p); }, []);
-    const [panel, setPanelState] = useState<PanelKey>('depth');
+    // 分頁：以上一檔／下一檔換商品時沿用，其他方式換商品回到五檔
+    const [panel, setPanelState] = useStepTab<PanelKey>('tw', code, 'depth');
     // 公司分頁第一次切入後保持掛載（切走只隱藏）：子分頁、展開狀態不重設，也不重新讀取；換商品時整頁重建而重設
     // 隱藏時傳 active=false：公司分頁不再跟著成交重繪（不和五檔、圖表搶主執行緒）
-    const [companyMounted, setCompanyMounted] = useState(false);
+    const [companyMounted, setCompanyMounted] = useState(panel === 'company');
     const setPanel = (p: PanelKey) => {
         setPanelState(p);
         if (p === 'company') setCompanyMounted(true);
@@ -723,10 +769,10 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
     // 五檔整股／盤中零股：放在本頁（切到明細再回來不重設）；換商品時整頁重建而重設為整股
     const [oddLot, setOddLot] = useState(false);
 
+    // 加權、櫃買：沒有五檔、明細與公司資料，改顯示漲跌家數與成分股
+    const indexItem = WATCH_INDICES.find(i => i.contract.code === sym);
     const orderable = contract ? contract.target_code || contract.code : sym;
     const isStock = summaryUsesStockUnits(contract?.security_type);
-    const tradable = contract ? contract.security_type !== 'IND' : true;
-    const comboNote = contract?.combo ? '組合商品不支援手機下單' : null;
 
     // 當沖資訊列的處置徽章：只有股票、且頁面在前景時讀處置名單（與自選頁共用模組層快取，30 分鐘內 0 次）
     const isStk = contract?.security_type === 'STK';
@@ -769,23 +815,35 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
                                 )
                                 : <span>載入商品資訊…</span>}
                         </div>
+                        <FullscreenPlaceholder title={code}>
+                            <span>{loadError ? '找不到商品或載入失敗' : '載入商品資訊…'}</span>
+                        </FullscreenPlaceholder>
                     </div>
                 )}
 
-            <div className={styles.panelRow} data-testid='trade-panel-row'>
-                <div className={styles.panelTabs}>
-                    <Segmented<PanelKey> items={PANEL_ITEMS} value={panel} onChange={setPanel} semantics='tabs' ariaLabel='五檔、明細與公司' size='compact' />
-                </div>
-                {depthOddCapable(contract) && (
-                    <div className={styles.oddToggleSlot}>
-                        {panel === 'depth' && <DepthOddToggle oddLot={oddLot} onChange={setOddLot} />}
+            {indexItem ? (
+                <ModuleErrorBoundary onRetry={resetIndexPanel} fallback={props => <ModuleLoadError {...props} testId='trade-index-load-error' />}>
+                    <Suspense fallback={<Skeleton label='漲跌家數載入中…' rows={5} testId='trade-index-loading' />}>
+                        <IndexPanel index={indexItem} showValue={false} />
+                    </Suspense>
+                </ModuleErrorBoundary>
+            ) : (
+                <div className={styles.panelRow} data-testid='trade-panel-row'>
+                    <div className={styles.panelTabs}>
+                        <Segmented<PanelKey> items={PANEL_ITEMS} value={panel} onChange={setPanel} semantics='tabs' ariaLabel='五檔、明細與公司' size='compact' />
                     </div>
-                )}
-            </div>
-            {panel === 'depth' && <DepthWithTrades code={sym} contract={contract} oddLot={oddLot} />}
+                    {depthOddCapable(contract) && (
+                        <div className={styles.oddToggleSlot}>
+                            {panel === 'depth' && <DepthOddToggle oddLot={oddLot} onChange={setOddLot} />}
+                        </div>
+                    )}
+                </div>
+            )}
+            {!indexItem && panel === 'depth' && <DepthWithTrades code={sym} contract={contract} oddLot={oddLot} />}
             {/* 明細同公司分頁：第一次切入才掛載，切走只隱藏（不重抓歷史；隱藏時不重繪，TickList 內部處理） */}
-            {contract && <TickList code={sym} contract={contract} active={panel === 'ticks'} />}
-            {companyMounted && (
+            {!indexItem && contract && <TickList code={sym} contract={contract} active={panel === 'ticks'} />}
+            {/* 用上一檔／下一檔換到指數時分頁仍記著「公司」（下一檔股票沿用），但指數沒有公司資料 */}
+            {!indexItem && companyMounted && (
                 <div hidden={panel !== 'company'} data-testid='trade-company'>
                     <ModuleErrorBoundary onRetry={resetCompanyTab} fallback={props => <ModuleLoadError {...props} testId='company-load-error' />}>
                         <Suspense fallback={<Skeleton label='公司資料載入中…' rows={5} testId='company-module-loading' />}>
@@ -808,35 +866,55 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
                     </Suspense>
                 </ModuleErrorBoundary>
             )}
-
-            {tradable && (
-                <ShellSlot slot='bottom'>
-                    <div className={styles.tradeBar}>
-                        {comboNote && <InlineNote tone='warn' role='note'>{comboNote}</InlineNote>}
-                        <div className={controls.tradeButtonRow}>
-                            <button
-                                type='button'
-                                className={`${controls.tradeButton.buy} ${styles.tradeButtonSize}`}
-                                disabled={!!comboNote}
-                                onClick={() => openTicket({ code: sym, action: 'Buy', source: 'button' })}
-                                data-testid='trade-buy'
-                            >
-                                買 進
-                            </button>
-                            <button
-                                type='button'
-                                className={`${controls.tradeButton.sell} ${styles.tradeButtonSize}`}
-                                disabled={!!comboNote}
-                                onClick={() => openTicket({ code: sym, action: 'Sell', source: 'button' })}
-                                data-testid='trade-sell'
-                            >
-                                賣 出
-                            </button>
-                        </div>
-                    </div>
-                </ShellSlot>
-            )}
         </section>
+    );
+}
+
+/**
+ * 底部列：［上一檔］［下一檔］＋買進／賣出。放在依商品重建的頁面之外，換商品時一直掛著（連按時位置與焦點不變）。
+ * pending（換商品途中）時買賣鍵停用：舊商品已不在畫面上，新商品的頁面還沒掛上。
+ */
+function TradeBar({ code, pending }: { code: string; pending: boolean }) {
+    const contract = useContract(code);
+    const hasNav = useContext(SymbolNavContext) !== null;
+    // 美股只看盤：說明列在美股頁自己的插槽
+    const tradable = !isUsKey(code) && contract?.security_type !== 'IND';
+    const sym = contract?.code ?? code;
+    const comboNote = tradable && contract?.combo ? '組合商品不支援手機下單' : null;
+    const blocked = pending || !!comboNote;
+    if (!tradable && !hasNav) return null;
+    const buttons = tradable && (
+        <div className={`${controls.tradeButtonRow} ${symbolNav.tradeButtons}`}>
+            <button
+                type='button'
+                className={`${controls.tradeButton.buy} ${styles.tradeButtonSize}`}
+                disabled={blocked}
+                onClick={() => openTicket({ code: sym, action: 'Buy', source: 'button' })}
+                data-testid='trade-buy'
+            >
+                買 進
+            </button>
+            <button
+                type='button'
+                className={`${controls.tradeButton.sell} ${styles.tradeButtonSize}`}
+                disabled={blocked}
+                onClick={() => openTicket({ code: sym, action: 'Sell', source: 'button' })}
+                data-testid='trade-sell'
+            >
+                賣 出
+            </button>
+        </div>
+    );
+    return (
+        <ShellSlot slot='bottom'>
+            <div className={`${styles.tradeBar} ${styles.tradeBarLast}`}>
+                {comboNote && !pending && <InlineNote tone='warn' role='note'>{comboNote}</InlineNote>}
+                <div className={symbolNav.tradeRow}>
+                    <SymbolNavButtons />
+                    {buttons || <SymbolNavCaption />}
+                </div>
+            </div>
+        </ShellSlot>
     );
 }
 
@@ -884,6 +962,7 @@ function focusSwitchKey(el: HTMLButtonElement | null): void {
  * （onExited，殼層已解除 inert）且頁面已換成新代碼後，把焦點移到新頁的切換鍵。取消、點暗化幕、點目前商品沿用 BottomSheet 的還原。
  */
 function TradeWithSwitch({ code }: { code: string }) {
+    const { nav, pending, keep } = useSymbolNav(code);
     const [switchOpen, setSwitchOpen] = useState(false);
     const [sheetMounted, setSheetMounted] = useState(false);
     const openRef = useRef(false);
@@ -949,21 +1028,34 @@ function TradeWithSwitch({ code }: { code: string }) {
         }
         refocusRef.current = { from: code, exited: false };
         closeSwitch();
+        // 換到同一份來源清單裡的商品：上一檔／下一檔從那一檔接著走
+        moveSymbolList(code, next);
         navigate({ name: 'trade', code: next }, { replace: true });
     }, [closeSwitch, code]);
 
     return (
-        <>
-            {/* 換商品時整頁重建（圖表、五檔、明細內部狀態一併重設）；美股改掛唯讀的美股交易頁 */}
-            {isUsKey(code)
+        <TradeKeepContext.Provider value={keep}>
+            <SymbolNavContext.Provider value={nav}>
+            <WatchlistFallback code={code} />
+            {/* 換商品時整頁重建（圖表、五檔、明細內部狀態一併重設）；美股改掛唯讀的美股交易頁。
+                上一檔／下一檔按下到換好之前：舊商品整頁卸載，只顯示目標商品的過場畫面 */}
+            {pending ? <SymbolPendingView entry={pending} /> : isUsKey(code)
                 ? (
                     <ModuleErrorBoundary key={code} onRetry={resetUsTradeView} fallback={props => <ModuleLoadError {...props} testId='us-trade-load-error' />}>
-                        <Suspense fallback={<Skeleton label='美股頁面載入中…' rows={4} testId='us-trade-loading' />}>
+                        <Suspense
+                            fallback={(
+                                <>
+                                    <Skeleton label='美股頁面載入中…' rows={4} testId='us-trade-loading' />
+                                    <FullscreenPlaceholder title={displayCode(code)}><span>載入中…</span></FullscreenPlaceholder>
+                                </>
+                            )}
+                        >
                             <UsTradeView code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} star={usStar} />
                         </Suspense>
                     </ModuleErrorBoundary>
                 )
                 : <TradeView key={code} code={code} onOpenSwitch={openSwitch} switchOpen={switchOpen} switchRef={switchRef} />}
+            <TradeBar code={code} pending={pending !== null} />
             {sheetMounted && (
                 <TradeSwitchSheet
                     open={switchOpen}
@@ -974,6 +1066,7 @@ function TradeWithSwitch({ code }: { code: string }) {
                     onExited={onSheetExited}
                 />
             )}
-        </>
+            </SymbolNavContext.Provider>
+        </TradeKeepContext.Provider>
     );
 }

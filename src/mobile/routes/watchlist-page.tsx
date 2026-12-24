@@ -112,8 +112,10 @@ import { loadFuturesList, loadHoldingsList, loadRankingList, loadSearchSheet, lo
 import type { FuturesListId } from '../lib/futures-lists';
 import { navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket } from '../lib/mobile-store';
+import { openPriceAlerts } from '../lib/price-alert-link';
 import { displayCode, isValidProductKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
+import { dropSourceSymbolList, noteWatchOrder, rememberSymbolList, type SymbolEntry } from '../lib/symbol-list';
 import { useWatchDensity, useWatchLimitRow } from '../lib/watch-prefs';
 import type { ListReorder } from '../lib/watch-reorder';
 import { orderLists } from '../lib/watch-list-order';
@@ -397,6 +399,7 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
                             {expired && <InlineNote tone='info' testId='watch-action-expired'>查無這個商品（已到期或下市），只能移除或調整順序。</InlineNote>}
                             {!expired && <GroupedSection>
                                 <ListRow title='開啟交易頁' chevron onClick={() => { onOpen(code); onClose(); }} testId='watch-action-open' />
+                                {tradable && <ListRow title='到價提醒…' disabled={busy} onClick={() => { onClose(); openPriceAlerts(code); }} testId='watch-action-alert' />}
                                 {tradable && (
                                     <ListRow
                                         title='買進…'
@@ -559,6 +562,12 @@ export function WatchlistPage() {
         }
         navigate({ name: 'trade', code });
     }, []);
+    // 從自選列開啟：記下目前畫面的順序給交易頁的上一檔／下一檔（從搜尋開啟時不記，也不沿用之前的清單）
+    const listRefs = useRef<{ title: string; entries: SymbolEntry[] }>({ title: '', entries: [] });
+    const openFromList = useCallback((code: string) => {
+        rememberSymbolList(listRefs.current.title, listRefs.current.entries, code);
+        openTrade(code);
+    }, [openTrade]);
     const openSearch = useCallback(() => {
         setSearchMounted(true);
         setSearchOpen(true);
@@ -598,7 +607,7 @@ export function WatchlistPage() {
         setEditKey(k => k + 1);
     }, []);
     // 拖曳中與剛放手時不開交易頁、不開操作面板
-    const openRow = useCallback((code: string) => { if (!blocked(code)) openTrade(code); }, [blocked, openTrade]);
+    const openRow = useCallback((code: string) => { if (!blocked(code)) openFromList(code); }, [blocked, openFromList]);
     const openActions = useCallback((code: string) => {
         if (blocked()) return;
         setActionMode('actions');
@@ -688,6 +697,12 @@ export function WatchlistPage() {
         const listed = new Set(order);
         return [...sorted, ...wl.items.filter(i => !listed.has(rowKeyOf(i.contract)))];
     }, [order, editing, wl.items]);
+    const listTitle = `自選「${activeList?.name ?? ''}」`;
+    useEffect(() => {
+        const entries = shown.map(i => ({ key: rowKeyOf(i.contract), name: i.contract.name }));
+        listRefs.current = { title: listTitle, entries };
+        if (!editing && entries.length) noteWatchOrder(wl.activeListId, entries.map(e => e.key));
+    }, [shown, listTitle, editing, wl.activeListId]);
 
     return (
         <section className={styles.page} data-testid='page-watchlist'>
@@ -904,6 +919,7 @@ export function WatchlistPage() {
                             onAdd={onAdd}
                             onOpenTrade={code => {
                                 setSearchOpen(false);
+                                dropSourceSymbolList(code);
                                 openTrade(code);
                             }}
                         />
@@ -916,7 +932,7 @@ export function WatchlistPage() {
                 items={wl.items}
                 moves={editing || !order}
                 onClose={() => setActionCode(null)}
-                onOpen={openTrade}
+                onOpen={openFromList}
                 onRemove={onRemove}
                 onMove={reorderSymbol}
             />

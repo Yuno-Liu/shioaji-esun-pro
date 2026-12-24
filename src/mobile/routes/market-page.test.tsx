@@ -1,8 +1,8 @@
 // 「市場」分頁（routes/market-page.tsx）：
-// - 標題「市場」＋分段［產業流向｜盤中異動］（tabs 語意）；沒有第三段。
+// - 標題「市場」＋分段［產業流向｜大盤｜盤中異動］（tabs 語意）。
 // - 產業流向分段＝產業頁（帶入市場頁首）；切到盤中異動時產業頁卸載（其訂閱隨之釋放），盤中異動以 lazy chunk 載入。
 // - 切換分段只 navigate(replace)；目前分段寫入 sessionStorage（例外不外拋）。
-// - 盤中異動 chunk：掛載後閒置預載 1 次；省流量／慢速網路不預載。
+// - 大盤、盤中異動 chunk：掛載後閒置預載 1 次；省流量／慢速網路不預載。
 // - S1：按遍頁首按鈕，openTicket／openOrderAction 0 次。
 import { createElement, useEffect, type ReactNode } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -28,6 +28,7 @@ vi.mock('./sector-page', () => ({
     },
 }));
 vi.mock('../components/market/market-signals', () => ({ MarketSignals: () => createElement('p', { 'data-testid': 'market-signals' }) }));
+vi.mock('../components/market/load-index-overview', () => ({ loadIndexOverview: async () => ({ IndexOverview: () => createElement('p', { 'data-testid': 'index-overview' }) }) }));
 vi.mock('../lib/idle-prefetch', () => ({
     constrainedNetwork: () => m.constrained,
     currentConnection: () => undefined,
@@ -51,7 +52,7 @@ async function flush() {
     for (let i = 0; i < 5; i++) await act(async () => { await new Promise(r => setTimeout(r, 0)); });
 }
 
-async function render(segment: 'flow' | 'signals') {
+async function render(segment: 'flow' | 'overview' | 'signals') {
     const { MarketPage } = await import('./market-page');
     await act(async () => {
         if (view) view.update(createElement(MarketPage, { segment }));
@@ -81,13 +82,13 @@ afterEach(async () => {
 });
 
 describe('市場頁', () => {
-    it('產業流向：產業頁帶入「市場」頁首與兩段分段（沒有第三段），記住分段', async () => {
+    it('產業流向：產業頁帶入「市場」頁首與三段分段，記住分段', async () => {
         await render('flow');
         expect(byTestId('sector-page')).toHaveLength(1);
         const h1 = view!.root.findAll(n => n.type === 'h1');
         expect(h1.map(textOf)).toEqual(['市場']);
         const tabs = one('market-segment').findAll(n => n.type === 'button');
-        expect(tabs.map(textOf)).toEqual(['產業流向', '盤中異動']);
+        expect(tabs.map(textOf)).toEqual(['產業流向', '大盤', '盤中異動']);
         expect(one('market-segment').props.role).toBe('tablist');
         expect(one('market-seg-flow').props['aria-selected']).toBe(true);
         expect(session.get('sj-mobile-market-segment')).toBe('flow');
@@ -116,12 +117,24 @@ describe('市場頁', () => {
         expect(byTestId('market-signals')).toHaveLength(0);
     });
 
-    it('盤中異動 chunk 在市場頁掛載後預載（不必切到該分段）；省流量時不預載', async () => {
+    it('大盤：產業頁卸載、載入大盤 chunk，記住分段；切到盤中異動時換掉', async () => {
+        await render('flow');
+        await render('overview');
+        expect(m.sectorUnmounts).toBe(1);
+        expect(byTestId('index-overview')).toHaveLength(1);
+        expect(one('market-seg-overview').props['aria-selected']).toBe(true);
+        expect(session.get('sj-mobile-market-segment')).toBe('overview');
+        await render('signals');
+        expect(byTestId('index-overview')).toHaveLength(0);
+        expect(byTestId('market-signals')).toHaveLength(1);
+    });
+
+    it('大盤與盤中異動 chunk 在市場頁掛載後預載（不必切到該分段）；省流量時不預載', async () => {
         await render('flow');
         expect(m.schedule).toHaveBeenCalledTimes(1);
         const tasks = m.schedule.mock.calls[0]![0];
-        expect(tasks).toHaveLength(1);
-        await expect(tasks[0]!()).resolves.toBeUndefined();
+        expect(tasks).toHaveLength(2);
+        for (const task of tasks) await expect(task()).resolves.toBeUndefined();
         expect(byTestId('market-signals')).toHaveLength(0);
         // 切換分段不再排一次
         await render('signals');
@@ -148,7 +161,7 @@ describe('市場頁', () => {
         }
         expect(m.openTicket).not.toHaveBeenCalled();
         expect(m.openOrderAction).not.toHaveBeenCalled();
-        expect(m.navigate.mock.calls).toEqual([[{ name: 'market', segment: 'flow' }, { replace: true }]]);
+        expect(m.navigate.mock.calls).toEqual([[{ name: 'market', segment: 'flow' }, { replace: true }], [{ name: 'market', segment: 'overview' }, { replace: true }]]);
     });
 });
 

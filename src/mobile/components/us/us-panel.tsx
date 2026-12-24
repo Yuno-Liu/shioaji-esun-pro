@@ -9,7 +9,7 @@
 //   重試＝重新 retain（use-us-feed-status）＋強制重抓快照。
 // 手機規格 S1：沒有任何下單入口；一檔格不可點。
 
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { useUsMarketClock } from '../../../hooks/use-us-market-clock';
 import { isQuotaUsedText } from '../../../lib/quote-quota';
 import type { ContractInfo } from '../../../lib/types/contract';
@@ -18,6 +18,7 @@ import { US_FEED_TEXT, usSessionBadgeOf, useUsFeedStatus, useUsSnapStatus } from
 import * as trade from '../../styles/trade.css';
 import { InlineNote } from '../../ui/inline-note';
 import { Segmented } from '../../ui/segmented';
+import { useStepTab } from '../symbol-nav';
 import { UsBestQuote } from './us-best-quote';
 import { UsTickList } from './us-tick-list';
 import * as styles from './us-panel.css';
@@ -44,7 +45,7 @@ export interface UsPanelProps {
 }
 
 export function UsPanel({ quoteKey, contract }: UsPanelProps) {
-    const [panel, setPanel] = useState<UsPanelKey>('book');
+    const [panel, setPanel] = useStepTab<UsPanelKey>('us', quoteKey, 'book');
     const snap = useUsSnapStatus(contract);
     const feed = useUsFeedStatus(quoteKey, snap.status);
     const clock = useUsMarketClock();

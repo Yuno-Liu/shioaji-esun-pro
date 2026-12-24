@@ -2,7 +2,7 @@
 //
 // - 走勢：時間 HH:mm、該分鐘的價格（formatQuotePrice：指數固定兩位、其他 formatToTick）、漲跌（▲▼＋差額）與漲跌%（正負號、2 位小數），
 //   基準與走勢 BaselineSeries 的基準線相同：合約參考價。參考價 ≤ 0（例如指數沒有參考價）時只顯示價格。
-// - K 線：該根的收盤與「較前一根」收盤的漲跌；日 K 時間改 MM/DD；第一根沒有前一根，只顯示收盤。
+// - K 線：該根的收盤與「較前一根」收盤的漲跌；日 K 時間改 MM/DD（和最新一根不同年時加上年份）；第一根沒有前一根，只顯示收盤。
 // - 漲跌差額不吸附到跳動價位（參考價與成交價可能落在不同級距，例如 99.9 → 100.5 差 0.6，
 //   吸附到 0.5 檔會錯）；小數位數取兩邊級距的較大者。
 // - 量：options.volume 時附該根的量（千分位整數，單位與圖表量的座標相同：股票張、期權口），不帶顏色
@@ -22,7 +22,7 @@ export interface ChartReadout {
     source: 'tap' | 'track';
     /** 該根的時間（秒，牆鐘當 UTC）：判斷「再點同一點」 */
     at: number;
-    /** HH:mm；日 K 為 MM/DD */
+    /** HH:mm；日 K 為 MM/DD，不同年時為 YYYY/MM/DD */
     time: string;
     /** 走勢為空字串；K 線為「收」 */
     priceLabel: string;
@@ -55,10 +55,12 @@ export interface ReadoutOptions {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-/** 牆鐘當 UTC 的秒數 → HH:mm（日 K → MM/DD） */
-export function readoutTime(time: number, daily: boolean): string {
+/** 牆鐘當 UTC 的秒數 → HH:mm（日 K → MM/DD；latest＝圖上最新一根，不同年時加上年份） */
+export function readoutTime(time: number, daily: boolean, latest = time): string {
     const d = new Date(time * 1000);
-    return daily ? `${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}` : `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+    if (!daily) return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
+    const year = d.getUTCFullYear();
+    return `${year === new Date(latest * 1000).getUTCFullYear() ? '' : `${year}/`}${pad(d.getUTCMonth() + 1)}/${pad(d.getUTCDate())}`;
 }
 
 /** 差額的小數位數：價格與基準各自級距的較大者；指數沒有跳動單位，固定兩位 */
@@ -96,7 +98,7 @@ export function chartReadout(bars: readonly Candle[], i: number, o: ReadoutOptio
     const line = o.mode === 'line';
     const base = line ? o.reference : bars[i - 1]?.close ?? NaN;
     const ch = readoutChange(o.contract, bar.close, base);
-    const time = readoutTime(bar.time, !line && o.daily);
+    const time = readoutTime(bar.time, !line && o.daily, bars[bars.length - 1]!.time);
     const price = formatQuotePrice(o.contract, bar.close);
     const label = line ? '' : '較前一根';
     const dirWord = ch ? (ch.dir === 'up' ? '上漲' : ch.dir === 'down' ? '下跌' : '平盤') : '';

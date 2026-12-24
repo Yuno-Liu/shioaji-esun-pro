@@ -6,6 +6,7 @@
 // - 列：最新在前、最多 100 列；時間、名稱＋代碼、訊號文字、價格／漲跌；試撮徽章；遺漏提示。
 // - 名稱：先讀記憶體（合約快取、名稱目錄；目錄每次顯示呼叫 1 次 ensureEquityNamesFresh）；仍沒有名稱的「可見」列才向永豐
 //   查一次合約（每代碼 session 1 次、同時 ≤2、失敗不重試、不可見時取消未開始的查詢）；名稱到達後列顯示「名稱 代碼」。
+// - 範圍：全部｜自選｜持倉｜自選＋持倉；自己的訊號不被擠掉；沒讀到、沒有訊號時說明；0 個額外請求；記在裝置上。
 // - S1：按遍所有按鈕，openTicket／openOrderAction 與 lib 送單、改單、刪單 0 次；點列只 navigate 到交易頁。
 import { createElement, type ReactElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -35,6 +36,16 @@ const m = vi.hoisted(() => ({
     rowRenders: new Map<string, number>(),
     /** 名稱目錄更新通知（subscribeEquityNames 的監聽者） */
     namesListeners: new Set<() => void>(),
+    /** 常駐自選（全部清單）與交易狀態的替身 */
+    wl: null as unknown,
+    trading: { positions: [] as unknown[], queries: { positions: {} as Record<string, unknown> } },
+    tradingListeners: new Set<() => void>(),
+}));
+
+vi.mock('../../lib/watchlist-context', () => ({ useOptionalMobileWatchlist: () => m.wl }));
+vi.mock('../../../lib/trading-state', () => ({
+    getTradingState: () => m.trading,
+    subscribeTradingState: (l: () => void) => { m.tradingListeners.add(l); return () => { m.tradingListeners.delete(l); }; },
 }));
 
 vi.mock('../../../lib/api', () => ({ apiPost: m.post, apiGet: m.get, apiPut: vi.fn(), apiDelete: vi.fn() }));
@@ -142,6 +153,17 @@ async function setVisibility(state: 'visible' | 'hidden') {
     await settle(600);
 }
 
+/** 常駐自選：每個參數是一份清單的股票 */
+const lists = (...groups: string[][]) => ({
+    serverLists: groups.map((codes, i) => ({ id: `l${i}`, name: `清單${i}`, contracts: codes.map(code => ({ code, security_type: 'STK', exchange: 'TSE' })) })),
+    loading: false,
+    loadError: false,
+});
+const held = (...codes: string[]) => ({
+    positions: codes.map(code => ({ code, quantity: 1000, last_price: 1, account: { account_type: 'S' } })) as unknown[],
+    queries: { positions: { updatedAt: 1, error: null, reasons: [], failure: null } as Record<string, unknown> },
+});
+
 let seq = 0;
 function scanner(code: string, opts: { rule?: string; exchange?: string; close?: string; diff?: string; sim?: boolean; extra?: object } = {}) {
     seq += 1;
@@ -183,6 +205,9 @@ beforeEach(() => {
     seq = 0;
     m.rowRenders.clear();
     m.namesListeners.clear();
+    m.tradingListeners.clear();
+    m.wl = lists(['2330'], ['6488']);
+    m.trading = held('2603');
 });
 
 afterEach(async () => {
@@ -423,7 +448,126 @@ describe('清單', () => {
     });
 });
 
+describe('範圍', () => {
+    const rowCodes = () => byTestId('signal-row').map(r => r.props['data-code']);
+    const pick = async (scope: string) => {
+        await act(async () => { one('signal-scope').props.onChange({ target: { value: scope } }); });
+        await settle();
+    };
+
+    it('自選包含全部清單；持倉、自選＋持倉各自正確；全市場湧入後仍看得到；沒有額外請求；記在裝置上', async () => {
+        await mount();
+        for (const code of ['2330', '2603', '6488', '1101']) await emit(scanner(code));
+        await act(async () => { for (let i = 0; i < 400; i++) m.handlers.get('scanner')?.(scanner(String(3000 + i))); });
+        await settle(600);
+        const posts = m.post.mock.calls.length;
+        expect(rowCodes()).not.toContain('2330');
+        await pick('watch');
+        expect(rowCodes()).toEqual(['6488', '2330']);
+        expect(textOf(one('signal-scope-note'))).toContain('自選包含全部 2 份自選清單裡的台股股票與 ETF（2 檔）');
+        expect(textOf(one('signal-list'))).toContain('自選・最新 2 筆');
+        await pick('held');
+        expect(rowCodes()).toEqual(['2603']);
+        await pick('both');
+        expect(rowCodes()).toEqual(['6488', '2603', '2330']);
+        expect(textOf(one('signal-scope-note'))).toContain('訊號只在這個頁面開著時才收得到');
+        // 篩選種類照樣有效
+        await press('signal-exchange-TSE');
+        expect(rowCodes()).toEqual([]);
+        await press('signal-exchange-TSE');
+        await settle(GRACE);
+        expect(m.post.mock.calls.slice(posts).every(([path]) => String(path).endsWith('/scanner'))).toBe(true);
+        // 看得到的列照舊查一次名稱（每個代碼最多一次），沒有為範圍另外查自選或持倉
+        const paths = m.get.mock.calls.map(([path]) => String(path));
+        expect(paths.every(p => p.startsWith('/api/v1/data/contracts/'))).toBe(true);
+        expect(new Set(paths).size).toBe(paths.length);
+
+        await unmount();
+        await settle(GRACE);
+        await mount();
+        expect(one('signal-scope').props.value).toBe('both');
+        expect(rowCodes()).toEqual(['6488', '2603', '2330']);
+    });
+
+    it('沒有訊號：寫出目前的範圍，按「顯示全部」回到全部', async () => {
+        storage.set('sj-mobile-signal-scope-v1', 'watch');
+        await mount();
+        await emit(scanner('1101'));
+        expect(textOf(one('signal-scope-empty'))).toBe('「自選」還沒有盤中異動');
+        await press('signal-show-all');
+        expect(rowCodes()).toEqual(['1101']);
+        expect(storage.get('sj-mobile-signal-scope-v1')).toBe('all');
+    });
+
+    it('持倉還沒讀到：說明，不說沒有異動；讀到後補上這段時間收到的', async () => {
+        storage.set('sj-mobile-signal-scope-v1', 'held');
+        m.trading = { positions: [], queries: { positions: { updatedAt: null, error: null, reasons: [], failure: null } } };
+        await mount();
+        await emit(scanner('2603'));
+        expect(textOf(one('signal-scope-empty'))).toBe('「持倉」還沒有讀到資料');
+        expect(textOf(one('signal-own-status'))).toContain('持倉還沒讀到');
+        m.trading = held('2603');
+        await act(async () => { m.tradingListeners.forEach(l => l()); });
+        await settle();
+        expect(rowCodes()).toEqual(['2603']);
+        expect(byTestId('signal-own-status')).toHaveLength(0);
+    });
+
+    it('自選＋持倉只讀到一邊：列出讀到的，並說明另一邊', async () => {
+        storage.set('sj-mobile-signal-scope-v1', 'both');
+        m.wl = { serverLists: [], loading: false, loadError: true };
+        await mount();
+        await emit(scanner('2603'));
+        await emit(scanner('2330'));
+        expect(rowCodes()).toEqual(['2603']);
+        expect(textOf(one('signal-own-status'))).toContain('自選清單讀取失敗');
+    });
+
+    it('已讀到但沒有股票：直接說沒有，不說沒有異動', async () => {
+        storage.set('sj-mobile-signal-scope-v1', 'held');
+        m.trading = held();
+        await mount();
+        expect(textOf(one('signal-scope-empty'))).toBe('「持倉」裡沒有台股股票');
+    });
+
+    it('持倉每筆成交重估市價：訊號列不重繪', async () => {
+        storage.set('sj-mobile-signal-scope-v1', 'held');
+        await mount();
+        await emit(scanner('2603'));
+        const before = Object.fromEntries(m.rowRenders);
+        for (let i = 0; i < 20; i++) {
+            m.trading = { ...m.trading, positions: m.trading.positions.map(p => ({ ...(p as object), last_price: 100 + i })) };
+            await act(async () => { m.tradingListeners.forEach(l => l()); });
+        }
+        expect(Object.fromEntries(m.rowRenders)).toEqual(before);
+    });
+
+    it('訊號不是今天的：寫出日期', async () => {
+        await mount();
+        await emit(scanner('2330'));
+        expect(textOf(one('signal-list'))).not.toContain('不是今天');
+        vi.setSystemTime(new Date('2026-11-07T08:00:00+08:00'));
+        await setVisibility('hidden');
+        await setVisibility('visible');
+        expect(textOf(one('signal-list'))).toContain('11/06 的訊號，不是今天的');
+    });
+});
+
 describe('S1：只導覽，不下單', () => {
+    it('點列時把當下的順序（同一檔只留一次）交給上一檔／下一檔；之後進來的訊號不影響', async () => {
+        await mount();
+        await emit(scanner('2330'));
+        await emit(scanner('2603'));
+        await emit(scanner('2330', { rule: 'bid_price_surge' }));
+        await act(async () => { byTestId('signal-row').find(r => r.props['data-code'] === '2603')!.props.onClick(); });
+        const { symbolListFor } = await import('../../lib/symbol-list');
+        const keys = () => symbolListFor('2603')?.entries.map(e => e.key);
+        expect(symbolListFor('2603')?.title).toBe('盤中異動');
+        expect(keys()).toEqual(['2330', '2603']);
+        await emit(scanner('2454'));
+        expect(keys()).toEqual(['2330', '2603']);
+    });
+
     it('按遍所有按鈕（篩選、重試、訊號列）：openTicket／openOrderAction 與 lib 送單、改單、刪單 0 次；點列只 navigate 到交易頁', async () => {
         m.post.mockImplementation(async (_path: string, body: { exchange?: string }) =>
             (body?.exchange === 'OTC' ? { success: false, message: 'x' } : { success: true, message: '' }));

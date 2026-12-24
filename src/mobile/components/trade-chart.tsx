@@ -27,6 +27,11 @@
 //   （不會每筆成交全部重算）；歷史重抓、裁切才整段 setData。
 // - 資料：fetchMobileChartHistory()（chart-history-cache.ts；每組只留最新一份，記憶體有上限）→ kbarsToCandles() → aggregate()（走勢改挑當日時段）；最多 5,000 根；
 //   最後一根由即時成交（onAnyTick；指數用 quote_idx）更新。試撮（simtrade）揭示價不入圖（與桌面相同），只用來偵測換時段。
+// - 日 K 往左載入更早的資料（台股、指數、期權；lib/chart-daily-older.ts）：使用者拖移、縮放或滾輪使可見範圍往左移、左緣剩不到
+//   NEAR_LEFT_BARS 根才載入一段；一次手勢最多觸發一段。開著的指標根數不夠（例如 MA120）時自動一段接一段，夠了就停；
+//   自動載入要等圖打開 AUTO_OLDER_DELAY_MS，快速按上一檔／下一檔經過的商品不花流量（使用者拖移、點重試不必等）。
+//   接在前面時保留看到的那幾根。頁面在背景、第一段還在查、上次停下來（失敗、流量）時都不載入；
+//   正在重抓時移到左緣或點重試會先記著，重抓完才查。狀態在圖表下方左側。
 // - 每日查詢流量用完（#650）：歷史回空時 chart-history-cache 丟 EmptyAnswerError；沒有畫過歷史時疊字顯示流量說明，
 //   已有歷史（或已接上即時成交）時保留圖、說明放在圖下方；流量恢復後自動重抓一次。
 // - 歷史新鮮度：chart-history-freshness.ts 依 (code, period) 決定沿用快取、先顯示快取再背景重抓、或換新 revision；
@@ -53,7 +58,7 @@
 //   資訊列以小 store（useSyncExternalStore）只重繪該列，不重繪整個圖表元件。
 //   不支援拖曳委託線改價（規格 R7）。K 線的可互動區加 data-allow-pinch="true"（平台手勢防護略過這一區）；走勢不縮放，不加。
 // - 橫向全螢幕：手機轉橫向（lib/chart-fullscreen.ts）或按「全螢幕」→ CSS 固定定位覆蓋全畫面（留安全區），
-//   上方週期＋指標＋「退出」，下方買進／賣出（只開下單面板）。iPhone Safari 沒有元素 Fullscreen API，
+//   上方週期＋指標＋「退出」，下方［上一檔］［下一檔］（有來源清單時）與買進／賣出（只開下單面板）。iPhone Safari 沒有元素 Fullscreen API，
 //   手動進入時若支援才另對 <html> 呼叫 requestFullscreen（底部面板才仍看得到），不依賴它。
 // - 「週期」鍵（工具列）開 chart-period-sheet.tsx（延遲載入）：週期列要列哪些、自訂 1–240 分、N 分 K 起算點、對數價格座標。
 //   起算點改變時重建圖表；歷史聚合、即時成交、補抓、「我的成交」都用 chart-market 的同一個分桶（anchorKind）。
@@ -86,7 +91,7 @@ import {
     type Time,
     type UTCTimestamp,
 } from 'lightweight-charts';
-import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { Suspense, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
@@ -110,12 +115,12 @@ import { isUsRegularLabel } from '../../lib/us/us-quotes';
 import { formatToTick } from '../lib/num-format';
 import { chartFillMarket, createBarStore } from '../lib/chart-fill-view';
 import { chartReadout, createReadoutStore, type ReadoutStore } from '../lib/chart-readout';
-import { currentOrientationEnv, shouldAutoFullscreen } from '../lib/chart-fullscreen';
 import { hasLimitRange, setLimitRange, toggleLimitRange, useLimitRange } from '../lib/chart-limit-range';
 import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
 import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
+import { cachedOlder, createOlderStore, dropOlder, joinDaily, loadOlderPart, olderAtLimit, OlderStopError, type OlderDaily, type OlderStop, type OlderStore } from '../lib/chart-daily-older';
 import { contractForWindow, dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, linesForWindow, priceLinesKey, type ChartWindow, type PriceLineSpec } from '../lib/chart-model';
 import { capBars, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
@@ -134,6 +139,7 @@ import { buyRatio, dateOfWallClock, flowView, lineFlowSupported, retainLineFlow,
 import { thresholdIndex, thresholdLabel, useLineIndicatorSettings, type LineIndicatorSettings } from '../lib/line-indicators';
 import { useMobileDeviceSettings } from '../lib/mobile-device-settings';
 import { openOrderAction, openTicket } from '../lib/mobile-store';
+import { useChartFullscreen } from '../hooks/use-chart-fullscreen';
 import { haptic } from '../motion/haptics';
 import { prefersReducedMotion } from '../motion/prefs';
 import * as cs from '../styles/chart.css';
@@ -141,10 +147,12 @@ import * as styles from '../styles/trade.css';
 import { Chip } from '../ui/chip';
 import { InlineNote } from '../ui/inline-note';
 import { ChartFills, type FillSeries } from './chart-fills';
+import { ChartOlderStatus } from './chart-older-status';
 import { ChartPeriodRow } from './chart-period-row';
 import { IndicatorSheet } from './indicator-sheet';
 import { loadChartPeriodSheet } from './load-chart-period-sheet';
 import { ModuleErrorBoundary, retryableLazy, SheetLoadError } from './route-error-boundary';
+import { FullscreenBottomRow, TradeKeepContext } from './symbol-nav';
 
 // 「週期」面板：第一次按「週期」才 import；第一次開啟後保持掛載（開關動畫正常）
 const ChartPeriodSheet = retryableLazy(() => loadChartPeriodSheet().then(m => m.ChartPeriodSheet), 'ChartPeriodSheet');
@@ -165,6 +173,10 @@ export const GAP_RELOAD_MIN_MS = 120_000;
 export const LINE_GAP_SECONDS = 180;
 /** K 線模式初次顯示的根數（手機寬度） */
 const INITIAL_VISIBLE_BARS = 80;
+/** 日 K：可見範圍左緣的索引小於這個根數時載入更早的一段 */
+export const NEAR_LEFT_BARS = 15;
+/** 指標根數不夠時的自動載入：圖打開這麼久才開始 */
+export const AUTO_OLDER_DELAY_MS = 1500;
 /** 走勢均價線顏色 */
 const AVG_COLOR = INDICATOR_PALETTE[0]!;
 /** 大單、小單累積淨買線顏色（避開漲跌色） */
@@ -202,6 +214,7 @@ const LINE_STYLE: Record<PriceLineSpec['kind'], { lineStyle: LineStyle; lineWidt
     'limit-up': { lineStyle: LineStyle.Dashed, lineWidth: 1 },
     'limit-down': { lineStyle: LineStyle.Dashed, lineWidth: 1 },
     reference: { lineStyle: LineStyle.Solid, lineWidth: 1 },
+    alert: { lineStyle: LineStyle.SparseDotted, lineWidth: 1 },
 };
 
 function lineColor(kind: PriceLineSpec['kind'], c: ChartColors): string {
@@ -215,6 +228,7 @@ function lineColor(kind: PriceLineSpec['kind'], c: ChartColors): string {
         case 'cost':
             return c.crosshair;
         case 'reference':
+        case 'alert':
             return c.text;
     }
 }
@@ -453,6 +467,11 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
     const [readout] = useState<ReadoutStore>(createReadoutStore);
     /** K 棒交給「我的成交」標記（葉節點自己訂閱） */
     const [barStore] = useState(createBarStore);
+    /** 日 K 較早資料的狀態（圖表下方那一列自己訂閱） */
+    const [olderStore] = useState<OlderStore>(createOlderStore);
+    /** 手指放上來（或滾輪）＝true，結果只是輕點＝false：之後圖真的往較舊的方向移到左緣才載入 */
+    const panOlderRef = useRef<(on: boolean) => void>(() => undefined);
+    const retryOlderRef = useRef<() => void>(() => undefined);
     /** 標記圖層掛在主序列上的入口：圖表移除前由 effect 全部卸下（圖層的葉節點較晚卸載，會對已移除的圖表要求重繪而拋錯） */
     const fillSeriesRef = useRef<FillSeries | null>(null);
     const fillMarket = device.chartFills ? chartFillMarket(contract) : null;
@@ -478,11 +497,10 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
     const closePeriodSheet = () => setPeriodSheetOpen(false);
 
     // ---- 全螢幕 ----
-    const [manualFs, setManualFs] = useState(false);
-    const [autoFs, setAutoFs] = useState(() => shouldAutoFullscreen(currentOrientationEnv()));
-    const [autoDismissed, setAutoDismissed] = useState(false);
-    const apiFsRef = useRef(false);
-    const fullscreen = manualFs || (autoFs && !autoDismissed);
+    // 狀態由交易頁留著：上一檔／下一檔重建圖表後仍在全螢幕（hooks/use-chart-fullscreen.ts）
+    const fsKeep = useContext(TradeKeepContext)?.fs ?? null;
+    const { fullscreen, enter: enterFullscreen, exit: exitFullscreen } = useChartFullscreen(fsKeep);
+    useEffect(() => { if (fsKeep) fsKeep.shown = fullscreen; }, [fsKeep, fullscreen]);
     /** 圖表 effect 讀取（副圖高度只在一般模式校正） */
     const fullscreenRef = useRef(fullscreen);
     fullscreenRef.current = fullscreen;
@@ -619,6 +637,28 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
          * 換商品、換週期、切換盤前盤後會重建這個 effect，基準從頭記；載入歷史後見 applyHistory；其餘重設時機在 chart-market
          */
         const cum = emptyCumulativeVolume();
+        // 日 K 較早的資料（組合商品與美股沒有）
+        const olderOn = !isLine && minutes >= 1440 && !mk.us && !ct.combo;
+        let older: OlderDaily | null = olderOn ? cachedOlder(ct, mk.queryRange(period).start) : null;
+        /** 第一段的起始日：載入更早的資料後固定，隔天重抓才接得上 */
+        let base = older?.base ?? null;
+        /** 第一段第一根 1 分 K 的時間（null＝還沒有資料） */
+        let seam: number | null = null;
+        let olderBusy = false;
+        let olderStop: OlderStop | null = null;
+        /** 使用者按下後可能平移、縮放，還沒用掉（一次手勢最多觸發一段）；只是按下、捲動頁面不代表要更早的資料 */
+        let panned = false;
+        /** 使用者真的把圖往較舊的方向移到左緣，還沒載入（重抓進行中先記著）；下一次按下就不算 */
+        let wantOlder = false;
+        /** 正在換資料：K 棒增減時程式庫會通知範圍改變（多一根時先往左一根再移回來），不是使用者移動的 */
+        let dataChanging = false;
+        /** 設定了可見範圍，程式庫下一格才套用：套用完之前的範圍改變也不算 */
+        let rangeQueued = false;
+        /** 使用者點了重試，還沒開始查（重抓進行中先記著，畫面先顯示載入中） */
+        let retryPending = false;
+        /** 圖打開夠久了，指標根數不夠時可以自動載入 */
+        let autoReady = false;
+        olderStore.set(null);
         /** 開新的一根時補回的量（K 棒時間 → 量）：漏收的成交可能屬於前一根，前一根改由歷史提供時要扣掉 */
         const backfill = new Map<number, number>();
         /** 有歷史查詢進行中；pendingRefresh＝進行中時又被要求重抓（回前景） */
@@ -984,6 +1024,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             computeIndicators(true);
             applyScale();
             scheduleLayout();
+            maybeLoadOlder(); // 換了需要更多根數的指標
         };
         rebuildRef.current = buildIndicators;
 
@@ -1198,6 +1239,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             // 走勢：開盤第一筆有量的成交才建立成交量副圖
             const volCreated = vol === null && syncLineVolume(bars.some((b, i) => i >= from && b.volume > 0));
             if (volCreated) vol?.setData(bars.map(volPoint));
+            dataChanging = true;
             try {
                 for (let i = from; i < bars.length; i++) {
                     const b = bars[i]!;
@@ -1207,6 +1249,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 }
             } catch {
                 // 早於序列尾端的更新會被拒絕：不讓畫面掛掉，下次重新載入時重建
+            } finally {
+                dataChanging = false;
             }
             dirtyFrom = -1;
             barStore.publish(bars);
@@ -1253,6 +1297,120 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             try { chart.timeScale().fitContent(); } catch { /* 圖表已移除 */ }
         };
 
+        // ---- 日 K 較早的資料 ----
+        const publishOlder = () => {
+            if (!olderOn || cancelled) return;
+            const time = bars[0]?.time;
+            if (time === undefined || !shownHistory) olderStore.set(null);
+            else if (olderBusy || retryPending) olderStore.set({ kind: 'loading' });
+            else if (olderStop) olderStore.set({ kind: 'stopped', stop: olderStop });
+            else olderStore.set({ kind: 'loaded', time, end: older?.earliest ? 'earliest' : older && olderAtLimit(older, ct.security_type) ? 'limit' : null });
+        };
+        /** 設定可見範圍之後呼叫：程式庫的那一格先排，這裡的在它套用完才執行 */
+        const noteRangeQueued = () => {
+            if (typeof requestAnimationFrame !== 'function') return;
+            rangeQueued = true;
+            requestAnimationFrame(() => { rangeQueued = false; });
+        };
+        /** 換上整份資料，看到的位置跟著移 shift 根。程式庫以右端定位，通常不必動；有出入才設：設定會中斷慣性捲動，也會把拖到一半的圖拉回來 */
+        const applyKeepingRange = (range: { from: number; to: number } | null, shift: number) => {
+            dataChanging = true;
+            try { applyAll(); } finally { dataChanging = false; }
+            if (!range) return;
+            const ts = chart.timeScale();
+            const now = ts.getVisibleLogicalRange();
+            const from = range.from + shift;
+            if (now && Math.abs(now.from - from) <= 0.01) return;
+            ts.setVisibleLogicalRange({ from, to: range.to + shift });
+            noteRangeQueued();
+        };
+        /** 接到前面：看到的還是同樣那幾根 */
+        const prependDaily = (part: Candle[]) => {
+            const range = chart.timeScale().getVisibleLogicalRange();
+            const prevLen = bars.length;
+            bars = joinDaily(part, bars);
+            const added = bars.length - prevLen;
+            dirtyFrom = -1;
+            applyKeepingRange(added > 0 ? range : null, added);
+        };
+        const nearLeft = () => {
+            const range = chart.timeScale().getVisibleLogicalRange();
+            return range !== null && range.from < NEAR_LEFT_BARS;
+        };
+        /** 開著的指標需要比目前多的根數 */
+        const indicatorsShort = () => inds.some(r => Object.values(r.warmup).some(n => n > bars.length));
+        const maybeLoadOlder = () => {
+            if (!olderOn || cancelled || olderBusy || busy || !shownHistory || seam === null || base === null) return;
+            if (olderStop && !retryPending) return;
+            if (older && (older.earliest || olderAtLimit(older, ct.security_type))) {
+                if (!retryPending) return;
+                // 停下來之後過了一天，剛好到上限：改說明到上限，不留著點了沒反應的重試鍵
+                retryPending = false;
+                olderStop = null;
+                publishOlder();
+                return;
+            }
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            if (!retryPending && !(wantOlder && nearLeft()) && !(autoReady && indicatorsShort())) return;
+            panned = false;
+            wantOlder = false;
+            retryPending = false;
+            olderBusy = true;
+            olderStop = null;
+            publishOlder();
+            const at = seam;
+            const from = older ?? { base, seam: at, from: base, bars: [], firstTime: at, earliest: false };
+            void loadOlderPart({ contract: ct, from, label: label => mk.labelTime(label, minutes), cancelled: () => cancelled, stale: () => seam !== at }).then(
+                got => {
+                    if (!got || cancelled || seam !== at) return; // 換了商品、週期，或第一段的起點變了：不用這份
+                    older = got.older;
+                    if (got.part.length > 0) prependDaily(got.part);
+                },
+                (e: unknown) => { olderStop = e instanceof OlderStopError ? e.stop : 'failed'; },
+            ).finally(() => {
+                olderBusy = false;
+                panned = false; // 載入期間的慣性捲動不算新的一次
+                wantOlder = false;
+                publishOlder();
+                maybeLoadOlder();
+            });
+        };
+        let lastFrom = -Infinity;
+        let lastWidth = 0;
+        panOlderRef.current = on => {
+            panned = on;
+            wantOlder = false;
+            // 接上較早的資料時程式庫不通知範圍改變：每次手勢開始都從現在的位置比較
+            lastFrom = chart.timeScale().getVisibleLogicalRange()?.from ?? -Infinity;
+            lastWidth = chart.timeScale().width();
+        };
+        retryOlderRef.current = () => {
+            retryPending = true;
+            publishOlder();
+            maybeLoadOlder();
+        };
+        const onOlderRange = (range: { from: number } | null) => {
+            if (!range || Math.abs(range.from - lastFrom) < 0.01) return;
+            // 往較新的方向拖不載入（手機寬度一打開就幾乎看得到最左邊）；圖寬改變（全螢幕、價格軸變窄）也會多露出左邊，不是使用者移動的
+            const width = chart.timeScale().width();
+            const toOlder = range.from < lastFrom && width === lastWidth;
+            lastFrom = range.from;
+            lastWidth = width;
+            if (!panned || dataChanging || rangeQueued || !toOlder || !nearLeft()) return;
+            wantOlder = true;
+            maybeLoadOlder();
+        };
+        const onVisible = () => maybeLoadOlder();
+        let autoTimer: ReturnType<typeof setTimeout> | null = null;
+        if (olderOn) {
+            autoTimer = setTimeout(() => {
+                autoReady = true;
+                maybeLoadOlder();
+            }, AUTO_OLDER_DELAY_MS);
+            chart.timeScale().subscribeVisibleLogicalRangeChange(onOlderRange);
+            if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', onVisible);
+        }
+
         const applyHistory = (raw: Candle[]) => {
             const ts = chart.timeScale();
             const prevLen = bars.length;
@@ -1267,6 +1425,20 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 next = intradayBars(raw, nextWin, CLOSE_GRACE);
             } else {
                 next = aggregate(raw, minutes, 0, label => mk.labelTime(label, minutes));
+                if (olderOn) {
+                    seam = raw[0]?.time ?? null;
+                    if (older && older.seam !== seam) {
+                        // 第一段的起點和當時不同：硬接會少一段或重複算，較早的重新載入
+                        older = null;
+                        dropOlder(ct);
+                    }
+                    if (older) next = joinDaily(older.bars, next);
+                    if (seam === null) {
+                        // 沒有第一段可接：沒有東西可以重試
+                        olderStop = null;
+                        retryPending = false;
+                    }
+                }
             }
             const tail = next.length ? next[next.length - 1]!.time : -Infinity;
             const kept = live.filter(b => b.time > tail).map(b => ({ ...b }));
@@ -1282,19 +1454,26 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             loaded = true;
             applySessionAxis();
             syncUsBase();
-            applyAll();
+            const keep = !isLine && range !== null && live.length > 0;
+            applyKeepingRange(keep ? range : null, bars.length - prevLen);
             syncFlowHandle();
+            if (!range || bars.length < prevLen) {
+                // 第一次顯示，或較早的資料被丟掉：接下來的範圍改變不是使用者移動的
+                panned = false;
+                wantOlder = false;
+            }
             if (isLine) fitSession();
-            else if (range && live.length > 0) {
-                const shift = bars.length - prevLen;
-                ts.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
-            } else if (bars.length > INITIAL_VISIBLE_BARS) ts.setVisibleLogicalRange({ from: bars.length - INITIAL_VISIBLE_BARS, to: bars.length + 2 });
-            else ts.fitContent();
+            else if (!keep) {
+                if (bars.length > INITIAL_VISIBLE_BARS) ts.setVisibleLogicalRange({ from: bars.length - INITIAL_VISIBLE_BARS, to: bars.length + 2 });
+                else ts.fitContent();
+                noteRangeQueued();
+            }
             shownHistory = true;
             shownReady = bars.length > 0;
             setStatus(shownReady ? 'ready' : 'empty');
             quotaHold = false;
             setQuota(null);
+            publishOlder();
         };
 
         /**
@@ -1308,11 +1487,14 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             const prev = getHistoryEntry(code, period, mk.usExtended);
             if (mode !== 'cache') setHistoryEntry(code, period, { revision, at: Date.now(), resumeSeq: resumeSeqRef.current, failed: false }, mk.usExtended);
             if (mode === 'initial') setStatus('loading');
-            const { start, end } = mk.queryRange(period);
+            const range = mk.queryRange(period);
+            const start = older || olderBusy ? base ?? range.start : range.start;
+            const { end } = range;
             return fetchMobileChartHistory(ct, start, end, { timeoutMs: 30_000, revision, ...(mk.us ? { usExtended: mk.usExtended } : {}) })
                 .then(
                     k => {
                         if (cancelled) return false;
+                        base = start;
                         applyHistory(kbarsToCandles(k));
                         return true;
                     },
@@ -1353,7 +1535,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                     if (pendingRefresh && !cancelled) {
                         pendingRefresh = false;
                         void load(nextChartHistoryRevision(), 'refresh');
-                    }
+                    } else maybeLoadOlder();
                 });
         };
 
@@ -1630,6 +1812,10 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         return () => {
             cancelled = true;
             offTick();
+            if (autoTimer !== null) clearTimeout(autoTimer);
+            if (olderOn && typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', onVisible);
+            panOlderRef.current = () => undefined;
+            retryOlderRef.current = () => undefined;
             ingestRef.current = null;
             tapRef.current = () => undefined;
             rescaleRef.current = () => undefined;
@@ -1746,73 +1932,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         };
     }, [linesKey, chartGen]);
 
-    // ---- 全螢幕 ----
-
-    // 手機轉橫向自動進入；轉回直向時清掉「這次橫向已退出」
-    useEffect(() => {
-        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-        const onChange = () => {
-            const a = shouldAutoFullscreen(currentOrientationEnv());
-            setAutoFs(a);
-            if (!a) setAutoDismissed(false);
-        };
-        window.addEventListener('resize', onChange);
-        window.addEventListener('orientationchange', onChange);
-        const so = typeof screen !== 'undefined' ? (screen as { orientation?: EventTarget }).orientation : undefined;
-        try { so?.addEventListener?.('change', onChange); } catch { /* 舊瀏覽器 */ }
-        return () => {
-            window.removeEventListener('resize', onChange);
-            window.removeEventListener('orientationchange', onChange);
-            try { so?.removeEventListener?.('change', onChange); } catch { /* 舊瀏覽器 */ }
-        };
-    }, []);
-
-    // 使用者從系統（返回鍵）離開 Fullscreen API 時，一併離開 CSS 全螢幕
-    useEffect(() => {
-        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-        const onFsChange = () => {
-            if (apiFsRef.current && !document.fullscreenElement) {
-                apiFsRef.current = false;
-                setManualFs(false);
-            }
-        };
-        document.addEventListener('fullscreenchange', onFsChange);
-        return () => {
-            document.removeEventListener('fullscreenchange', onFsChange);
-            if (apiFsRef.current && document.fullscreenElement) {
-                apiFsRef.current = false;
-                void document.exitFullscreen?.().catch(() => undefined);
-            }
-        };
-    }, []);
-
     // 尺寸改變：autoSize 會跟著容器 resize；委託線標籤與副圖圖例重新定位
     useEffect(() => { layoutRef.current(); }, [fullscreen, paneCount]);
-
-    const enterFullscreen = () => {
-        setManualFs(true);
-        setAutoDismissed(false);
-        // 對 <html> 而不是圖表元素：下單、指標等底部面板在圖表之外，仍要看得到
-        try {
-            const root = typeof document !== 'undefined' ? document.documentElement : null;
-            if (root && document.fullscreenEnabled && !document.fullscreenElement && typeof root.requestFullscreen === 'function') {
-                apiFsRef.current = true;
-                void root.requestFullscreen().catch(() => { apiFsRef.current = false; });
-            }
-        } catch {
-            apiFsRef.current = false;
-        }
-    };
-    const exitFullscreen = () => {
-        setManualFs(false);
-        if (autoFs) setAutoDismissed(true);
-        if (apiFsRef.current) {
-            apiFsRef.current = false;
-            try {
-                if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-            } catch { /* 不支援 */ }
-        }
-    };
 
     // ---- 長按 → 追蹤模式 → 放開後浮出「以 X 買進／賣出」 ----
 
@@ -1829,6 +1950,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
 
     const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
+        // 瀏覽器可能很快就以 pointercancel 收走觸控（之後只剩 touchmove），所以在按下時就記
+        panOlderRef.current(true);
         const pointers = pointersRef.current;
         if (e.isPrimary !== false) pointers.clear(); // 新的第一指：清掉沒收到放開的舊紀錄
         pointers.add(e.pointerId ?? 0);
@@ -1887,6 +2010,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         pointersRef.current.delete(e.pointerId ?? 0);
         const g = gestureRef.current;
         gestureRef.current = null;
+        if (released && (trackingRef.current || g?.tap || g?.held)) panOlderRef.current(false);
         if (released && g && (g.tap || g.held) && !trackingRef.current) {
             // 輕點：只釘住十字線與價格資訊，不開選價列、不開下單面板；
             // 長按看價格（長按選價下單關閉）：釘在放開的那一根（不切換、不收起）
@@ -2021,6 +2145,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 onPointerMove={onPointerMove}
                 onPointerUp={e => onPointerEnd(e, true)}
                 onPointerCancel={e => onPointerEnd(e, false)}
+                onWheelCapture={() => panOlderRef.current(true)} // 比程式庫先收到，才比得出往哪邊移
                 onContextMenu={e => e.preventDefault()}
                 // 走勢不縮放：不放行雙指（平台手勢防護照常擋下，頁面也不會被捏合縮放）
                 data-allow-pinch={isLine ? undefined : 'true'}
@@ -2081,6 +2206,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                     </div>
                 )}
             </div>
+            {status === 'ready' && <ChartOlderStatus store={olderStore} onRetry={() => retryOlderRef.current()} />}
             {quotaNote && (
                 <div className={styles.chartNote}>
                     <InlineNote tone='warn' role='status' testId='chart-quota-note'>{quotaNote}</InlineNote>
@@ -2096,11 +2222,11 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                     <Chip label='全螢幕' className={cs.toolButton} onClick={enterFullscreen} testId='chart-fs-enter' />
                 </div>
             )}
-            {fullscreen && tradable && (
-                <div className={cs.fsTradeRow}>
+            {fullscreen && (
+                <FullscreenBottomRow>{tradable && (<>
                     <button type='button' className={cs.fsTradeButton.buy} onClick={() => openTicket({ code, action: 'Buy', source: 'button' })} data-testid='chart-fs-buy'>買 進</button>
                     <button type='button' className={cs.fsTradeButton.sell} onClick={() => openTicket({ code, action: 'Sell', source: 'button' })} data-testid='chart-fs-sell'>賣 出</button>
-                </div>
+                </>)}</FullscreenBottomRow>
             )}
             <IndicatorSheet open={sheetOpen} onClose={() => setSheetOpen(false)} lineMode={isLine} lineFlowSupported={lineFlowSupported(contract)} />
             {periodSheetMounted && (

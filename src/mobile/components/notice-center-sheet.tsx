@@ -8,7 +8,8 @@
 // - ［全部清除］兩段式確認（同自選「刪除清單」）：第一次按變成「確定清除 N 則通知」，再按才 clearNoticeLog()；
 //   關閉面板或紀錄有變動時回到第一段。清除無法復原，而紀錄可能含待核對的「結果未知」，所以不用一按即清。
 // - 離開期間的整理（lib/away-notice.ts）：逐筆列成按鈕，點了關閉本面板並打開那筆委託的明細；數量依「遮蔽金額」遮蔽。
-// - 交易安全 S1：面板內沒有任何下單、改單、刪單入口（只有清除、關閉與查看委託）。
+// - 到價提醒（lib/price-alert-link.ts）：最上面一列打開提醒清單；到價的通知逐檔列成按鈕，點了開那一檔的交易頁。
+// - 交易安全 S1：面板內沒有任何下單、改單、刪單入口（只有清除、關閉、查看委託與到價提醒）。
 // - 樣式：種類圖示沿用 toast 的顏色（styles/toast.css，首屏已載入）；其餘是本檔的 inline style，不另開 .css.ts——
 //   新的樣式檔會多一個 CSS chunk，mobile.js 的預載對照表多一個檔名（首屏預算只剩數百 bytes）。
 
@@ -18,6 +19,7 @@ import { clearNoticeLog, getNoticeLog, subscribeNoticeLog, type LoggedNotice } f
 import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
 import { awayItemsOf, awayItemText, awayNoteOf, openAwayView, type AwayItem } from '../lib/away-notice';
 import { taipeiDate } from '../lib/ca-expiry-check';
+import { alertItemsOf, openAlertItems, openPriceAlerts, type AlertNoticeItem } from '../lib/price-alert-link';
 import { useRevealTextCompat } from '../lib/reveal-compat';
 import { taipeiClock } from '../lib/taipei-clock';
 import { vars } from '../../theme.css';
@@ -69,10 +71,11 @@ export function noticeTimeText(ts: number, now: number): string {
     return `${date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date} ${taipeiClock(ts)}`;
 }
 
-function NoticeItem({ notice, now, reveal, first, onOpen }: { notice: LoggedNotice; now: number; reveal: (s: string) => string; first: boolean; onOpen: (item: AwayItem) => void }) {
+function NoticeItem({ notice, now, reveal, first, onOpen, onAlert }: { notice: LoggedNotice; now: number; reveal: (s: string) => string; first: boolean; onOpen: (item: AwayItem) => void; onAlert: (item: AlertNoticeItem) => void }) {
     const privMoney = usePrivacyMoney();
     const orders = awayItemsOf(notice);
     const note = awayNoteOf(notice);
+    const alerts = alertItemsOf(notice);
     // noticeToastKind 對 lib 通知只會回 ok／err／warn／info（deal 只給成交回報）
     const kind = noticeToastKind(notice) as Kind;
     const Icon = KIND_ICON[kind];
@@ -92,7 +95,13 @@ function NoticeItem({ notice, now, reveal, first, onOpen }: { notice: LoggedNoti
                     </button>
                 ))}
                 {orders && note && <p style={S.body}>{note}</p>}
-                {!orders && notice.body && <p style={S.body} data-testid='notice-body'>{reveal(notice.body)}</p>}
+                {alerts?.map((a, i) => (
+                    <button key={i} type='button' className={focusRing} style={S.order} data-testid='notice-alert' onClick={() => onAlert(a)}>
+                        <span>{a.name}：{a.text}</span>
+                        <ChevronRight size={16} aria-hidden='true' focusable='false' style={{ flex: 'none' }} />
+                    </button>
+                ))}
+                {!orders && !alerts && notice.body && <p style={S.body} data-testid='notice-body'>{reveal(notice.body)}</p>}
             </div>
         </li>
     );
@@ -108,6 +117,11 @@ export function NoticeCenterSheet({ open, onClose }: { open: boolean; onClose: (
     const openOrder = (item: AwayItem) => {
         onClose();
         openAwayView([item]);
+    };
+
+    const openAlert = (item: AlertNoticeItem) => {
+        onClose();
+        openAlertItems([item]);
     };
 
     const now = Date.now();
@@ -141,11 +155,15 @@ export function NoticeCenterSheet({ open, onClose }: { open: boolean; onClose: (
 
     return (
         <BottomSheet open={open} onClose={onClose} title='通知' testId='notice-center-sheet' detent={count > 0 ? 'large' : 'fit'} footer={footer}>
+            <button type='button' className={focusRing} style={S.order} data-testid='notice-price-alerts' onClick={() => { onClose(); openPriceAlerts(null); }}>
+                <span>管理到價提醒</span>
+                <ChevronRight size={16} aria-hidden='true' focusable='false' style={{ flex: 'none' }} />
+            </button>
             {count === 0
                 ? <EmptyState title={NOTICE_EMPTY_TEXT} description='下單結果、連線與系統訊息會記錄在這裡。' testId='notice-empty' />
                 : (
                     <ul style={S.list} aria-label={`通知 ${count} 則，新的在上`} data-testid='notice-list'>
-                        {log.map((n, i) => <NoticeItem key={`${n.ts}-${i}`} notice={n} now={now} reveal={reveal} first={i === count - 1} onOpen={openOrder} />).reverse()}
+                        {log.map((n, i) => <NoticeItem key={`${n.ts}-${i}`} notice={n} now={now} reveal={reveal} first={i === count - 1} onOpen={openOrder} onAlert={openAlert} />).reverse()}
                     </ul>
                 )}
             <p style={S.note}>只保留這次開啟以來最近 200 則，重新整理頁面後清空；不會存到裝置。</p>

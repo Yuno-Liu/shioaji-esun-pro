@@ -4,6 +4,7 @@
 //   重試重新 import，成功後顯示公司分頁並帶入合約。整股／零股切換鍵在公司分頁隱藏但保留位置與狀態。
 // - 切走再回來：公司分頁保持掛載（hidden），不再 import；隱藏時 active=false（不跟著成交重繪）。
 // 注意：retryableLazy 在模組層快取成功的結果，本檔的測試依序執行。
+import '../../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

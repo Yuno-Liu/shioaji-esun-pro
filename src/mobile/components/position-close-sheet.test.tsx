@@ -10,6 +10,7 @@ const m = vi.hoisted(() => ({
     exit: vi.fn(),
     notify: vi.fn(),
     reconcile: vi.fn(),
+    info: vi.fn(),
     trading: {} as Record<string, unknown>,
     listeners: new Set<() => void>(),
     live: true,
@@ -32,6 +33,7 @@ vi.mock('../../lib/trading-state', () => ({
     getTradingState: () => m.trading,
     subscribeTradingState: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; },
 }));
+vi.mock('../../lib/shioaji', async original => ({ ...await original<typeof import('../../lib/shioaji')>(), fetchInfo: m.info }));
 vi.mock('../../lib/order-outcome', () => ({ reconcileAfterUnknownOutcome: m.reconcile }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: vi.fn() }));
@@ -39,11 +41,13 @@ vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: () => undefined }
 vi.mock('./route-badge', () => ({ RouteBadge: () => null, useOrderRoute: () => null }));
 vi.mock('./cond/cond-entry', () => ({ CondCloseNote: () => null }));
 
+import { beginServerInfoRequest, observeServerInfo, type ServerModeGuard } from '../../lib/server-info-store';
+import type { ServerInfo } from '../../lib/shioaji';
 import { OrderConfirmCancelled } from '../../lib/trade';
 import { notStarted } from '../lib/errors';
 import { CLOSE_TEXT } from '../lib/position-close';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
-import { beginOrderDispatch, resetTradingActivityForTest } from '../lib/trading-activity';
+import { beginOrderDispatch, orderDispatchInFlight, resetTradingActivityForTest } from '../lib/trading-activity';
 import { resetUnsettledForTest } from '../lib/unsettled';
 import { PositionCloseSheet } from './position-close-sheet';
 
@@ -55,6 +59,8 @@ const working = (quantity: number) => ({
     order: { id: 'a', action: 'Sell', price: 1080, quantity, order_lot: 'Common', order_cond: 'Cash' },
     status: { status: 'Submitted', order_quantity: quantity, deal_quantity: 0, cancel_quantity: 0, deals: [] },
 }) as unknown as AccountedTrade;
+/** /info 的結果；undefined＝讀不到，環境變成未知 */
+const mode = (simulation?: boolean) => observeServerInfo(beginServerInfoRequest(), simulation === undefined ? undefined : { simulation } as ServerInfo);
 const snap = (close: number) => ({ code: '2330', close, datetime: '2026-12-24 10:00:00' });
 
 let view: ReactTestRenderer | undefined;
@@ -88,7 +94,8 @@ beforeEach(() => {
     m.live = true;
     m.contract = c2330;
     m.snapshot = { snapshot: snap(1085), loading: false };
-    for (const f of [m.quick, m.exit, m.notify, m.reconcile, onClose, onBusy]) f.mockReset();
+    for (const f of [m.quick, m.exit, m.notify, m.reconcile, m.info, onClose, onBusy]) f.mockReset();
+    mode(true);
     setResumeGateForTest({ state: 'ready', resumeSeq: 0, staleAcknowledged: false });
     resetTradingActivityForTest();
     resetUnsettledForTest();
@@ -359,4 +366,43 @@ it('送出中面板被卸載：未送出改用通知，不會不見', async () =
     view = undefined;
     await act(async () => reject(notStarted('風控擋下')));
     expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: CLOSE_TEXT.closeNotSent }));
+});
+
+it.each(['market', 'limit'])('環境未知時按「繼續」，等 /info 期間離開頁面（%s）：不交給 lib（不會有確認面板），用通知告知沒送出', async kind => {
+    let answer!: () => void;
+    m.info.mockImplementation(() => new Promise<void>(r => { answer = () => { mode(true); r(); }; }));
+    await open();
+    if (kind === 'limit') await press(one('position-close-limit'));
+    mode(undefined);
+    await go();
+    expect(m.info).toHaveBeenCalledOnce();
+    await act(async () => view!.unmount());
+    view = undefined;
+    await act(async () => { answer(); await vi.advanceTimersByTimeAsync(0); });
+    expect(m.exit).not.toHaveBeenCalled();
+    expect(m.quick).not.toHaveBeenCalled();
+    expect(m.notify.mock.calls).toEqual([[{ kind: 'err', title: CLOSE_TEXT.closeNotSent, body: `2330：${CLOSE_TEXT.left}` }]]);
+    expect(m.reconcile).not.toHaveBeenCalled();
+    expect(orderDispatchInFlight()).toBe(false);
+});
+
+it('環境未知時按「繼續」、面板還在：確認和之前相同才交給 lib，帶同一份環境記錄；不同或讀不到就不送', async () => {
+    await open();
+    for (const [answer, words] of [[false, '正式環境'], [undefined, '還無法確認']] as const) {
+        mode(true);
+        mode(undefined);
+        m.info.mockImplementation(async () => { mode(answer); });
+        await go();
+        expect(text(one('position-close-feedback'))).toContain(words);
+        expect(m.exit).not.toHaveBeenCalled();
+    }
+    mode(true);
+    mode(undefined);
+    m.info.mockImplementation(async () => { mode(true); });
+    await go();
+    expect(m.exit).toHaveBeenCalledOnce();
+    const { serverMode } = m.exit.mock.calls[0]![4] as { serverMode: ServerModeGuard };
+    expect(serverMode()).toBe(true);
+    mode(false);
+    expect(serverMode()).toBe(false);
 });

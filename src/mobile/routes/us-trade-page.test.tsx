@@ -3,6 +3,7 @@
 // - 沒有 trade-buy／trade-sell、持倉摘要、未成交連結、五檔；底部固定「美股僅供看盤（手機版不提供美股下單）」。
 // - 主價取一般盤（us.regular），不取 tick.close；合約載入後最近查看記 US:AAPL、目前商品 US:AAPL。
 // - 合約載入失敗：「找不到商品或載入失敗」＋重試。送單、改單、刪單、開下單面板都不會被呼叫。
+import '../../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

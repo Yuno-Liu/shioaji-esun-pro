@@ -4,12 +4,15 @@
 // - closableOf：現在最多能平多少＝持倉數量 − 場上同方向、會平掉這筆的委託。看得到的委託一律扣掉；
 //   委託還沒確認時（ordersKnown＝false）場上可能還有沒列出來的，畫面說明。
 // - executeClose：呼叫 src/lib 送出，lib 內部開確認面板。市價同以往；限價是一筆限價 ROD 委託（整張或盤中零股，不混送）。
+//   帶 stillOpen 時（平倉面板）：先等環境確認好，再看面板還在不在；已經離開就不送，也不會出現確認面板。
 // - assertStillClosable：真正送出前重讀持倉與委託，數量超過現在可平的就不送。
 
 import { canTrade } from '../../lib/account-tradable';
 import { contractMarket, isWarrantContract } from '../../lib/contract-market';
 import { isOddLot, SHARES_PER_LOT } from '../../lib/odd-lot';
 import { esunStockLegProblem } from '../../lib/order-route';
+import { captureServerMode } from '../../lib/server-info-store';
+import { ensureServerMode } from '../../lib/server-mode-ready';
 import { creditExitLabel, stockExitFor, type CreditExitCond } from '../../lib/stock-exit-cond';
 import { placeQuickOrder, placeStockExitByShares } from '../../lib/trade';
 import { getTradingState } from '../../lib/trading-state';
@@ -55,6 +58,7 @@ export const CLOSE_TEXT = {
     unitGone: '可平倉的數量變了，原本選的單位不能用了；請重新選數量',
     changed: '現在可平倉的數量不夠（場上可能有同方向的委託），這筆沒有送出；請核對數量後再按一次',
     priceExpired: '確認期間重新同步過行情，限價可能過期，這筆沒有送出',
+    left: '還沒確認就離開了這個頁面，這筆沒有送出',
 } as const;
 
 /** 列的識別（不含數量：數量變動時說明面板跟著顯示最新值） */
@@ -265,25 +269,36 @@ export function assertStillClosable(plan: ClosePlan, p: AccountedPosition): () =
     };
 }
 
-/** 依平倉方式呼叫 src/lib（lib 內部會開確認面板，確認只出現一次）。verify：呼叫端在真正送出前的最後檢查 */
-export async function executeClose(plan: ClosePlan, verify?: () => void): Promise<void> {
+/**
+ * 依平倉方式呼叫 src/lib（lib 內部會開確認面板，確認只出現一次）。verify：呼叫端在真正送出前的最後檢查。
+ * stillOpen：開啟平倉的面板還在不在。環境未知時 lib 會先等 /info 才開確認面板，這段時間可能已經換到別檔；
+ * 所以在這裡先等完，確定面板還在才交給 lib（帶同一份環境記錄，lib 不用再等）。
+ */
+export async function executeClose(plan: ClosePlan, verify?: () => void, stillOpen?: () => boolean): Promise<void> {
     // 玉山環境切換中不送玉山帳戶（永豐照常）；平倉流程（含 lib 確認面板）期間計入「委託送出中」，環境切換因此擋下
     assertNoEnvSwitch(plan.account);
     const release = beginOrderDispatch();
     const beforeSend = () => { closeBeforeSend(plan.account); assertNotReconciling(plan); verify?.(); };
     try {
+        const serverMode = stillOpen && captureServerMode();
+        if (serverMode) {
+            await ensureServerMode(serverMode);
+            if (!stillOpen()) throw notStarted(CLOSE_TEXT.left);
+        }
+        const mode = serverMode ? { serverMode } : {};
         if (plan.kind === 'futures') {
             await placeQuickOrder(plan.contract, plan.action, plan.limit ?? null, plan.lots, {
                 account: plan.account,
                 ocType: 'Cover',
                 source: 'manual',
                 ...(plan.limit === undefined ? {} : { orderType: 'ROD' as const }),
+                ...mode,
                 beforeSend,
             });
             return;
         }
         if (plan.limit === undefined) {
-            await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, beforeSend });
+            await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, ...mode, beforeSend });
             return;
         }
         const odd = plan.shares < SHARES_PER_LOT;
@@ -296,6 +311,7 @@ export async function executeClose(plan: ClosePlan, verify?: () => void): Promis
             ...(plan.orderCond ? { orderCond: plan.orderCond } : {}),
             // 委託以張送出；選的可能是股，確認面板同時寫出股數
             ...(odd ? {} : { confirmNote: `共 ${fmtInt(plan.shares)} 股` }),
+            ...mode,
             beforeSend,
         });
     } finally {

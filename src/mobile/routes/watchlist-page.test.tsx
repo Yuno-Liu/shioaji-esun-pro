@@ -145,6 +145,7 @@ import {
     WatchlistPage,
     WatchQuoteProbe,
 } from './watchlist-page';
+import { rememberSymbolList, symbolListFor } from '../lib/symbol-list';
 
 // ---- 假的 IntersectionObserver：測試手動決定哪些元素可見 ----
 type Entry = { target: object; isIntersecting: boolean };
@@ -410,6 +411,30 @@ describe('WatchlistPage interactions', () => {
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2317' });
     });
 
+    it('點列時把畫面上的順序交給上一檔／下一檔', async () => {
+        await render();
+        const order = view!.root.findAll(n => n.type === 'li' && typeof n.props['data-code'] === 'string').map(n => n.props['data-code'] as string);
+        await act(async () => { rowButton('2454').props.onClick(); });
+        const list = symbolListFor('2454')!;
+        expect(list.title).toMatch(/^自選「.+」$/);
+        expect(list.entries.map(e => e.key)).toEqual(order);
+        expect(order.length).toBeGreaterThan(2);
+    });
+
+    it('從搜尋、指數列直接開啟：不沿用之前剛好停在這一檔的清單', async () => {
+        const stale = (code: string) => rememberSymbolList('盤中異動', [{ key: code }, { key: '2603' }], code);
+        await render();
+        await act(async () => { view!.root.find(n => n.props['data-testid'] === 'watch-search' && n.type === 'button').props.onClick(); });
+        stale('2330');
+        await act(async () => { view!.root.find(n => typeof n.props.onOpenTrade === 'function').props.onOpenTrade('2330'); });
+        expect(m.navigate).toHaveBeenLastCalledWith({ name: 'trade', code: '2330' });
+        expect(symbolListFor('2330')).toBeNull();
+        stale('IX0001');
+        await act(async () => { view!.root.find(n => n.props['data-testid'] === 'watch-index-IX0001' && n.type === 'button').props.onClick(); });
+        expect(m.navigate).toHaveBeenLastCalledWith({ name: 'trade', code: 'IX0001' });
+        expect(symbolListFor('IX0001')).toBeNull();
+    });
+
     it('long press opens actions instead of navigating; remove needs a second tap', async () => {
         vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
         await render();
@@ -628,6 +653,7 @@ describe('WatchlistPage 操作面板「買進…／賣出…」（S1：只開下
         const badge = (id: string) => row(id).find(n => n.type === 'span' && typeof n.props.className === 'string' && n.props.className.includes(wlStyles.sideBadge));
         expect(badge('watch-action-buy').props.children).toBe('買');
         expect(badge('watch-action-buy').props.className).toContain(fill.up.strong);
+        expect(row('watch-action-alert').findAllByType('button')).toHaveLength(1);
         expect(badge('watch-action-sell').props.children).toBe('賣');
         expect(badge('watch-action-sell').props.className).toContain(fill.down.strong);
         for (const k of ORDER_FNS) expect(m[k], k).not.toHaveBeenCalled();

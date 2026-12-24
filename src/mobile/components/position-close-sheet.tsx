@@ -1,7 +1,7 @@
 // src/mobile/components/position-close-sheet.tsx — 平倉面板（持倉頁直接載入；交易頁的持倉列第一次按「平倉」才載入）
 //
 // - 選市價或限價、選數量（預設全部可平倉的數量），按「繼續」才呼叫 lib/position-close 的 executeClose；
-//   lib 內部再開確認面板，滑動後才送出，確認只出現一次。
+//   lib 內部再開確認面板，滑動後才送出，確認只出現一次。確認面板出現前就離開這個頁面：不再開確認面板，也不送出。
 // - 選的數量和單位一起記著（pick），送出前都不換算：可平的數量變了、單位不能用了，只會擋下並說明原因。
 // - 可平倉數量＝持倉 − 場上同方向的委託（closableOf）。按「繼續」時與真正送出前各重讀一次，超過就不送。
 // - 限價的帶入規則與下單面板同一套（useMobileTicket）：等最新價時留空、不把舊價當現價、參考價會標示、回前景後要重新確認。
@@ -184,7 +184,7 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
             await executeClose(shown, () => {
                 if (shown.limit !== undefined && getResumeGate().resumeSeq !== seq) throw notStarted(CLOSE_TEXT.priceExpired);
                 stillClosable();
-            });
+            }, () => mounted.current);
             notify({ kind: 'ok', title: CLOSE_TEXT.closeSent, body: `${shown.contract.code} ${closeHowText(shown)} ${secretMoney(planQtyText(shown))}` });
             if (mounted.current) onClose();
         } catch (err) {

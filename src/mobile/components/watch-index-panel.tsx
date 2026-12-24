@@ -15,12 +15,11 @@
 import { useSyncExternalStore } from 'react';
 import type { ContractBase } from '../../lib/types/contract';
 import { fmtSigned } from '../../lib/utils/format';
-import { navigate } from '../lib/hash-router';
 import { fmtInt } from '../lib/num-format';
 import { sparkSessionClosed, subscribeSparkClock } from '../lib/watch-sparkline-data';
 import * as styles from '../styles/watch-index-panel.css';
 import { focusRing, pressable } from '../styles/primitives.css';
-import { DirArrow, useIndexView, WATCH_INDICES } from './watch-index-strip';
+import { DirArrow, openIndexTrade, useIndexView, WATCH_INDICES } from './watch-index-strip';
 import { WatchSparkCell } from './watch-sparkline';
 
 /** 元 → 億（四捨五入到整數、千分位）；空字串、非數字、負數視為沒有資料（undefined） */
@@ -53,7 +52,7 @@ function IndexColumn({ contract, label }: { contract: ContractBase; label: strin
             type='button'
             className={`${styles.column} ${pressable} ${focusRing}`}
             aria-label={aria}
-            onClick={() => navigate({ name: 'trade', code })}
+            onClick={() => openIndexTrade(code)}
             data-testid={`watch-index-panel-${code}`}
             data-source={live ? 'live' : has ? 'snapshot' : 'none'}
             data-dir={dir}

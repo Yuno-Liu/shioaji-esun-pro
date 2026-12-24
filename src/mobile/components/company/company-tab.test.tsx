@@ -99,6 +99,7 @@ import { BASE, createFakeHost, type FakeHost } from '../../../lib/company-data/_
 import { createCompanyDataClient, type CompanyDataClient } from '../../../lib/company-data/client';
 import { createMemoryStore } from '../../../lib/company-data/store';
 import { fmtPct } from '../../../lib/utils/format';
+import { rememberSymbolList, symbolListFor } from '../../lib/symbol-list';
 import { CompanyTab, NO_COMPANY_TEXT, notCoveredText, UNSUPPORTED_DETAIL } from './company-tab';
 import { THIRD_PARTY_NOTE } from './company-sections';
 import { RELATION_LIVE_LIMIT } from './relation-quotes';
@@ -532,9 +533,13 @@ describe('2330（已研究）', () => {
         expect(tw.length).toBeGreaterThan(0);
         expect(foreign.length).toBeGreaterThan(0);
         for (const r of foreign) expect(r.props.onClick).toBeUndefined();
+        const code = tw[0]!.props['data-code'] as string;
+        rememberSymbolList('盤中異動', [{ key: code }, { key: '2603' }], code);
         await press(tw[0]!);
         expect(m.navigate).toHaveBeenCalledTimes(1);
-        expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: tw[0]!.props['data-code'] });
+        expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code });
+        // 不沿用之前剛好停在這一檔的來源清單（上一檔／下一檔）
+        expect(symbolListFor(code)).toBeNull();
     });
 
     it('來源：資料時點、研究出處、官方來源、免責；外部連結都是 http(s)、新分頁、rel="noopener noreferrer"', async () => {

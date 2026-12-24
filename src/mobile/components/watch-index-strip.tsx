@@ -35,6 +35,7 @@ import type { Snapshot } from '../../lib/types/market';
 import { fmtPct, fmtPrice } from '../../lib/utils/format';
 import { loadWatchIndexPanel } from '../lib/deferred-modules';
 import { navigate } from '../lib/hash-router';
+import { dropSourceSymbolList } from '../lib/symbol-list';
 import { focusRing, pressable } from '../styles/primitives.css';
 import * as styles from '../styles/watchlist.css';
 import { ModuleErrorBoundary, retryableLazy } from './route-error-boundary';
@@ -101,6 +102,9 @@ export function resetIndexSnapshotsForTest(): void {
     listeners.clear();
 }
 
+/** 指數快照（loadIndexSnapshots 讀到的；自選頁指數列與大盤共用）；還沒讀到時 undefined */
+export const useIndexSnapshot = (code: string): Snapshot | undefined => useSyncExternalStore(subscribe, () => snapshots.get(code), () => undefined);
+
 /** 指數即時報價：直接以 ContractBase 訂閱 Quote（不經 ensureContract，沒有合約解析請求） */
 function useIndexQuote(contract: ContractBase) {
     const code = contract.code;
@@ -119,7 +123,7 @@ function useIndexQuote(contract: ContractBase) {
 export function useIndexView(contract: ContractBase) {
     const code = contract.code;
     const index = useIndexQuote(contract);
-    const snap = useSyncExternalStore(subscribe, () => snapshots.get(code), () => undefined);
+    const snap = useIndexSnapshot(code);
     const liveClose = index ? Number(index.close) : NaN;
     const live = Number.isFinite(liveClose) && liveClose > 0;
     const close = live ? liveClose : snap ? Number(snap.close) : NaN;
@@ -153,6 +157,12 @@ export function DirArrow({ dir }: { dir: 'up' | 'down' }) {
     );
 }
 
+/** 指數的交易頁：不是從清單點進來，不沿用之前的來源清單（上一檔／下一檔） */
+export function openIndexTrade(code: string): void {
+    dropSourceSymbolList(code);
+    navigate({ name: 'trade', code });
+}
+
 function IndexCell({ contract, label }: { contract: ContractBase; label: string }) {
     const code = contract.code;
     const { live, has, dir, value, pctText, dirWord } = useIndexView(contract);
@@ -162,7 +172,7 @@ function IndexCell({ contract, label }: { contract: ContractBase; label: string 
             type='button'
             className={`${styles.indexCell} ${pressable} ${focusRing}`}
             aria-label={`${label}指數 ${valueText}${pctText ? `，${dirWord} ${pctText}` : ''}，開啟交易頁`}
-            onClick={() => navigate({ name: 'trade', code })}
+            onClick={() => openIndexTrade(code)}
             data-testid={`watch-index-${code}`}
             data-source={live ? 'live' : has ? 'snapshot' : 'none'}
             data-dir={dir}

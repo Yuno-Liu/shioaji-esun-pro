@@ -71,6 +71,7 @@ import { resetSheetStackForTest } from '../lib/sheet-stack';
 import { TOUCH_MIN } from '../styles/tokens';
 import { NOTICE_EMPTY_TEXT, NOTICE_KIND_TEXT, NoticeCenterSheet, noticeTimeText } from './notice-center-sheet';
 import { closeAwayView, getAwayView } from '../lib/away-notice';
+import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
 import { ToastHost } from './toast-host';
 
 let view: ReactTestRenderer | undefined;
@@ -126,6 +127,26 @@ afterEach(async () => {
     resetSheetStackForTest();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+});
+
+describe('到價提醒', () => {
+    it('最上面一列打開提醒清單；到價的通知逐檔開交易頁，並先關閉面板', async () => {
+        const hash = await import('../lib/hash-router');
+        const navigate = vi.spyOn(hash, 'navigate').mockImplementation(() => undefined);
+        const alerts = ['2330', '2317'].map(code => ({ code, name: code, text: '漲到 600 以上，成交 601' }));
+        h.log = [{ kind: 'info', title: '到價提醒：2 檔', body: '內文', alerts, ts: NOW } as unknown as LoggedNotice];
+        const onClose = vi.fn();
+        await act(async () => { view = create(createElement(NoticeCenterSheet, { open: true, onClose })); });
+        expect(all('notice-alert').map(text)).toEqual(['2330：漲到 600 以上，成交 601', '2317：漲到 600 以上，成交 601']);
+        await act(async () => { all('notice-alert')[1]!.props.onClick(); });
+        expect(navigate).toHaveBeenCalledWith({ name: 'trade', code: '2317' });
+        await act(async () => { one('notice-price-alerts').props.onClick(); });
+        expect(onClose).toHaveBeenCalledTimes(2);
+        expect(getAlertSheetView()).toEqual({ code: null });
+        closePriceAlerts();
+        expect(h.openTicket).not.toHaveBeenCalled();
+        navigate.mockRestore();
+    });
 });
 
 describe('noticeTimeText', () => {

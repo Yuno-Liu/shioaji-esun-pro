@@ -83,6 +83,7 @@ import {
     resetRankingForTest,
     sortRanking,
 } from './ranking-list';
+import { symbolListFor } from '../lib/symbol-list';
 
 const T0 = new Date('2026-11-06T10:00:00+08:00').getTime();
 
@@ -310,6 +311,7 @@ describe('RankingList', () => {
         await render();
         await act(async () => { byTestId('ranking-row-button')[0]!.props.onClick(); });
         expect(props.onOpen).toHaveBeenCalledWith('2330');
+        expect(symbolListFor('2330')?.title).toBe('排行「漲幅」');
     });
 
     it('加入自選：呼叫 onAdd；已在自選的列停用；不可加入時停用', async () => {

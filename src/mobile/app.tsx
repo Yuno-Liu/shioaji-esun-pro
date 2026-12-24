@@ -15,6 +15,7 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { closeCondWizard, publishCondWatchFailed, useCondLink, useCondVisible, useCondWizardRequest } from './components/cond/cond-link';
 import { AwaySummaryHost } from './components/away-summary-host';
 import { OrderConfirmSheet } from './components/order-confirm-sheet';
+import { PriceAlertHost } from './components/price-alert-host';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from './components/route-error-boundary';
 import { StatusBar } from './components/status-bar';
 import { ToastHost } from './components/toast-host';
@@ -23,6 +24,7 @@ import { useFillSound } from './hooks/use-fill-sound';
 import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
 import { useRiskPnlFeed } from './hooks/use-risk-pnl-feed';
+import { useCloseSheetsOnSymbolChange } from './hooks/use-symbol-sheets';
 import { useTradingValue } from './hooks/use-trading-value';
 import { useWakeLock } from './hooks/use-wake-lock';
 import { loadCondWatch, loadCondWizardSheet, loadHoldingsList, loadNoticeCenterSheet, loadRankingList, loadSearchSheet, loadWatchListSheet, loadWatchSparkline } from './lib/deferred-modules';
@@ -332,6 +334,7 @@ export function MobileShell() {
 
     const route = useHashRoute();
     const routeKey = formatRoute(route);
+    useCloseSheetsOnSymbolChange(route);
     const ui = useMobileUi();
     const envSwitchMounted = useMountedOnce(ui.envSwitch !== null);
     const ticketMounted = useMountedOnce(ui.ticket !== null);
@@ -421,6 +424,7 @@ export function MobileShell() {
                         </div>
                         <ToastHost />
                         <AwaySummaryHost />
+                        <PriceAlertHost />
                         {/* 下單與委託操作面板各自一個邊界：一邊載入失敗不連帶另一邊 */}
                         <ModuleErrorBoundary
                             onRetry={resetTicketSheet}

@@ -24,6 +24,7 @@ import { isUsIndexKey } from '../../lib/contract-key';
 import { ensureContract, getCachedContract, primeContract, useContract } from '../../lib/contracts-cache';
 import type { ContractInfo } from '../../lib/types/contract';
 import { getUsContractRecord, loadUsInfo, toUsContractInfo } from '../../lib/us/us-contracts';
+import { FullscreenPlaceholder } from '../components/symbol-nav';
 import { UsChart } from '../components/us/us-chart';
 import { UsQuoteHeader } from '../components/us/us-header';
 import { setCurrentCode } from '../lib/mobile-store';
@@ -144,6 +145,9 @@ export function UsTradeView({ code, onOpenSwitch, switchOpen = false, switchRef,
                                     )
                                     : <span>載入商品資訊…</span>}
                             </div>
+                            <FullscreenPlaceholder title={shown}>
+                                <span>{loadError ? '找不到商品或載入失敗' : '載入商品資訊…'}</span>
+                            </FullscreenPlaceholder>
                         </div>
                     )
                     : chart ?? <UsChart code={code} contract={contract} />}

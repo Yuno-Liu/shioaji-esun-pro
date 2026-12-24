@@ -22,7 +22,7 @@
 // - 請求：除了可見列的行情訂閱（QuoteRow 既有機制，與自選相同）與迷你走勢（依設定，與自選相同）之外，
 //   只有股價類排序開啟（或選擇、按［⟳］）時的批次快照 POST 1 個（≤500 檔一批；5 秒內沿用）；持倉順序與股票代號 0 個。
 
-import { memo, useCallback, useEffect, useMemo, useReducer, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type { PriceQuoteState } from '../../hooks/use-stream';
 import { getCachedContract, useContract } from '../../lib/contracts-cache';
 import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
@@ -33,8 +33,10 @@ import type { AccountedPosition } from '../../lib/types/portfolio';
 import { useTickQuote } from '../hooks/use-paced-quote';
 import { navigate } from '../lib/hash-router';
 import { openTicket } from '../lib/mobile-store';
+import { openPriceAlerts } from '../lib/price-alert-link';
 import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
 import { usePunishedCodes } from '../lib/regulatory-punish';
+import { rememberSymbolList } from '../lib/symbol-list';
 import type { SortItem } from '../lib/watch-sort';
 import { fill } from '../styles/primitives.css';
 import * as sortStyles from '../styles/watch-sort.css';
@@ -171,6 +173,7 @@ function HoldingActionsSheet({ code, onClose, onOpen }: { code: string | null; o
                 <div className={styles.actionSheet}>
                     <GroupedSection>
                         <ListRow title='開啟交易頁' chevron onClick={() => { onOpen(code); onClose(); }} testId='holding-action-open' />
+                        {tradable && <ListRow title='到價提醒…' onClick={() => { onClose(); openPriceAlerts(code); }} testId='holding-action-alert' />}
                         {tradable && (
                             <ListRow
                                 title='買進…'
@@ -218,6 +221,13 @@ export function HoldingsList({ metric, onOpen }: { metric: WatchMetric; onOpen: 
         const seen = new Set(order);
         return [...order.flatMap(k => byKey.get(k) ?? []), ...holdings.filter(h => !seen.has(h.key))];
     }, [order, holdings]);
+    // 點列時把畫面上的順序交給交易頁的上一檔／下一檔
+    const shownRef = useRef(shown);
+    shownRef.current = shown;
+    const open = useCallback((code: string) => {
+        rememberSymbolList('持倉', shownRef.current.map(h => ({ key: h.code, name: getCachedContract(h.code)?.name })), code);
+        onOpen(code);
+    }, [onOpen]);
     const [actionCode, setActionCode] = useState<string | null>(null);
     const onActions = useCallback((code: string) => setActionCode(code), []);
     const onTicket = useCallback((code: string) => { openTicket({ code, source: 'other' }); }, []);
@@ -276,13 +286,13 @@ export function HoldingsList({ metric, onOpen }: { metric: WatchMetric; onOpen: 
                         spark={spark}
                         punished={punished.has(h.code)}
                         privMoney={privMoney}
-                        onOpen={onOpen}
+                        onOpen={open}
                         onActions={onActions}
                         onTicket={onTicket}
                     />
                 ))}
             </ul>
-            <HoldingActionsSheet code={actionCode} onClose={() => setActionCode(null)} onOpen={onOpen} />
+            <HoldingActionsSheet code={actionCode} onClose={() => setActionCode(null)} onOpen={open} />
         </>
     );
 }
