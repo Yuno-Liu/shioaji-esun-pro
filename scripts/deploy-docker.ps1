@@ -59,7 +59,7 @@ $EnvFile = Join-Path $ProjectRoot ".env"
 # 沿用殘留的上游與舊密碼（compose 以 shell 環境優先於 .env）。
 $ManagedEnvNames = @(
     "ESUN_BRIDGE_UPSTREAM", "WEB_PORT", "ESUN_SERVER_HOST", "ESUN_SERVER_PORT", "ESUN_BRIDGE_TOKEN",
-    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "GIT_REVISION"
+    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "ESUN_CONFIG_DIR", "GIT_REVISION"
 )
 $OriginalEnv = @{}
 foreach ($name in $ManagedEnvNames) {
@@ -208,10 +208,20 @@ function Test-DockerPrerequisites {
 function Initialize-ConfigFiles {
     Write-Info "檢查設定檔與憑證目錄..."
 
+    # 永豐固定掛載 ./certs；玉山預設也用它
     if (-not (Test-Path "certs")) {
         New-Item -ItemType Directory -Path "certs" -Force | Out-Null
         Write-Success "已建立憑證放置目錄: ./certs/ (請將玉山憑證 .p12 放入此目錄)"
     }
+
+    # 玉山設定檔與憑證可以放在獨立目錄（docs/fork/esun.md）。docker 會把不存在的來源建成空目錄，所以打錯時要先擋下
+    $configDir = Get-EffectiveSetting "ESUN_CONFIG_HOST_DIR" "."
+    foreach ($dir in @($configDir, (Get-EffectiveSetting "ESUN_CERTS_HOST_DIR" "./certs"))) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+            throw "找不到目錄 ${dir}，請檢查 .env 的 ESUN_CONFIG_HOST_DIR 與 ESUN_CERTS_HOST_DIR"
+        }
+    }
+    $singleConfig = Join-Path $configDir "esun-config.ini"
 
     $dedicatedCandidates = @(
         "esun-config.simulation.ini",
@@ -222,19 +232,19 @@ function Initialize-ConfigFiles {
     )
     $hasDedicatedConfig = $false
     foreach ($cand in $dedicatedCandidates) {
-        if (Test-Path $cand) {
+        if (Test-Path -LiteralPath (Join-Path $configDir $cand)) {
             $hasDedicatedConfig = $true
             break
         }
     }
 
     # If dedicated config exists, check if esun-config.ini is an unedited copy of esun-config.ini.example
-    if ($hasDedicatedConfig -and (Test-Path "esun-config.ini") -and (Test-Path "esun-config.ini.example")) {
+    if ($hasDedicatedConfig -and (Test-Path -LiteralPath $singleConfig) -and (Test-Path "esun-config.ini.example")) {
         try {
             $hashExample = (Get-FileHash "esun-config.ini.example" -Algorithm SHA256).Hash
-            $hashCurrent = (Get-FileHash "esun-config.ini" -Algorithm SHA256).Hash
+            $hashCurrent = (Get-FileHash -LiteralPath $singleConfig -Algorithm SHA256).Hash
             if ($hashExample -eq $hashCurrent) {
-                Remove-Item "esun-config.ini" -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $singleConfig -Force -ErrorAction SilentlyContinue
                 Write-Info "已偵測到專用環境設定檔，自動移除未編輯的預設範本 esun-config.ini"
             }
         } catch {
@@ -252,7 +262,7 @@ function Initialize-ConfigFiles {
     )
     $hasAnyConfig = $false
     foreach ($cand in $allEsunConfigs) {
-        if (Test-Path $cand) {
+        if (Test-Path -LiteralPath (Join-Path $configDir $cand)) {
             $hasAnyConfig = $true
             break
         }
@@ -260,7 +270,7 @@ function Initialize-ConfigFiles {
 
     if (-not $hasAnyConfig) {
         if (Test-Path "esun-config.ini.example") {
-            Copy-Item "esun-config.ini.example" "esun-config.ini"
+            Copy-Item "esun-config.ini.example" $singleConfig
             Write-Success "已從 esun-config.ini.example 自動初始化 esun-config.ini (請編輯填寫您的帳號與 API 金鑰)"
         } else {
             Write-Warn "找不到 esun-config.ini.example，無法初始化 esun-config.ini"
@@ -345,6 +355,12 @@ function Start-HostBridgeProcess {
     # 與 compose 的 ESUN_ALLOWED_HOSTS=${WEB_SERVER_NAMES} 一致（shell > .env > 空）
     if (-not $bridgeEnv["ESUN_ALLOWED_HOSTS"]) {
         $bridgeEnv["ESUN_ALLOWED_HOSTS"] = Get-EffectiveSetting "WEB_SERVER_NAMES" ""
+    }
+    # 與容器模式相同：設定檔放在獨立目錄時從那裡讀；自行設定的 ESUN_CONFIG_DIR 優先
+    $bridgeEnv["ESUN_CONFIG_DIR"] = $script:OriginalEnv["ESUN_CONFIG_DIR"]
+    $configDir = Get-EffectiveSetting "ESUN_CONFIG_HOST_DIR" ""
+    if (-not $bridgeEnv["ESUN_CONFIG_DIR"] -and $configDir) {
+        $bridgeEnv["ESUN_CONFIG_DIR"] = (Resolve-Path -LiteralPath $configDir).Path
     }
     $bindHost = Get-EffectiveSetting "ESUN_HOST_BRIDGE_BIND" "127.0.0.1"
     $bridgeEnv["ESUN_SERVER_HOST"] = $bindHost

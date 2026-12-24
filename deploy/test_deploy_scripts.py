@@ -225,6 +225,47 @@ class PowerShellCondTokenTest(PowerShellDeployScriptTest):
 SERVICES_UP = "--no-deps shioaji-pro-web shioaji-server cond-engine"
 BRIDGE_UP = "--no-deps --no-recreate esun-bridge"
 
+
+
+class _ConfigDirCases:
+    """玉山設定檔與憑證放在獨立目錄（ESUN_CONFIG_HOST_DIR、ESUN_CERTS_HOST_DIR）；bash 與 PowerShell 共用。"""
+
+    dir: str
+
+    def run_up(self, env_file: str, expect: int = 0) -> list[str]:  # pragma: no cover - 由子類別實作
+        """執行 up，回傳 docker 參數。"""
+        raise NotImplementedError
+
+    def path(self, *parts: str) -> str:
+        return os.path.join(self.dir, *parts)
+
+    def test_default_directories_are_unchanged(self) -> None:
+        _write(self.path("esun-config.ini.example"), "[Core]\n")
+        self.run_up("WEB_PORT=8080\n")
+        self.assertTrue(os.path.isdir(self.path("certs")))
+        self.assertEqual(_read(self.path("esun-config.ini")), "[Core]\n")
+
+    def test_dedicated_directory_is_used_and_project_root_stays_clean(self) -> None:
+        os.makedirs(self.path("private", "esun", "certs"))
+        _write(self.path("esun-config.ini.example"), "[Core]\n")
+        env = "ESUN_CONFIG_HOST_DIR=./private/esun\nESUN_CERTS_HOST_DIR=./private/esun/certs\n"
+        # 沒有任何設定檔：範本建立在指定的目錄
+        self.run_up(env)
+        self.assertTrue(os.path.isfile(self.path("private", "esun", "esun-config.ini")))
+        # 已有專用設定檔：未編輯的範本移除，不再建立
+        _write(self.path("private", "esun", "esun-config.simulation.ini"), "[Core]\nEntry = x\n")
+        self.run_up(env)
+        self.assertEqual(sorted(os.listdir(self.path("private", "esun"))), ["certs", "esun-config.simulation.ini"])
+        self.assertFalse(os.path.exists(self.path("esun-config.ini")))
+
+    def test_missing_directory_stops_before_docker_creates_it(self) -> None:
+        for name in ("ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR"):
+            calls = self.run_up(f"{name}=./typo\n", expect=1)
+            self.assertFalse([c for c in calls if c.startswith("compose up")], calls)
+            self.assertIn("找不到目錄 ./typo", self.output)
+            self.assertFalse(os.path.exists(self.path("typo")))
+
+
 # 以函式替身取代 docker、curl、sleep 後執行 deploy-docker.sh 的 main，只記錄 docker 參數
 BASH_FLOW_HARNESS = r"""
 source "$DEPLOY_SH"
@@ -244,7 +285,7 @@ main "$DEPLOY_ACTION"
 
 
 @unittest.skipUnless(BASH, "需要 bash")
-class BashDeployFlowTest(unittest.TestCase):
+class BashDeployFlowTest(_ConfigDirCases, unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = self._tmp.name
@@ -256,7 +297,8 @@ class BashDeployFlowTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def run_main(self, action: str = "up", expect: int = 0, **mock: str) -> list[str]:
-        cleared = ("WEB_PORT", "GIT_REVISION", "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_BRIDGE_TOKEN")
+        cleared = ("WEB_PORT", "GIT_REVISION", "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_BRIDGE_TOKEN",
+                   "ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR")
         env = {k: v for k, v in os.environ.items() if k not in cleared}
         env.update(DEPLOY_PROJECT_ROOT=self.dir, DEPLOY_SH=SH_SCRIPT.replace("\\", "/"), DEPLOY_ACTION=action,
                    MOCK_DOCKER_LOG=self.log.replace("\\", "/"), **mock)
@@ -266,6 +308,10 @@ class BashDeployFlowTest(unittest.TestCase):
         self.output = res.stdout + res.stderr
         self.assertEqual(res.returncode, expect, self.output)
         return _read(self.log).splitlines()
+
+    def run_up(self, env_file: str, expect: int = 0) -> list[str]:
+        _write(self.env_file, env_file)
+        return self.run_main(expect=expect)
 
     def test_up_names_services_and_leaves_existing_bridge_alone(self) -> None:
         for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
@@ -315,7 +361,7 @@ class BashDeployFlowTest(unittest.TestCase):
 # 腳本會改動、且必須在結束時還原的行程環境變數
 MANAGED_ENV = (
     "ESUN_BRIDGE_UPSTREAM", "WEB_PORT", "ESUN_SERVER_HOST", "ESUN_SERVER_PORT", "ESUN_BRIDGE_TOKEN",
-    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "GIT_REVISION",
+    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "ESUN_CONFIG_DIR", "GIT_REVISION",
 )
 
 # 在同一個 pwsh 行程（等同同一個 PowerShell 視窗）內依序執行整支 deploy-docker.ps1。
@@ -377,7 +423,7 @@ foreach ($step in (Get-Content -Raw -Encoding utf8 $env:DEPLOY_STEPS | ConvertFr
 
 
 @unittest.skipUnless(PWSH, "需要 pwsh")
-class PowerShellDeployFlowTest(unittest.TestCase):
+class PowerShellDeployFlowTest(_ConfigDirCases, unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.dir = self._tmp.name
@@ -392,7 +438,7 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         with open(steps_file, "w", encoding="utf-8") as f:
             json.dump(steps, f, ensure_ascii=False)
         cleared = set(MANAGED_ENV) | {"WEB_SERVER_NAMES", "ESUN_HOST_BRIDGE_BIND", "MOCK_ESUN_SDK_MISSING",
-                                      "COND_ENGINE_SEND", "COND_ENGINE_TOKEN"}
+                                      "COND_ENGINE_SEND", "COND_ENGINE_TOKEN", "ESUN_CONFIG_HOST_DIR", "ESUN_CERTS_HOST_DIR"}
         env = {k: v for k, v in os.environ.items() if k.upper() not in cleared}
         env.update(
             DEPLOY_PROJECT_ROOT=self.dir, DEPLOY_PS_SCRIPT=PS_SCRIPT, DEPLOY_ENV_FILE=self.env_file,
@@ -432,6 +478,21 @@ class PowerShellDeployFlowTest(unittest.TestCase):
         expected = expected or {}
         for name in MANAGED_ENV:
             self.assertEqual(result["envAfter"][name], expected.get(name), name)
+
+    def run_up(self, env_file: str, expect: int = 0) -> list[str]:
+        (result,) = self.run_steps([{"params": {"Action": "up"}, "envFile": env_file}])
+        self.assertEqual(result["exit"], expect, self.output)
+        return [r["args"] for r in self.records(result, "docker")]
+
+    def test_host_bridge_reads_dedicated_config_directory(self) -> None:
+        os.makedirs(self.path("private"))
+        plain, dedicated = self.run_steps([
+            {"params": {"Action": "up", "HostBridge": True}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"},
+            {"params": {"Action": "up", "HostBridge": True}, "envFile": "ESUN_BRIDGE_TOKEN=tok\nESUN_CONFIG_HOST_DIR=./private\n"},
+        ])
+        self.assertIsNone(self.start_process(plain)["env"]["ESUN_CONFIG_DIR"])
+        self.assertTrue(os.path.samefile(self.start_process(dedicated)["env"]["ESUN_CONFIG_DIR"], self.path("private")))
+        self.assert_env_restored(dedicated)
 
     def test_full_container_up_leaves_existing_bridge_alone(self) -> None:
         for status in ("Up 34 hours (healthy)", "Exited (0) 2 days ago"):
@@ -615,7 +676,11 @@ class ComposeAndDocsTest(unittest.TestCase):
     def test_esun_bridge_service_is_unchanged(self) -> None:
         # 改了這個區段（連註解），下一次未指定服務的 docker compose up 就可能重建連著玉山正式環境的 bridge。
         # 確定要改時：排在收盤後重建 bridge 的那次更新，並同時更新這個雜湊
-        digest = hashlib.sha256(self.service_block("esun-bridge").rstrip("\n").encode("utf-8")).hexdigest()
+        # ESUN_CERTS_HOST_DIR 沒有設定時展開後與原本相同，compose 不會重建；設定後才會（docs/fork/esun.md 的搬移步驟）
+        block = self.service_block("esun-bridge").rstrip("\n")
+        self.assertEqual(block.count("${ESUN_CERTS_HOST_DIR:-./certs}"), 1)
+        block = block.replace("${ESUN_CERTS_HOST_DIR:-./certs}", "./certs")
+        digest = hashlib.sha256(block.encode("utf-8")).hexdigest()
         self.assertEqual(digest, "c18931adbfb61272a47b95120b187801458d4c3693b0bd8d9938980f9611e62d")
 
     def test_web_and_sidecar_cannot_gain_privileges(self) -> None:
@@ -664,6 +729,10 @@ class ComposeAndDocsTest(unittest.TestCase):
         text = _read(os.path.join(REPO_ROOT, "docs", "fork", "esun.md"))
         self.assertIn("docker compose up -d --no-deps --force-recreate shioaji-server cond-engine", text)
         self.assertIn("docker compose stop cond-engine", text)
+
+    def test_sidecar_never_mounts_esun_directories(self) -> None:
+        self.assertIn("\n      - ./certs:/app/certs:ro\n", self.service_block("shioaji-server"))
+        self.assertNotIn("ESUN_", self.service_block("shioaji-server"))
 
     def test_restart_policies(self) -> None:
         # web 與 sidecar 共用網路命名空間，必須同為 always：Docker Desktop 正常關閉會先停容器，

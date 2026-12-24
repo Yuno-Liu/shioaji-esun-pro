@@ -118,31 +118,43 @@ check_docker() {
 
 init_files() {
     info "檢查設定檔與憑證目錄..."
+    # 永豐固定掛載 ./certs；玉山預設也用它
     if [ ! -d "certs" ]; then
         mkdir -p certs
         success "已建立憑證放置目錄: ./certs/ (請將玉山憑證 .p12 放入此目錄)"
     fi
 
+    # 玉山設定檔與憑證可以放在獨立目錄（docs/fork/esun.md）。docker 會把不存在的來源建成空目錄，所以打錯時要先擋下
+    local cfg_dir certs_dir dir
+    cfg_dir="$(effective_setting ESUN_CONFIG_HOST_DIR .)"
+    certs_dir="$(effective_setting ESUN_CERTS_HOST_DIR ./certs)"
+    for dir in "$cfg_dir" "$certs_dir"; do
+        if [ ! -d "$dir" ]; then
+            error "找不到目錄 ${dir}，請檢查 .env 的 ESUN_CONFIG_HOST_DIR 與 ESUN_CERTS_HOST_DIR"
+            exit 1
+        fi
+    done
+
     # Check for dedicated config files
     has_dedicated=0
     for cand in esun-config.simulation.ini esun-config.sim.ini esun-config.test.ini esun-config.production.ini esun-config.prod.ini; do
-        if [ -f "$cand" ]; then
+        if [ -f "$cfg_dir/$cand" ]; then
             has_dedicated=1
             break
         fi
     done
 
     # If dedicated config exists and esun-config.ini is identical to esun-config.ini.example, remove placeholder
-    if [ "$has_dedicated" -eq 1 ] && [ -f "esun-config.ini" ] && [ -f "esun-config.ini.example" ]; then
-        if cmp -s esun-config.ini esun-config.ini.example; then
-            rm -f esun-config.ini
+    if [ "$has_dedicated" -eq 1 ] && [ -f "$cfg_dir/esun-config.ini" ] && [ -f "esun-config.ini.example" ]; then
+        if cmp -s "$cfg_dir/esun-config.ini" esun-config.ini.example; then
+            rm -f "$cfg_dir/esun-config.ini"
             info "已偵測到專用環境設定檔，自動移除未編輯的預設範本 esun-config.ini"
         fi
     fi
 
     has_any=0
     for cand in esun-config.simulation.ini esun-config.sim.ini esun-config.test.ini esun-config.production.ini esun-config.prod.ini esun-config.ini; do
-        if [ -f "$cand" ]; then
+        if [ -f "$cfg_dir/$cand" ]; then
             has_any=1
             break
         fi
@@ -150,7 +162,7 @@ init_files() {
 
     if [ "$has_any" -eq 0 ]; then
         if [ -f "esun-config.ini.example" ]; then
-            cp esun-config.ini.example esun-config.ini
+            cp esun-config.ini.example "$cfg_dir/esun-config.ini"
             success "已從 esun-config.ini.example 自動初始化 esun-config.ini (請編輯填寫您的帳號與 API 金鑰)"
         fi
     fi

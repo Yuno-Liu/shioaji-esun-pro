@@ -107,7 +107,8 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 | `ESUN_BRIDGE_TOKEN` | 空 | nginx 存取橋接的共享 token；部署腳本會自動產生（不顯示）。瀏覽器不持有 token。 |
 | `COND_ENGINE_SEND` | `off` | 條件單引擎的送單模式：`off` 只記錄；`simulation` 在永豐模擬環境送單。其他值引擎拒絕啟動，沒有正式環境的選項。 |
 | `COND_ENGINE_TOKEN` | 空 | nginx 存取條件單引擎的共享 token；部署腳本會自動產生（不顯示），重複執行不更換。空值時引擎拒絕所有條件單操作，退訂直接走 sidecar，其他功能不受影響。 |
-| `ESUN_CONFIG_HOST_DIR` | `.` | 玉山設定檔所在的主機目錄，唯讀掛載到橋接的 `/app/host-config`。 |
+| `ESUN_CONFIG_HOST_DIR` | `.` | 玉山設定檔所在的主機目錄，唯讀掛載到橋接的 `/app/host-config`。預設會讓橋接也讀得到 `.env`，建議[搬到獨立目錄](#玉山設定檔放在獨立目錄)。 |
+| `ESUN_CERTS_HOST_DIR` | `./certs` | 玉山憑證所在的主機目錄，唯讀掛載到橋接的 `/app/certs`。永豐固定使用 `./certs`。 |
 | `ESUN_BRIDGE_UPSTREAM` | `http://esun-bridge:8090` | nginx 的橋接上游（結尾不要加 `/`）。 |
 | `SHIOAJI_API_UPSTREAM` | `http://127.0.0.1:21322` | nginx 的永豐上游。 |
 
@@ -221,6 +222,47 @@ nginx 透過 `host.docker.internal` 代理到宿主機。若容器連不到宿�
 橋接以 uid 10001 執行。Docker Desktop（Windows／macOS）的綁定掛載對容器內所有使用者可讀，不需調整；
 Linux 主機請確認設定檔與 `certs/esun_cert.p12` 對其他使用者可讀（例如 `chmod o+r`），或在 override 檔中以 `user:` 指定
 與檔案擁有者相同的 uid（此時 `esun-state` volume 的擁有者也要一致）。永豐 sidecar（上游 CLI）目前仍以 root 執行。
+
+## 玉山設定檔放在獨立目錄
+
+預設時橋接掛載整個專案目錄與 `./certs`，所以讀得到 `.env`（內含永豐金鑰與憑證密碼）和永豐憑證；永豐 sidecar 也讀得到玉山憑證。
+把玉山的檔案搬到專案以外的目錄後，兩邊就互相看不到。不搬也照常運作，橋接不會因此重建。
+
+搬移會重建橋接並重新登入玉山，**請在收盤後進行**：
+
+1. 建立獨立目錄，把玉山的檔案**複製**過去（先不要刪原檔）。設定檔的 `[Cert] Path = certs/esun_cert.p12` 以設定檔所在目錄為基準，
+   維持相同的相對位置就不必改：
+
+   ```text
+   C:/Users/<你>/shioaji-private/esun/esun-config.production.ini     # 有測試環境時連 esun-config.simulation.ini 一起
+   C:/Users/<你>/shioaji-private/esun/certs/esun_cert.p12
+   ```
+
+2. `.env` 加上兩行，請用完整路徑、正斜線，後面不要接註解：
+
+   ```dotenv
+   ESUN_CONFIG_HOST_DIR=C:/Users/<你>/shioaji-private/esun
+   ESUN_CERTS_HOST_DIR=C:/Users/<你>/shioaji-private/esun/certs
+   ```
+
+3. 只重建橋接，不動 web 與永豐：
+
+   ```bash
+   docker compose up -d --no-build --no-deps esun-bridge
+   ```
+
+4. 確認登入正常，而且看不到永豐的檔案：
+
+   ```bash
+   curl http://127.0.0.1:8080/esun/health                                  # loggedIn 要是 true，環境要正確
+   docker compose exec esun-bridge ls -A /app/host-config /app/certs       # 只能有玉山的檔案，不能有 .env 或 Sinopac.pfx
+   ```
+
+5. 正常使用一個交易日後，再刪除專案目錄裡玉山的 `esun-config*.ini`（保留 `.example`）與 `certs/esun_cert.p12`。永豐憑證留在 `./certs`，`SJ_CA_PATH` 不用改。
+
+**還原**：把 `.env` 的這兩行刪掉（原檔已刪除時先複製回專案目錄與 `certs/`），再執行步驟 3 的指令，並確認 `/esun/health`。
+
+部署腳本與 `-HostBridge` 都依這兩個設定找檔案；目錄不存在時會停止並提示，不會讓 Docker 建出空目錄。
 
 ## 玉山 API 官方限制與橋接防護
 

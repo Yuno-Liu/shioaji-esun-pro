@@ -220,7 +220,7 @@ services:
       # 設定檔目錄（預設專案根目錄）唯讀掛載；[Cert] Path 的相對路徑以此目錄為基準，
       # 因此既有的 certs/esun_cert.p12 不需搬移
       - ${ESUN_CONFIG_HOST_DIR:-.}:/app/host-config:ro
-      - ./certs:/app/certs:ro
+      - ${ESUN_CERTS_HOST_DIR:-./certs}:/app/certs:ro
       - esun-state:/app/state
     cap_drop:
       - ALL
