@@ -42,6 +42,9 @@
 //   手續費折數與退佣方式依持倉帳戶的券商（lib/broker-cost-settings：永豐、玉山分開，手機版限定；融資年利率、借券費率共用）。
 //   月退且有折扣時淨損益已扣預估退佣：詳細列券商損益後面加「退佣 ≈ N」（StockPnl.rebate＝開倉＋平倉退佣），
 //   摘要卡加「已含預估退佣 ≈ N」（netTotals.rebate／rebateRows），計算明細面板另列交割收取額與退佣。只讀顯示。
+// - 今日損益（估）（lib/day-pnl，純函式）：和累計損益分開；詳細列一格、摘要卡一行。資料不夠時顯示「—」與原因，不猜。
+//   用已經收到的持倉、委託與成交計算，不另外輪詢；今天已全部平倉的商品多載入一次商品資料。
+// - 期貨、選擇權的詳細列有到期日與剩餘天數（商品資料的最後交易日；沒有時寫未知）。
 // - 「詳細｜精簡」檢視（篩選列行尾 Segmented toggle；lib/positions-view 存 localStorage，預設詳細）：
 //   精簡＝每個部位一列（名稱／代碼・條件・多空數量｜淨損益／報酬率・已過或未達兩平；第二列現價＋兩平價，期權為均價），
 //   帳戶分組、摘要、篩選、排序照常、摘要卡較緊湊。
@@ -68,6 +71,7 @@ import { isEsunAccount } from '../../lib/esun';
 import { findEsunInventoryDetail, getEsunInventoryDetailsSnapshot, subscribeEsunInventoryDetails } from '../../lib/esun/account-details';
 import { accountMatches } from '../../lib/flash-account';
 import { SHARES_PER_LOT } from '../../lib/odd-lot';
+import { getQuote } from '../../lib/stream';
 import { getPendingOrderConfirm } from '../../lib/order-confirm';
 import { getRiskSettings } from '../../lib/risk';
 import { reconcileAfterUnknownOutcome } from '../../lib/order-outcome';
@@ -83,7 +87,7 @@ import type { Account, AccountedPosition, Position, StockPosition } from '../../
 import { fmtPct, fmtPrice, fmtSigned } from '../../lib/utils/format';
 import { brokerOfAccount, useBrokerCostSettings, type CostBroker } from '../lib/broker-cost-settings';
 import { fmtInt, fmtStockLots, formatToTick } from '../lib/num-format';
-import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
+import { expiryText, isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
 import { mobileAccountLabel, useAccountSwitchLocked } from '../components/account-switch-sheet';
 import type { BatchPhase, BatchViewGroup } from '../components/batch-exit-sheet';
 import { BottomSheet, SheetFooter } from '../components/bottom-sheet';
@@ -115,8 +119,9 @@ import { usePacedTradingState } from '../hooks/use-paced-trading-state';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { batchSummaryText, runBatchExit, type BatchExitItem, type BatchItemState } from '../lib/batch-exit';
 import { abortBatchExit, BATCH_STOPPED, isBatchExitActive, subscribeBatchExit } from '../lib/batch-exit-auth';
+import { DAY_PNL_TEXT, dayFills, dayPnlItems, dayPnlTotal, futuresDayStart, rowDayPnl, type DayPnl, type DayPnlItem } from '../lib/day-pnl';
 import { navigate } from '../lib/hash-router';
-import { breakEvenRelation, computeStockPnl, stockPnlInputOf, todayStockFills, type StockPnl, type TodayFills } from '../lib/position-pnl';
+import { breakEvenRelation, computeStockPnl, stockPnlInputOf, taipeiYmd, todayStockFills, type StockPnl, type TodayFills } from '../lib/position-pnl';
 import { getMobileUi, openTicket, type TicketCond, type TicketLot } from '../lib/mobile-store';
 import { readPositionsView, writePositionsView, type PositionsView } from '../lib/positions-view';
 import { closeActionText, closeGateProblem, closePlanFor, CLOSE_TEXT, executeClose, positionKey, type ClosePlan } from '../lib/position-close';
@@ -423,6 +428,8 @@ interface RowProps {
     expanded: boolean;
     /** 淨損益（rowPnlOf） */
     rp: RowPnl;
+    /** 今日損益（估） */
+    day: DayPnl;
     onClose: () => void;
     onAddOn: (contract: ContractInfo | undefined) => void;
     onToggleDetail: () => void;
@@ -504,7 +511,7 @@ function pnlSrLabel(rp: RowPnl): string {
     return d !== undefined && d < 1 ? `淨損益（含手續費 ${discountText(d)} 折、證交稅）` : '淨損益（含手續費、證交稅）';
 }
 
-function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsPnl, ydNotice, expanded, rp, onClose, onAddOn, onToggleDetail, onOpenPnl, embeddedId, select, onToggleSelect }: RowProps) {
+function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsPnl, ydNotice, expanded, rp, day, onClose, onAddOn, onToggleDetail, onOpenPnl, embeddedId, select, onToggleSelect }: RowProps) {
     const contract = useContract(p.code);
     const long = p.direction === 'Buy';
     const stock = isStockPosition(p);
@@ -573,7 +580,12 @@ function PositionRow({ p, priv, privMoney, closeDisabled, accountReason, maxAbsP
                 {stock && <Cell label='昨餘' testId='position-yd'>{yd}</Cell>}
                 {stock && <Cell label='成本' testId='position-cost'>{money(cost)}</Cell>}
                 {stock && <Cell label='市值' testId='position-value'>{money(value)}</Cell>}
+                {!stock && <Cell label='到期' testId='position-expiry'>{expiryText(contract)}</Cell>}
+                <Cell label={DAY_PNL_TEXT.label} className={styles.tone[pnlTone(day.value ?? 0)]} testId='position-day'>
+                    {day.value === null ? '—' : maskMoney(fmtSigned(day.value, 0), privMoney)}
+                </Cell>
             </dl>
+            {day.note && <p className={styles.pnlNote} data-testid='position-day-reason'>今日損益：{day.note}</p>}
             {sp && (
                 <button type='button' className={styles.pnlInfo} onClick={onOpenPnl} aria-haspopup='dialog' data-testid='position-pnl-info'>
                     <span className={styles.pnlInfoBody}>
@@ -698,6 +710,8 @@ export function rowPropsEqual(a: RowProps, b: RowProps): boolean {
         && a.ydNotice === b.ydNotice
         && a.expanded === b.expanded
         && a.embeddedId === b.embeddedId
+        && a.day.value === b.day.value
+        && a.day.note === b.day.note
         && rowSelectEqual(a.select, b.select)
         && rowPnlEqual(a.rp, b.rp);
 }
@@ -937,7 +951,17 @@ export function PositionsPage() {
 
     // 商品資料（名稱、漲跌停價、期貨／選擇權別）預先載入快取；失敗時該列平倉停用並說明。
     // 載入完成後遞增 contractsTick，讓市場分段以最新快取重新歸類。
-    const codesKey = [...new Set(positions.map(p => p.code))].sort().join(',');
+    // 今天已全部平倉的商品也要（今日損益的參考價）。
+    const ordersQuery = trading.queries.orders as TradingQueryStatus | undefined;
+    const ordersKnown = !!ordersQuery && ordersQuery.updatedAt !== null && !ordersQuery.error;
+    const trades = trading.trades;
+    const now = Date.now();
+    // 「今天」換了（午夜、期權 15:00）才需要重新分
+    const tradingDay = `${taipeiYmd(now)}|${futuresDayStart(now)}`;
+    const dayOrdersKnown = ordersKnown && !ordersQuery?.needsReconcile;
+    const todayFills = useMemo(() => (dayOrdersKnown ? dayFills(trades ?? [], Date.now()) : null), [dayOrdersKnown, trades, tradingDay]); // eslint-disable-line react-hooks/exhaustive-deps
+    const tradedCodes = todayFills ? [...todayFills.values()].filter(f => f.buy > 0 || f.sell > 0).map(f => f.code) : [];
+    const codesKey = [...new Set([...positions.map(p => p.code), ...tradedCodes])].sort().join(',');
     const [contractsTick, setContractsTick] = useState(0);
     useEffect(() => {
         if (!codesKey) return;
@@ -954,9 +978,6 @@ export function PositionsPage() {
 
     // ---- 淨損益 ----
     // 今日成交只在委託查詢成功後採用（否則無法確定今天沒有買進 → 未判斷當沖）
-    const ordersQuery = trading.queries.orders as TradingQueryStatus | undefined;
-    const ordersKnown = !!ordersQuery && ordersQuery.updatedAt !== null && !ordersQuery.error;
-    const trades = trading.trades;
     const fills = useMemo(() => (ordersKnown ? todayStockFills(trades ?? [], Date.now()) : null), [ordersKnown, trades]);
     const pnlCtx: RowPnlContext = { costs, now: Date.now(), fills };
     const pnlCache = new Map<string, RowPnl>();
@@ -966,6 +987,21 @@ export function PositionsPage() {
         if (!r) { r = rowPnlOf(p, getCachedContract(p.code), pnlCtx); pnlCache.set(key, r); }
         return r;
     };
+    // ---- 今日損益（估）----
+    // 以全部持倉計算（才知道哪些商品今天已全部平倉），合計只加目前篩選範圍內的
+    const dayItems = dayPnlItems(positions, {
+        now,
+        fills: todayFills,
+        ydUncertain: a => !!ydNotice && !isEsunAccount(a),
+        contractOf: getCachedContract,
+        tickOf: code => getQuote(code)?.tick,
+    });
+    const dayOfRow = new Map<AccountedPosition, DayPnlItem>(dayItems.flatMap(i => i.rows.map(p => [p, i] as const)));
+    const dayTotal = dayPnlTotal(dayItems.filter(i => {
+        if (activeFilter && accountKeyOf(i.account) !== activeFilter) return false;
+        const type = getCachedContract(i.code)?.security_type;
+        return market === 'all' || (i.futures ? market === (type === 'OPT' ? 'options' : type === 'FUT' ? 'futures' : null) : market === 'stock');
+    }));
     // 損益與報酬率排序用淨損益（無法計算時以券商數字排序，只影響順序）
     const sortedRows = sort === 'pnl'
         ? sortByValue(rows, p => pnlOf(p).value ?? (finiteNum(p.pnl) ? p.pnl : null))
@@ -1412,6 +1448,7 @@ export function PositionsPage() {
                 allPending={totals.counted === 0 && totals.pending > 0}
                 derivGross={totals.deriv}
                 rebate={totals.rebateRows > 0 ? totals.rebate : 0}
+                day={totalKnown ? dayTotal : null}
                 margin={showMargin ? trading.margin ?? null : null}
                 futuresLabel={accounts.selectedFutures ? mobileAccountLabel(accounts.selectedFutures, priv) : ''}
                 privMoney={privMoney}
@@ -1487,6 +1524,7 @@ export function PositionsPage() {
                                     ydNotice,
                                     expanded: tw ? !!twOpenKeys?.has(key) : expanded.has(key),
                                     rp: pnlOf(p),
+                                    day: rowDayPnl(dayOfRow.get(p)),
                                     onClose: () => rowActions.close(p),
                                     onAddOn: (contract) => rowActions.addOn(p, contract),
                                     onToggleDetail: tw ? () => rowActions.toggleTwDetail(key) : () => rowActions.toggleDetail(key),

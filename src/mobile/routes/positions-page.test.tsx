@@ -2307,3 +2307,57 @@ describe('永豐庫存明細（tw-position-detail，延遲載入）', () => {
         expect(all('tw-position-detail')).toHaveLength(1);
     });
 });
+
+describe('今日損益（估）與到期', () => {
+    const READ = { queries: { positions: { updatedAt: 1, needsReconcile: false, error: null, reasons: [] }, orders: { updatedAt: 1 } } };
+    const soldToday = {
+        account: stockAcc, contract: { code: '2317' },
+        order: { action: 'Sell', quantity: 1, price: 210, order_lot: 'Common', order_cond: 'Cash' },
+        status: { status: 'Filled', deal_quantity: 1, deals: [{ seq: '1', price: 210, quantity: 1, ts: Date.UTC(2026, 11, 24, 2, 0) / 1000 }] },
+    };
+    beforeEach(() => {
+        vi.useFakeTimers({ now: Date.UTC(2026, 11, 24, 3, 0), toFake: ['Date'] }); // 台北 11:00
+        m.contracts = {
+            '2330': { ...stk2330, update_date: '2026/12/24' },
+            '2317': { ...stk2330, code: '2317', reference: 200, update_date: '2026/12/24' },
+            TXFL6: { ...txf, last_trading_date: '2026/12/30' },
+        };
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('每列一格、摘要一行，和累計損益分開；已全部賣掉的也計入；算不出來的寫原因、不計入', async () => {
+        setPositions([stockPos(), futPos()], {}, { ...READ, trades: [soldToday] });
+        await render();
+        expect(textOf(inRow('2330', 'position-day'))).toBe('+52,500'); // (1085 − 1070) × 3,500
+        expect(textOf(inRow('2330', 'position-pnl'))).not.toBe('+52,500');
+        expect(textOf(inRow('TXFL6', 'position-day'))).toBe('—');
+        expect(textOf(inRow('TXFL6', 'position-day-reason'))).toContain('今日損益：');
+        expect(textOf(one('position-day-total'))).toBe('+62,500'); // 加上 2317：(210 − 200) × 1,000
+        expect(textOf(one('position-day-note'))).toContain('1 筆無法計算，未計入');
+        expect(textOf(one('position-day-note'))).toContain('含今天已全部平倉的部位');
+        expect(textOf(one('position-day-note'))).toContain('未扣手續費與稅');
+        expect(m.ensureContract).toHaveBeenCalledWith('2317');
+    });
+
+    it('委託還沒讀到：列與合計都是「—」，不是 0；遮金額時遮住', async () => {
+        const p = stockPos();
+        setPositions([p]);
+        await render();
+        expect(textOf(inRow('2330', 'position-day'))).toBe('—');
+        expect(textOf(one('position-day-total'))).toBe('—');
+        // 持倉沒變、委託讀到了：列（memo）也要更新
+        setPositions([p], {}, { ...READ, trades: [] });
+        await rerender();
+        expect(textOf(inRow('2330', 'position-day'))).toBe('+52,500');
+        m.privMoney = true;
+        await rerender();
+        expect(textOf(inRow('2330', 'position-day'))).toBe('•••••');
+        expect(textOf(one('position-day-total'))).toBe('•••••');
+    });
+
+    it('期貨列有到期日與剩餘天數；股票列沒有', async () => {
+        await render();
+        expect(textOf(inRow('TXFL6', 'position-expiry'))).toBe('12/30・剩 6 天');
+        expect(rowOf('2330').findAll(n => n.props['data-testid'] === 'position-expiry')).toHaveLength(0);
+    });
+});

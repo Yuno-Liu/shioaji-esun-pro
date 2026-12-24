@@ -4,6 +4,7 @@
 //   持倉尚未讀到時顯示「—」，不顯示 0。全部為股票時附報酬率（淨損益 ÷ 成本）。
 //   有列無法計算淨損益時不猜：只加總可計算的列並標示「合計待確認」（全部無法計算時顯示「—」）；含期權時註明未扣費稅。
 //   月退且有折扣時，總額下方註明「已含預估退佣 ≈ N」（rebate > 0 才顯示；金額遮蔽）。
+// - 今日損益合計（估；lib/day-pnl）：和上面的累計損益分開一行；算不出來的筆數寫出來、不計入，全部算不出來時顯示「—」。
 // - 總市值：股票列 |股數|×現價（sumStockMarketValue）；有列缺價時標示「部分缺價未計」。
 // - 期貨權益數與風險指標：useTradingState().margin 屬於「目前選取的期貨帳戶」，由呼叫端決定是否顯示
 //   並傳入帳戶標籤；風險指標無意義（模擬或未押保證金）時顯示「—」並說明。風險等級一律附文字，不只靠顏色。
@@ -20,6 +21,7 @@ import { useRef } from 'react';
 import { maskMoney } from '../../lib/privacy';
 import type { Account, Margin } from '../../lib/types/portfolio';
 import { fmtPct, fmtSigned } from '../../lib/utils/format';
+import { DAY_PNL_TEXT, type DayPnlTotal } from '../lib/day-pnl';
 import { fmtInt } from '../lib/num-format';
 import * as styles from '../styles/positions.css';
 import { ProgressBar, type BarTone } from '../ui/bars';
@@ -46,6 +48,8 @@ export interface PositionSummaryCardProps {
     derivGross?: boolean;
     /** 合計內已含的預估退佣（元）；0＝不顯示 */
     rebate?: number;
+    /** 今日損益合計；未提供或 null 時不顯示這一行 */
+    day?: DayPnlTotal | null;
     /** 額度列要顯示的證券帳戶（持倉頁篩選單一證券帳戶時）；未提供時用目前選取的證券帳戶 */
     limitsAccount?: Pick<Account, 'broker_id' | 'account_id' | 'account_type'> | null;
     /** 持倉頁精簡檢視：內距、間距與合計字級縮小（內容不變） */
@@ -58,7 +62,7 @@ const tone = (v: number): 'up' | 'down' | 'flat' => (v > 0 ? 'up' : v < 0 ? 'dow
 export const RISK_BAR_FULL_PCT = 300;
 const RISK_TONE: Record<RiskLevel, BarTone> = { danger: 'danger', warn: 'amber', ok: 'success' };
 
-export function PositionSummaryCard({ summary, known, margin, futuresLabel, privMoney, pending = 0, allPending = false, derivGross = false, rebate = 0, limitsAccount, compact = false }: PositionSummaryCardProps) {
+export function PositionSummaryCard({ summary, known, margin, futuresLabel, privMoney, pending = 0, allPending = false, derivGross = false, rebate = 0, day = null, limitsAccount, compact = false }: PositionSummaryCardProps) {
     const risk = margin ? futuresRiskOf(margin) : null;
     const value = summary.marketValue;
     const flashRef = useRef<HTMLSpanElement | null>(null);
@@ -90,6 +94,21 @@ export function PositionSummaryCard({ summary, known, margin, futuresLabel, priv
                         <p className={styles.summaryNote} data-testid='position-total-deriv'>期貨／選擇權以券商損益計，未扣費稅</p>
                     )}
                 </div>
+                {day && (
+                    <div>
+                        <dl className={styles.summaryGrid}>
+                            <div className={styles.summaryItem}>
+                                <dt className={styles.summaryLabel}>{DAY_PNL_TEXT.label}</dt>
+                                <dd className={`${styles.summaryItemValue} ${styles.tone[tone(day.value ?? 0)]}`} data-testid='position-day-total'>
+                                    {day.value === null ? '—' : maskMoney(fmtSigned(day.value, 0), privMoney)}
+                                </dd>
+                            </div>
+                        </dl>
+                        <p className={styles.summaryNote} data-testid='position-day-note'>
+                            {day.unknown > 0 ? `${day.unknown} 筆無法計算，未計入。` : ''}{day.soldOut ? `${DAY_PNL_TEXT.soldOut}。` : ''}{DAY_PNL_TEXT.basis}
+                        </p>
+                    </div>
+                )}
                 {(value || risk) && (
                     <dl className={styles.summaryGrid}>
                         {value && (
