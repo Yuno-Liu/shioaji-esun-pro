@@ -122,11 +122,11 @@ describe('日虧上限下的平倉（上游 #478）', () => {
         m.risk.mockReset();
     });
 
-    it('說明只在上限已到且這筆是平倉時出現，並寫出可平量', () => {
+    it('說明只在上限已到且這筆是平倉時出現，不寫可平數量，也不說可以送出', () => {
         x.exit = { role: 'exit', room: 3, unit: '張' };
         expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toBeNull();
         x.limit = true;
-        expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toContain('可平 3 張');
+        expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toBe('當日虧損已達上限，新倉封鎖中；這筆是平倉，不受虧損上限限制');
         expect(ticketExitNote(stock, undefined, fields({ action: 'Sell' }))).toBeNull();
         x.exit = { role: 'entry', reason: 'over', room: 3, unit: '張' };
         expect(ticketExitNote(stock, stockAccount, fields({ action: 'Sell' }))).toBeNull();
