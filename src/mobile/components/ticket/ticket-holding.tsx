@@ -12,7 +12,7 @@ import type { Account } from '../../../lib/types/portfolio';
 import { fmtStockLots } from '../../../lib/utils/format';
 import type { MobileTicket } from '../../hooks/use-mobile-ticket';
 import { getResumeGate } from '../../lib/resume-gate-runtime';
-import { exitQuantity, isExitSide, ticketHolding, type ExitPart } from '../../lib/ticket-holding';
+import { exitQuantity, isExitSide, MIXED_TEXT, ticketHolding, type ExitPart } from '../../lib/ticket-holding';
 import { anyUnsettled, subscribeUnsettled } from '../../lib/unsettled';
 import * as styles from '../../styles/order-ticket.css';
 import { Chip } from '../../ui/chip';
@@ -20,6 +20,9 @@ import { Chip } from '../../ui/chip';
 export const HOLDING_TEXT = {
     unknown: '持有與可賣數量待確認（連線、持倉或委託還沒對好）',
     none: '這個帳戶沒有持有',
+    /** 遮蔽金額時代替停用原因：原因看得出持有的大小 */
+    masked: '目前不能帶入',
+    dayTrade: '含今天買進的整股，帳戶要能當沖才賣得掉',
 } as const;
 
 const PARTS: readonly { part: ExitPart; label: string }[] = [{ part: 'half', label: '一半' }, { part: 'all', label: '全部' }];
@@ -39,11 +42,13 @@ export function TicketHoldingRow({ t, contract, account, trading, max }: TicketH
     const { fields, isFutures } = t;
     const holding = t.accountDataReady && !unsettled ? ticketHolding(contract, account, fields, trading) : null;
     const known = holding !== null && holding.status !== 'unknown';
-    // 待確認時不知道該不該有鍵：可能是了結的方向就留著（停用）
-    const mayExit = isFutures ? fields.action !== null : fields.action === (fields.orderCond === 'ShortSelling' ? 'Buy' : 'Sell') && !fields.daytradeShort;
-    const showKeys = known ? isExitSide(holding, fields, isFutures) : mayExit;
+    // 待確認、多空並存時不知道該不該有鍵：可能是了結的方向就留著（停用）
+    const mayExit = isFutures ? fields.action !== null && (fields.octype === 'Auto' || fields.octype === 'Cover')
+        : fields.action === (fields.orderCond === 'ShortSelling' ? 'Buy' : 'Sell') && !fields.daytradeShort;
+    const showKeys = known && holding.status !== 'mixed' ? isExitSide(holding, fields, isFutures) : mayExit;
     const amount = (n: number) => maskMoney(isFutures ? `${n.toLocaleString('en-US')} 口` : fmtStockLots(n), privMoney);
     const verb = isFutures ? '可平' : holding?.exit === 'Buy' ? '可回補' : '可賣';
+    const opened = `今天${fields.orderCond === 'MarginTrading' ? '融資買進' : fields.orderCond === 'ShortSelling' ? '融券賣出' : '買進'}`;
 
     const fill = (part: ExitPart) => {
         if (!t.accountDataReady || getResumeGate().state !== 'ready' || anyUnsettled()) return;
@@ -53,7 +58,7 @@ export function TicketHoldingRow({ t, contract, account, trading, max }: TicketH
     };
     const keys = PARTS.map(p => {
         const quantity = known ? exitQuantity(holding, p.part, isFutures, fields.orderLot, max) : '持倉待確認';
-        return { ...p, reason: typeof quantity === 'string' ? quantity : null };
+        return { ...p, reason: typeof quantity !== 'string' ? null : privMoney && holding?.status === 'held' ? HOLDING_TEXT.masked : quantity };
     });
     const reason = known && showKeys ? [...new Set(keys.flatMap(k => (k.reason ? [k.reason] : [])))].join('；') : '';
 
@@ -62,11 +67,18 @@ export function TicketHoldingRow({ t, contract, account, trading, max }: TicketH
             <div className={styles.holdingText}>
                 {!known ? <span className={styles.muted}>{HOLDING_TEXT.unknown}</span>
                     : holding.status === 'none' ? <span className={styles.muted}>{`${HOLDING_TEXT.none}${isFutures ? '這個商品的部位' : holding.label}`}</span>
-                        : (
+                        : holding.sides ? (
+                            <>
+                                <span className={styles.holdingMain}>{`多單 ${amount(holding.sides.long)}・空單 ${amount(holding.sides.short)}`}</span>
+                                <span className={styles.muted}>{MIXED_TEXT}</span>
+                            </>
+                        ) : (
                             <>
                                 <span className={styles.holdingMain}>{`${holding.label} ${amount(holding.held)}・${verb} ${amount(holding.room)}`}</span>
                                 {holding.working > 0 && <span className={styles.muted}>{`委託中 ${amount(holding.working)}`}</span>}
-                                {holding.locked > 0 && <span className={styles.muted}>{`未計今天買進的 ${amount(holding.locked)}（這檔沒有標示可當沖）`}</span>}
+                                {holding.locked > 0 && <span className={styles.muted}>{`未計${opened}的 ${amount(holding.locked)}（${holding.lockedWhy}）`}</span>}
+                                {holding.unsure > 0 && <span className={styles.muted}>{`另有 ${amount(holding.unsure)} 可能是${opened}的，無法確認能不能${verb.slice(1)}，沒有算進去`}</span>}
+                                {holding.dayTrade && holding.room > 0 && <span className={styles.muted}>{HOLDING_TEXT.dayTrade}</span>}
                                 {reason && <span className={styles.muted} data-testid='ticket-exit-reason'>{reason}</span>}
                             </>
                         )}

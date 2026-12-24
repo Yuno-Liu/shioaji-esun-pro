@@ -41,6 +41,7 @@ vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'A' }));
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: () => new Promise(() => undefined) }));
 vi.mock('../../lib/trading-state', () => ({
     getTradingState: () => h.state, subscribeTradingState: (l: () => void) => { h.listeners.add(l); return () => { h.listeners.delete(l); }; },
+    positionRowsCurrent: () => true, positionRowsUnconfirmed: () => false,
 }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 
@@ -51,6 +52,7 @@ import { setResumeGateForTest } from '../lib/resume-gate-runtime';
 import { rememberTicketLot } from '../lib/ticket-lot-memory';
 import { resetUnsettledForTest, trackUnsettled } from '../lib/unsettled';
 import { ODD_LOT_MEMORY_NOTE, OrderTicketSheet } from './order-ticket-sheet';
+import { MIXED_TEXT } from '../lib/ticket-holding';
 import { HOLDING_TEXT } from './ticket/ticket-holding';
 import { ODD_AMOUNT_TEXT } from './ticket/ticket-odd-amount';
 
@@ -89,7 +91,7 @@ beforeEach(() => {
     resetUnsettledForTest();
     setResumeGateForTest({ state: 'ready', resumeSeq: 0, staleAcknowledged: false });
     Object.assign(h, { contract: stock, live: true, privMoney: false, simulation: false });
-    h.state = { positions: [cash(3500)], trades: [], positionIssues: [], loading: false, queries: { positions: good, orders: good, account: good } };
+    h.state = { positions: [cash(3500)], trades: [], positionIssues: [], loading: false, positionStatusByAccount: { 'S:9A95:0123456': 'ready', 'F:9A95:0123456': 'ready' }, queries: { positions: good, orders: good, account: good } };
     h.submit.mockReset().mockResolvedValue({ order: { id: 'x' }, status: { status: 'Submitted' } });
 });
 afterEach(async () => {
@@ -116,13 +118,49 @@ describe('持有與可賣', () => {
         expect(h.submit).not.toHaveBeenCalled();
     });
 
-    it('沒有標示可當沖：今天買進的不算可賣，並寫明', async () => {
+    it('今天買進的：不能當沖就不算並寫明；可當沖提醒帳戶資格；沒有標示寫無法確認', async () => {
         h.contract = { ...stock, day_trade: 'No' };
         const bought = { ...selling(1), order: { id: 'b', action: 'Buy', price: 1, quantity: 1, order_lot: 'Common', order_cond: 'Cash' }, status: { ...selling(1).status, status: 'Filled', deal_quantity: 1 } };
         h.state = { ...h.state, trades: [bought] };
         await open();
         expect(at('ticket-holding')).toContain('可賣 2張+500股');
-        expect(at('ticket-holding')).toContain('未計今天買進的 1張');
+        expect(at('ticket-holding')).toContain('未計今天買進的 1張（這檔不能當沖）');
+        h.contract = stock;
+        await reopen();
+        expect(at('ticket-holding')).toContain('可賣 3張+500股');
+        expect(at('ticket-holding')).toContain(HOLDING_TEXT.dayTrade);
+        await click('零股');
+        expect(at('ticket-holding')).toContain('可賣 2張+500股');
+        expect(at('ticket-holding')).toContain('未計今天買進的 1張（零股不能當沖）');
+        h.contract = { ...stock, day_trade: '' };
+        await reopen();
+        expect(at('ticket-holding')).toContain('可賣 2張+500股');
+        expect(at('ticket-holding')).toContain('另有 1張 可能是今天買進的，無法確認能不能賣');
+        expect(at('ticket-holding')).not.toContain('未計');
+    });
+
+    it('權證今天買進的可以賣，兩顆鍵可用', async () => {
+        h.contract = { ...stock, code: '030392', security_type: 'WRT', day_trade: '' };
+        const bought = { ...selling(5), contract: { code: '030392' }, order: { id: 'b', action: 'Buy', price: 1, quantity: 5, order_lot: 'Common', order_cond: 'Cash' }, status: { ...selling(5).status, status: 'Filled', deal_quantity: 5 } };
+        h.state = { ...h.state, positions: [cash(5000, { code: '030392' })], trades: [bought] };
+        await open();
+        expect(at('ticket-holding')).toMatch(/^現股 5張・可賣 5張/);
+        expect(at('ticket-holding')).not.toContain('今天');
+        await press('ticket-exit-all');
+        expect(qty()).toBe('5');
+    });
+
+    it('期貨多空並存：寫出兩邊，兩顆鍵停用；選新倉就沒有鍵', async () => {
+        h.contract = future;
+        const side = (direction: string, quantity: number) => ({ account: h.accounts.F, code: 'TXFA7', direction, quantity });
+        h.state = { ...h.state, positions: [side('Buy', 3), side('Sell', 1)] };
+        await open();
+        expect(at('ticket-holding')).toContain(`多單 3 口・空單 1 口${MIXED_TEXT}`);
+        expect([all('ticket-exit-all')[0]!.props.disabled, all('ticket-exit-half')[0]!.props.disabled]).toEqual([true, true]);
+        await press('ticket-exit-all');
+        expect(qty()).toBe('1');
+        await click('新倉');
+        expect(all('ticket-exit-all')).toHaveLength(0);
     });
 
     it('買進（不是了結）只顯示持有，沒有鍵；沒有持有照實寫', async () => {
@@ -146,6 +184,8 @@ describe('持有與可賣', () => {
 
     it.each<[string, () => unknown]>([
         ['持倉待對帳', () => publish({ queries: { positions: { ...good, needsReconcile: true }, orders: good, account: good } })],
+        ['這個帳戶還在讀', () => publish({ positionStatusByAccount: { 'S:9A95:0123456': 'loading' } })],
+        ['委託還在讀', () => publish({ loading: true })],
         ['委託還沒讀過', () => publish({ queries: { positions: good, orders: { ...good, updatedAt: null }, account: good } })],
         ['有結果未知的委託', () => act(async () => { trackUnsettled('outcome', ''); })],
         ['資料可能過期（已勾選了解）', () => act(async () => { setResumeGateForTest({ state: 'stale-data', resumeSeq: 1, staleAcknowledged: true }); })],
@@ -173,6 +213,18 @@ describe('持有與可賣', () => {
         expect(qty()).toBe('2');
         expect(at('ticket-preview')).toContain('2 張');
         expect(at('ticket-exit-note')).toContain('可平 ••••• 張');
+    });
+
+    it.each([['不足 1 張', 500, '整股'], ['超過 999 股', 2500, '零股'], ['沒有可賣', 0, '整股']] as const)('遮蔽金額：停用原因（%s）也不透露持有大小', async (_name, shares, unit) => {
+        h.privMoney = true;
+        h.state = { ...h.state, positions: [cash(shares || 1000)], trades: shares ? [] : [selling(1)] };
+        await open();
+        if (unit === '零股') await click('零股');
+        const key = all('ticket-exit-all')[0]!;
+        expect(key.props.disabled).toBe(true);
+        expect(at('ticket-exit-reason')).toBe(HOLDING_TEXT.masked);
+        expect(key.props['aria-label']).toContain(HOLDING_TEXT.masked);
+        expect(`${at('ticket-holding')}${key.props['aria-label']}`).not.toMatch(/\d|不足|超過|沒有可/);
     });
 
     it('期貨：可平口數；倉別選新倉就沒有鍵', async () => {
@@ -208,6 +260,14 @@ describe('盤中零股用金額算股數', () => {
         await type('ticket-amount', '900000');
         expect(at('ticket-amount-note')).toContain('零股上限 999 股');
         expect(h.submit).not.toHaveBeenCalled();
+    });
+
+    it('只算買進：選賣出就不顯示', async () => {
+        await open({ action: 'Buy', lot: 'IntradayOdd', price: 100 });
+        expect(all('ticket-odd-amount')).toHaveLength(1);
+        await click('賣出');
+        expect(lot()).toBe('零股');
+        expect(all('ticket-odd-amount')).toHaveLength(0);
     });
 
     it('遮蔽金額：結果遮住，帶入的股數照實', async () => {

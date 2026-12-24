@@ -474,7 +474,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                 onPick={key => t.setQuantity(Number(key))}
             />
             {account && <TicketHoldingRow t={t} contract={contract} account={account} trading={trading} max={qtyMax} />}
-            {t.intradayOdd && <TicketOddAmount t={t} account={account} />}
+            {t.intradayOdd && fields.action !== 'Sell' && <TicketOddAmount t={t} account={account} />}
 
             <TicketInfo
                 contract={contract}
