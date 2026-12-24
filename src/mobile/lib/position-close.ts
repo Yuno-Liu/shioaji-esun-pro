@@ -17,7 +17,7 @@ import { creditExitLabel, stockExitFor, type CreditExitCond } from '../../lib/st
 import { placeQuickOrder, placeStockExitByShares } from '../../lib/trade';
 import { getTradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
-import type { AccountedTrade, Action } from '../../lib/types/order';
+import type { AccountedTrade, Action, Trade } from '../../lib/types/order';
 import type { Account, AccountedPosition } from '../../lib/types/portfolio';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { accountKeyOf } from '../components/position-metrics';
@@ -282,6 +282,7 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
     // 送出成功之後才被券商退回時，由 close-refusal 說明
     const watch = watchClose(plan);
     const beforeSend = () => { closeBeforeSend(plan.account); assertNotReconciling(plan); verify?.(); watch?.sending(); };
+    let failure: unknown;
     try {
         const serverMode = stillOpen && captureServerMode();
         if (serverMode) {
@@ -302,8 +303,9 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
             return;
         }
         if (plan.limit === undefined) {
-            const sent = await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, ...mode, beforeSend });
-            watch?.sent(sent ?? []);
+            // 分兩筆送時，零股那筆失敗也要知道整張那筆：每筆一有回應就交給 close-refusal
+            const onAnswered = (trade: Trade) => watch?.sent([trade]);
+            await placeStockExitByShares(plan.contract, plan.action, plan.shares, plan.account, { orderCond: plan.orderCond, ...mode, beforeSend, onAnswered });
             return;
         }
         const odd = plan.shares < SHARES_PER_LOT;
@@ -320,8 +322,11 @@ export async function executeClose(plan: ClosePlan, verify?: () => void, stillOp
             beforeSend,
         });
         watch?.sent([sent]);
+    } catch (error) {
+        failure = error;
+        throw error;
     } finally {
-        watch?.done();
+        watch?.done(failure);
         release();
     }
 }

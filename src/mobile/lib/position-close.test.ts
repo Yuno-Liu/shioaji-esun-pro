@@ -14,7 +14,7 @@ const m = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/trade', () => ({ placeQuickOrder: m.quick, placeStockExitByShares: m.exit }));
 vi.mock('../../lib/trading-state', () => ({ getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
-vi.mock('./close-refusal', () => ({ watchClose: (plan: unknown) => { m.watched.push(plan); return { sending: () => m.watch.push('sending'), sent: (t: unknown) => m.watch.push(t), done: () => m.watch.push('done') }; } }));
+vi.mock('./close-refusal', () => ({ watchClose: (plan: unknown) => { m.watched.push(plan); return { sending: () => m.watch.push('sending'), sent: (t: unknown) => m.watch.push(t), done: (e?: unknown) => m.watch.push(e === undefined ? 'done' : ['done', (e as Error).message]) }; } }));
 vi.mock('../../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../../lib/server-mode-ready', () => ({ ensureServerMode: m.ensureMode }));
 vi.mock('./resume-gate-runtime', () => ({ getResumeGate: () => ({ staleAcknowledged: false }), assertResumeReady: () => undefined }));
@@ -138,7 +138,7 @@ describe('送出（executeClose）', () => {
     });
     it('市價：同以往，股票走 placeStockExitByShares、期權 price 為 null', async () => {
         await executeClose(plan(stock(), c2330, { quantity: 1500 }));
-        expect(m.exit).toHaveBeenCalledWith(c2330, 'Sell', 1500, acc, { orderCond: undefined, beforeSend: expect.any(Function) });
+        expect(m.exit).toHaveBeenCalledWith(c2330, 'Sell', 1500, acc, { orderCond: undefined, beforeSend: expect.any(Function), onAnswered: expect.any(Function) });
         await executeClose(plan(future(), txf, { quantity: 1 }));
         expect(m.quick).toHaveBeenCalledWith(txf, 'Sell', null, 1, { account: fut, ocType: 'Cover', source: 'manual', beforeSend: expect.any(Function) });
     });
@@ -148,7 +148,7 @@ describe('送出（executeClose）', () => {
         const cases = [
             [m.quick, plan(stock(), c2330, { quantity: 2000, limit: 1085 }), 'A', ['A']],
             [m.quick, plan(future(), txf, { quantity: 1 }), 'B', ['B']],
-            [m.exit, plan(stock(), c2330, { quantity: 1500 }), ['C', 'D'], ['C', 'D']],
+            [m.quick, plan(stock({ cond: 'MarginTrading', quantity: 2000 }), c2330, { quantity: 1000, limit: 1085 }), 'E', ['E']],
         ] as const;
         for (const [send, p, value, trades] of cases) {
             m.watch.length = 0;
@@ -159,8 +159,31 @@ describe('送出（executeClose）', () => {
             m.watch.length = 0;
             send.mockImplementationOnce(async () => { throw new Error('使用者取消'); });
             await expect(executeClose(p)).rejects.toThrow();
-            expect(m.watch).toEqual(['done']);
+            expect(m.watch).toEqual([['done', '使用者取消']]);
         }
+    });
+    it('市價股票：每筆一有回應就交出，零股那筆失敗時也交出整張那筆與錯誤，錯誤照原樣丟出', async () => {
+        const legs = (second: () => string) => async (...args: unknown[]) => {
+            const { beforeSend, onAnswered } = args.at(-1) as { beforeSend: () => void; onAnswered: (t: unknown) => void };
+            beforeSend();
+            onAnswered('整張');
+            beforeSend();
+            const t = second();
+            onAnswered(t);
+            return ['整張', t];
+        };
+        for (const p of [plan(stock(), c2330, { quantity: 1500 }), plan(stock({ cond: 'ShortSelling', direction: 'Sell', quantity: 2000 }), c2330)]) {
+            m.watch.length = 0;
+            m.exit.mockImplementationOnce(legs(() => '零股'));
+            await executeClose(p);
+            expect(m.watched.at(-1)).toBe(p);
+            expect(m.watch).toEqual(['sending', ['整張'], 'sending', ['零股'], 'done']);
+        }
+        m.watch.length = 0;
+        const error = new Error('零股失敗');
+        m.exit.mockImplementationOnce(legs(() => { throw error; }));
+        await expect(executeClose(plan(stock(), c2330, { quantity: 1500 }))).rejects.toBe(error);
+        expect(m.watch).toEqual(['sending', ['整張'], 'sending', ['done', '零股失敗']]);
     });
 
     it('帶 stillOpen：先確認環境，再看面板還在不在；還在就交同一份環境記錄給 lib，不在就不送', async () => {
