@@ -2,11 +2,11 @@
 // first attempt retries after 250 ms (not the 1 s → 2 s backoff) a few
 // times, then normal backoff; each step is recorded for startup timing (#142)
 
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
     marks: [] as [string, string | undefined][], child: false, autoOwn: true,
-    forget: vi.fn(),
+    forget: vi.fn(), publish: vi.fn(),
     claim: null as null | (() => void), release: null as null | (() => void),
 }));
 vi.mock('./shared-stream', () => ({
@@ -15,7 +15,7 @@ vi.mock('./shared-stream', () => ({
         m.claim = () => { owner = true; options.onOwn(); };
         m.release = () => { owner = false; options.onRelease(); };
         if (m.autoOwn) m.claim();
-        return { isOwner: () => owner, publish: vi.fn() };
+        return { isOwner: () => owner, publish: m.publish };
     },
 }));
 vi.mock('./runtime', () => ({ getApiBase: () => 'http://fixture.invalid', getStreamBase: () => 'http://fixture.invalid' }));
@@ -53,6 +53,63 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const last = () => FakeEventSource.all.at(-1)!;
+
+// fork：第一次連上不重讀剛讀過的商品；斷線期間的變更一定補讀
+describe('重新連線後的商品重讀通知', () => {
+    const start = async () => {
+        const stream = await import('./stream');
+        const seen: string[] = [];
+        stream.onContractEvent(e => seen.push(e.action));
+        stream.ensureStream();
+        return { stream, seen };
+    };
+    const wired = () => m.publish.mock.calls.filter(([wire]) => wire.name === 'contract_event').length;
+    beforeEach(() => { m.publish.mockClear(); vi.spyOn(performance, 'now').mockReturnValue(1_000); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
+    it('頁面剛開、第一次就連上：自己不重讀，其他視窗照樣收到；斷線再連上就重讀', async () => {
+        const { seen } = await start();
+        last().onopen!();
+        expect(seen).toEqual([]);
+        expect(wired()).toBe(1);
+        last().onerror!();
+        vi.advanceTimersByTime(250);
+        last().onopen!();
+        expect(seen).toEqual(['RECONNECT']);
+        expect(wired()).toBe(2);
+    });
+
+    it('第一次連上之前失敗過，或開頁很久才連上：可能漏了變更，照樣重讀', async () => {
+        const failed = await start();
+        last().onerror!();
+        vi.advanceTimersByTime(250);
+        last().onopen!();
+        expect(failed.seen).toEqual(['RECONNECT']);
+        vi.resetModules();
+        vi.mocked(performance.now).mockReturnValue(20_000);
+        const late = await start();
+        last().onopen!();
+        expect(late.seen).toEqual(['RECONNECT']);
+    });
+
+    it('手機：等委託與持倉讀完才通知自己，其他視窗立即收到；等待中又斷線就留給下一次連上', async () => {
+        const { stream, seen } = await start();
+        const waits: Array<() => void> = [];
+        stream.setReconnectRefreshWait(() => new Promise(resolve => { waits.push(resolve); }));
+        const drop = () => { last().onerror!(); vi.advanceTimersByTime(1_000); last().onopen!(); };
+        last().onopen!();
+        drop();
+        expect(wired()).toBe(2);
+        expect(seen).toEqual([]);
+        drop();
+        waits[0]!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(seen).toEqual([]); // 上一條連線的
+        waits[1]!();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(seen).toEqual(['RECONNECT']);
+    });
+});
 
 it('first attempts that fail retry after 250 ms, and opening is recorded', async () => {
     const stream = await import('./stream');

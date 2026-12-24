@@ -102,6 +102,9 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 | 檔案 | 接點 | 少了會怎樣 |
 | --- | --- | --- |
 | `src/lib/shioaji.ts` `updateOrderPrice`／`updateOrderQty` | 可選的 `beforeSend`：送出前一刻（同步）呼叫，丟錯就以 `mutationNotStarted` 結束；玉山由 `esun/dispatch.ts` 呼叫。`noteMutationIntent` 因此移到同一個位置，沒送出的不留下紀錄。桌面不給這個選項，其他行為不變 | 手機滑動改價後鎖屏或斷線，回來時舊價格仍可能送出 |
+| `src/lib/stream.ts` | `emitFullContractRefresh` 的 `local` 與 `setReconnectRefreshWait`：頁面剛開第一次就連上時不通知自己重讀；手機等委託與持倉讀完才通知。彈出視窗一律立即收到（它們靠這個通知恢復訂閱） | 冷啟動時自選清單讀到一半重來；重新連線時商品重讀和委託、持倉搶網路 |
+| `src/lib/contracts-cache.ts` `refreshCachedContracts`、`src/hooks/use-watchlist.ts` `resolveWatchlistContract` | 前者先以 `contract-reread.ts`（fork 檔）登記整批讀取，後者共用；已知型別的商品直接讀 `/info` | 重新連線時每檔讀 3 次 |
+| `src/hooks/use-watchlist.ts` `loadList` | `showReady`：第一次載入時先顯示查到的列並查價；`firstLoadSeq`：載入中的商品異動延到載入完 | 一檔商品很慢時，整份清單只有一列、沒有價格 |
 
 ## 伺服器條件單的接點與重用清單
 

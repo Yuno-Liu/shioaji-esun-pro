@@ -27,6 +27,7 @@ import { createSnapshotRetry, type SnapshotRetry } from '../lib/snapshot-retry';
 import { noteUsReference } from '../lib/us/us-quotes';
 import { cachedUsInfo, loadUsInfo, resolveUsContract, toUsContractInfo } from '../lib/us/us-contracts';
 import { cachedUsIndexInfo, loadUsIndexInfo, toUsIndexContractInfo } from '../lib/us/us-indices';
+import { runningReread } from '../lib/contract-reread';
 import { onContractEvent } from '../lib/stream';
 import { notify } from '../lib/trade';
 import { emitListRenamed, onWatchlistChanged, type WatchlistChangedDetail } from '../lib/watchlist-sync';
@@ -156,9 +157,12 @@ export function resolveWatchlistContract(
     // The watchlist already contains a Base contract. Fetch only the typed
     // details; preserve the generic lookup for legacy/missing types and WRT,
     // whose Info endpoint requires an underlying shard.
-    const lookup = base.security_type && base.security_type !== 'WRT'
+    // Fork: a contract the cache is re-reading right now (reconnect, daily
+    // change) is read once for both.
+    const shared = base.security_type ? runningReread(base.code, base.security_type) : undefined;
+    const lookup = shared?.then(keepWarrantDetails) ?? (base.security_type && base.security_type !== 'WRT'
         ? fetchContractInfo(base.code, base.security_type)
-        : resolveContract(base.code, base.security_type);
+        : resolveContract(base.code, base.security_type));
     // A 404 never recovers on retry: keep the member as a removable row so
     // one expired or delisted contract cannot leave the list stuck in error.
     return lookup.catch((error: unknown) => {
@@ -255,6 +259,8 @@ export function serverMembershipChanged(
 
 /** 整份覆寫前的讀取：第一次讀不到、或還看得到已移除的商品，隔一下再讀一次 */
 const WRITE_READ_GAP_MS = 500;
+/** 第一次載入清單：等這麼久還有商品沒查到，就先顯示查到的列並查價 */
+const EARLY_ROWS_MS = 300;
 
 // 存不進偏好（例：容量滿）只影響下次開啟；切換本身要做完，不能留下前一份清單的列
 function saveActiveList(id: string) {
@@ -689,9 +695,14 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
         [enqueueMutation, patchLocalContracts, applyLocalLists, reconcileFailedMembership, refreshLists, readForWrite],
     );
 
+    /** Fork：還在第一次載入（畫面上沒有完整的列）的那一次的序號；期間收到的商品異動，等載入完再重讀 */
+    const firstLoadSeq = useRef(0);
+
     const loadList = useCallback(
         async (list: ServerWatchlist, preserveVisible = false, retried = false): Promise<void> => {
             const seq = ++loadSeq.current;
+            firstLoadSeq.current = preserveVisible ? 0 : seq;
+            let earlyTimer: ReturnType<typeof setTimeout> | undefined;
             canReplaceList.current = false;
             setLoading(true);
             setLoadError(false);
@@ -707,7 +718,25 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                 // the full list can keep loading without holding the workspace.
                 // Editing stays locked until every contract has been checked.
                 let finished = false;
+                // Fork：有幾檔特別慢時，查到的列先顯示、先查價，不等最慢的一檔。只用已查到的商品資料，
+                // 每檔只查一次價；間隔逐次加倍，不會一檔一次查詢
+                const asked = new Set<ContractInfo>();
                 if (!preserveVisible) {
+                    const ready: ContractInfo[] = [];
+                    resolutions.forEach((p, index) => void p.then((c) => { ready[index] = c; }));
+                    let delay = EARLY_ROWS_MS;
+                    const showReady = () => {
+                        if (loadSeq.current !== seq || finished) return;
+                        const rows = ready.filter((c) => !isExpiredMember(c)); // filter 會跳過還沒查到的
+                        const fresh = rows.filter((c) => !asked.has(c));
+                        if (fresh.length) {
+                            fresh.forEach((c) => { asked.add(c); primeMember(c); });
+                            setItems((prev) => rows.map((contract) => prev.find((i) => i.contract === contract) ?? { contract }));
+                            attachSnapshots(fresh);
+                        }
+                        earlyTimer = setTimeout(showReady, delay *= 2);
+                    };
+                    earlyTimer = setTimeout(showReady, delay);
                     // A placeholder must not be the row the panels open on.
                     void Promise.any(resolutions.map((p) => p.then((c) => (isExpiredMember(c) ? Promise.reject(c) : c)))).then((first) => {
                         if (loadSeq.current !== seq || finished) return;
@@ -736,7 +765,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
                         };
                     });
                 });
-                attachSnapshots(contracts);
+                attachSnapshots(contracts.filter((c) => !asked.has(c)));
                 if (!migrated) desiredContracts.current.set(list.id, contracts);
                 if (migrated) {
                     // PUT 會換掉整份清單：和其他異動排同一個佇列，寫入前重讀。成員和這次載入的不同
@@ -775,7 +804,12 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             } catch {
                 if (loadSeq.current === seq) setLoadError(true);
             } finally {
-                if (loadSeq.current === seq) setLoading(false);
+                clearTimeout(earlyTimer);
+                if (loadSeq.current === seq) {
+                    setLoading(false);
+                    firstLoadSeq.current = 0;
+                    if (deferredContractEvents.current.delete(list.id)) replayContractEvent.current(list.id);
+                }
             }
         },
         [attachSnapshots, refreshLists, enqueueMutation, reconcileFailedMembership, readForWrite],
@@ -1582,7 +1616,7 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             timer = setTimeout(() => {
                 const id = activeIdRef.current;
                 if (id === HOLDINGS_ID) void refreshHeld.current();
-                else if (pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
+                else if (firstLoadSeq.current === loadSeq.current || pendingMutations.current.has(id)) deferredContractEvents.current.add(id);
                 else replayContractEvent.current(id);
                 timer = null;
             }, 250);

@@ -103,6 +103,8 @@ function emitFullContractRefresh(
     action: 'RECONNECT' | 'MAINTENANCE',
     eventId: string,
     publishedAt: string,
+    /** Fork：這個視窗自己什麼時候通知（預設立即）；彈出視窗一律立即通知 */
+    local: (emit: () => void) => void = emit => emit(),
 ) {
     const change: ContractChangeEvent = {
         event_id: eventId,
@@ -115,9 +117,14 @@ function emitFullContractRefresh(
         info_scope: 'ALL',
         info_shards: [],
     };
-    emitContractChange(change);
+    local(() => emitContractChange(change));
     shared?.publish({ kind: 'event', name: 'contract_event', raw: JSON.stringify(change) });
 }
+
+// Fork hook（src/mobile/lib/reconnect-refresh.ts）：重新連線後，這個視窗的商品重讀等它完成
+// （手機先讀委託與持倉）。不設定時立即通知。
+let reconnectRefreshWait: (() => Promise<void>) | null = null;
+export function setReconnectRefreshWait(wait: (() => Promise<void>) | null) { reconnectRefreshWait = wait; }
 
 // React 通知採 50ms 批次 — 開盤 tick 風暴（多面板×多檔訂閱）下逐筆
 // 同步喚醒所有 useSyncExternalStore 訂閱者，會被 React 19 判定成巢狀
@@ -1170,12 +1177,20 @@ function connect() {
         if (silentConnections === 0) retryDelay = 1000;
         heartbeatSinceOpen = false;
         markActivity();
+        const firstLive = connectionEpoch === 0;
+        const source = es;
         setStatus('live');
         // SSE does not replay contract changes missed while disconnected —
         // re-query on every successful connection so a daily update cannot
         // stay stale.
         const now = new Date().toISOString();
-        emitFullContractRefresh('RECONNECT', `reconnect:${now}`, now);
+        emitFullContractRefresh('RECONNECT', `reconnect:${now}`, now, emit => {
+            // Fork：頁面剛開、第一次就連上：商品才剛讀，不重讀，也不打斷還在載入的自選清單
+            if (firstLive && startupFailures === 0 && pageAge() < STARTUP_WINDOW_MS) return;
+            if (!reconnectRefreshWait) emit();
+            // 等待期間又斷線：下一次連上會再通知
+            else void reconnectRefreshWait().finally(() => { if (es === source) emit(); });
+        });
         if (everDown) {
             everDown = false;
             void resubscribeAll(); // server may have restarted — replay subs
