@@ -8,7 +8,7 @@ import type { ContractInfo } from '../../lib/types/contract';
 type Range = { from: number; to: number };
 const m = vi.hoisted(() => {
     /** 時間軸：以右端定位（同程式庫），資料加在前面時看到的那幾根不變 */
-    const view = { count: 0, fromRight: 80, toRight: -2, sets: [] as { from: number; to: number }[], subs: new Set<(r: unknown) => void>() };
+    const view = { width: 300, count: 0, fromRight: 80, toRight: -2, sets: [] as { from: number; to: number }[], subs: new Set<(r: unknown) => void>() };
     const range = () => ({ from: view.count - view.fromRight, to: view.count - view.toRight });
     const put = (r: Range) => { view.fromRight = view.count - r.from; view.toRight = view.count - r.to; };
     const timeScale = {
@@ -19,7 +19,7 @@ const m = vi.hoisted(() => {
         getVisibleLogicalRange: () => (view.count > 0 ? range() : null),
         coordinateToLogical: (x: number) => x / 20 + range().from,
         logicalToCoordinate: (l: number) => (l - range().from) * 20,
-        width: () => 300,
+        width: () => view.width,
     };
     const series = (type: unknown) => ({
         type, data: [] as { time: number }[], hist: [] as { time: number }[][],
@@ -106,6 +106,23 @@ async function pan(to: Range) {
 const lift = async () => { await act(async () => { wrap().props.onPointerUp(at(60)); }); };
 /** 慣性捲動：沒有手指，只有範圍改變 */
 const fling = async (to: Range) => { await act(async () => { m.put(to); for (const fn of [...m.view.subs]) fn(to); }); };
+/** 手指從圖表上捲動頁面：瀏覽器收走觸控，圖沒有移動 */
+const pageScroll = async () => { await act(async () => { wrap().props.onPointerDown(at(10)); wrap().props.onPointerMove(at(10, 160)); wrap().props.onPointerCancel(at(10, 160)); }); };
+/** 回到前景後的重抓 */
+const refresh = async () => { m.gate = { resumeSeq: m.gate.resumeSeq + 1 }; await render(); };
+/** 重抓不馬上回：回傳讓它完成（true）或失敗（false）的函式 */
+function holdRefresh() {
+    let settle!: (ok: boolean) => void;
+    m.fetchHistory.mockImplementationOnce((_c: unknown, start: string, end: string) => new Promise((ok, no) => { settle = good => (good ? ok(kbars(start, end)) : no(new Error('timeout'))); }));
+    return async (good: boolean) => { await act(async () => { settle(good); }); await flush(); };
+}
+function stubDocument(visibilityState: 'hidden' | 'visible') {
+    const fns = new Set<() => void>();
+    const doc = { visibilityState, addEventListener: (t: string, f: () => void) => { if (t === 'visibilitychange') fns.add(f); }, removeEventListener: (_t: string, f: () => void) => { fns.delete(f); } };
+    vi.stubGlobal('document', doc);
+    const show = async (state: 'hidden' | 'visible') => { doc.visibilityState = state; await act(async () => { for (const f of [...fns]) f(); }); await flush(); };
+    return { fns, show };
+}
 const ranges = () => m.post.mock.calls.map(c => { const b = c[1] as { start: string; end: string }; return [b.start, b.end]; });
 
 const storage = new Map<string, string>();
@@ -120,7 +137,7 @@ beforeEach(() => {
     resetOlderForTest();
     resetHistoryEntriesForTest();
     m.all.length = 0;
-    Object.assign(m.view, { count: 0, fromRight: 80, toRight: -2, sets: [] });
+    Object.assign(m.view, { width: 300, count: 0, fromRight: 80, toRight: -2, sets: [] });
     m.view.subs.clear();
     m.percent = 10;
     m.gate = { resumeSeq: 0 };
@@ -200,7 +217,7 @@ describe('往左捲動', () => {
 
     it('滾輪也算使用者的操作', async () => {
         await render();
-        await act(async () => { wrap().props.onWheel(); });
+        await act(async () => { wrap().props.onWheelCapture(); });
         await fling({ from: 0, to: 80 });
         await flush();
         expect(m.post).toHaveBeenCalledTimes(1);
@@ -225,6 +242,137 @@ describe('往左捲動', () => {
         await act(async () => { wrap().props.onPointerDown(at(1)); wrap().props.onPointerUp(at(1)); });
         const price = view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === 'chart-readout')[0]!;
         expect(price.findAll(n => n.type === 'span' && n.children.includes('2025/12/29'))).toHaveLength(1);
+    });
+});
+
+describe('碰到圖表但沒有往較舊的方向移：之後什麼都不會觸發載入', () => {
+    const touches: [string, () => Promise<void>][] = [
+        ['從圖表上捲動頁面', pageScroll],
+        ['往較新的方向拖', async () => { await pan({ from: 9, to: 89 }); await lift(); }],
+    ];
+    const laters: [string, () => Promise<void>][] = [
+        ['鎖定再解鎖', async () => { const { show } = stubDocument('visible'); await unmount(); await render(); await touch(); await show('hidden'); await show('visible'); }],
+        ['回前景重抓', async () => { await touch(); await refresh(); }],
+        ['加一個根數夠的指標', async () => { await touch(); await act(async () => { ma(5, 20, 30); }); }],
+    ];
+    let touch: () => Promise<void>;
+    it.each(touches.flatMap(([a, t]) => laters.map(([b, l]) => [a, b, t, l] as const)))('%s，然後%s', async (_a, _b, t, later) => {
+        touch = t;
+        await render();
+        await later();
+        await flush();
+        expect(m.range().from).toBeLessThan(15); // 左緣附近，只差使用者沒有往左移
+        expect(m.post).not.toHaveBeenCalled();
+    });
+
+    it('圖變寬（全螢幕、價格軸變窄）多露出左邊：不載入；之後真的往左移才載入', async () => {
+        await render();
+        await pageScroll();
+        m.view.width = 640;
+        await fling({ from: -40, to: 82 });
+        await flush();
+        expect(m.post).not.toHaveBeenCalled();
+        await pan({ from: -45, to: 77 });
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('第一段還在查時碰到圖表：資料出現後不載入', async () => {
+        const settle = holdRefresh();
+        await render();
+        await pageScroll();
+        await settle(true);
+        await fling({ from: 3, to: 83 }); // 第一次顯示的範圍，程式庫晚一格才通知
+        await flush();
+        expect(status()).toBe('已載入到 2026/08/26');
+        expect(m.post).not.toHaveBeenCalled();
+    });
+
+    it('重抓後較早的資料對不上而丟掉，範圍跟著改變：不算使用者移動的', async () => {
+        await render();
+        await pan({ from: 0, to: 60 });
+        await flush();
+        await pageScroll();
+        m.fetchHistory.mockImplementation(async (_c: unknown, _s: string, end: string) => kbars('2026-11-02', end));
+        await refresh();
+        await fling({ from: -120, to: -60 });
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('重抓進行中', () => {
+    it.each([['成功', true], ['失敗', false]])('移到左緣先記著，重抓%s後才查一段', async (_t, good) => {
+        await render();
+        const settle = holdRefresh();
+        await refresh();
+        await pan({ from: 2, to: 60 });
+        await lift();
+        await flush();
+        expect(m.post).not.toHaveBeenCalled();
+        await settle(good);
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('記著的在下一次按下後就不算（改成捲動頁面）', async () => {
+        await render();
+        const settle = holdRefresh();
+        await refresh();
+        await pan({ from: 2, to: 60 });
+        await lift();
+        await pageScroll();
+        await settle(true);
+        expect(m.post).not.toHaveBeenCalled();
+    });
+
+    it.each([['成功', true], ['失敗', false]])('點重試：馬上顯示載入中，重抓%s後只查一次', async (_t, good) => {
+        ma(120);
+        m.post.mockRejectedValueOnce(new Error('timeout'));
+        await render();
+        await flush();
+        const settle = holdRefresh();
+        await refresh();
+        expect(status()).toBe('載入失敗，點此重試');
+        await act(async () => { retry()!.props.onClick(); });
+        expect(status()).toBe('載入更早的資料…');
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(1);
+        await settle(good);
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(2);
+        expect(status()).toBe('已載入到 2026/04/28');
+    });
+
+    it('點重試後切到背景：重抓完先不查，回到前面才查', async () => {
+        const { show } = stubDocument('visible');
+        ma(120);
+        m.post.mockRejectedValueOnce(new Error('timeout'));
+        await render();
+        await flush();
+        const settle = holdRefresh();
+        await refresh();
+        await act(async () => { retry()!.props.onClick(); });
+        await show('hidden');
+        await settle(true);
+        expect(m.post).toHaveBeenCalledTimes(1);
+        await show('visible');
+        expect(m.post).toHaveBeenCalledTimes(2);
+        expect(status()).toBe('已載入到 2026/04/28');
+    });
+
+    it('點重試後重抓沒有資料：不會一直停在載入中', async () => {
+        ma(120);
+        m.post.mockRejectedValueOnce(new Error('timeout'));
+        await render();
+        await flush();
+        let answer!: (v: unknown) => void;
+        m.fetchHistory.mockImplementationOnce(() => new Promise(ok => { answer = ok; }));
+        await refresh();
+        await act(async () => { retry()!.props.onClick(); });
+        await act(async () => { answer(kbars('', '', true)); });
+        await flush();
+        expect(status()).toBe('已載入到 2026/08/26');
     });
 });
 
@@ -272,16 +420,12 @@ describe('指標根數不夠時自動載入', () => {
     });
 
     it('頁面在背景時不載入，回到前面才載入', async () => {
-        const fns = new Set<() => void>();
-        const doc = { visibilityState: 'hidden', addEventListener: (t: string, f: () => void) => { if (t === 'visibilitychange') fns.add(f); }, removeEventListener: (_t: string, f: () => void) => { fns.delete(f); } };
-        vi.stubGlobal('document', doc);
+        const { fns, show } = stubDocument('hidden');
         ma(120);
         await render();
         await flush();
         expect(m.post).not.toHaveBeenCalled();
-        doc.visibilityState = 'visible';
-        await act(async () => { for (const f of [...fns]) f(); });
-        await flush();
+        await show('visible');
         expect(m.post).toHaveBeenCalledTimes(1);
         await unmount();
         expect(fns.size).toBe(0);
@@ -306,6 +450,24 @@ describe('停下來', () => {
         await flush();
         expect(m.post).toHaveBeenCalledTimes(2);
         expect(status()).toBe('已載入到 2026/04/28');
+    });
+
+    it('停下來後過一天剛好到天數上限：點一下改說明到上限，不留著沒反應的重試鍵', async () => {
+        ma(500);
+        // 每段只有一兩根，一直不夠；最後一段前停下來，隔天上限也往後一天
+        m.post.mockImplementation(async (_p: string, b: { start: string; end: string }) => {
+            if (m.post.mock.calls.length > 8) throw new Error('timeout');
+            return kbars(b.start, shiftDate(b.start, 2));
+        });
+        await render();
+        for (let i = 0; i < 12; i++) await flush();
+        expect(status()).toBe('載入失敗，點此重試');
+        const from = ranges().at(-2)![0]!;
+        vi.setSystemTime(Date.parse(`${from}T03:00:00Z`) + 1095 * 86_400_000);
+        await act(async () => { retry()!.props.onClick(); });
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(9);
+        expect(status()).toContain('，已到可載入的上限');
     });
 
     it.each([[100, '已用完'], [85, '剩不多']])('流量已用 %i%%：不查並說明', async (percent, text) => {
