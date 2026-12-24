@@ -1248,6 +1248,7 @@ K 線端點只回 1 分 K，資料量與天數成正比（股票每日約 270 �
 | `orders-page.test.tsx` | 減量把「新的剩餘數量」換成減少量；零股與玉山預約單不顯示改價；刪單結果未確認顯示「勿自動重送」；全部刪單需確認；更新鍵冷卻 |
 | `positions-page.test.tsx` | 股票平倉呼叫 `placeStockExitByShares`；`stockExitFor` 回傳原因時不送出；期貨平倉 `ocType: 'Cover'`、價格 `null` |
 | `chart-model.test.ts` | 只畫目前商品、有剩餘量的限價委託；`modified_price` 優先；近月別名對應；成本線；漲跌停只對股票 |
+| `trade-symbol-nav.test.tsx`、`symbol-list.test.ts` | 上一檔／下一檔（設計規格 §7.3）：連按只載入最後一檔；切換途中舊商品的價格、平倉與買賣鍵不可用；有面板或委託送出中時沒有作用；到頭到尾停用；不替鄰近商品訂閱行情 |
 | `use-risk-pnl-feed.test.tsx` | 與 `App.tsx` 相同公式；未讀到持倉／保證金時 `known = false` |
 | `secure-context-gate.test.tsx` | 非 secure context 顯示說明且不呼叫 `bootstrap()` |
 
