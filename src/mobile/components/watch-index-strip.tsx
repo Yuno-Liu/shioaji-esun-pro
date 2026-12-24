@@ -101,6 +101,9 @@ export function resetIndexSnapshotsForTest(): void {
     listeners.clear();
 }
 
+/** 指數快照（loadIndexSnapshots 讀到的；自選頁指數列與大盤共用）；還沒讀到時 undefined */
+export const useIndexSnapshot = (code: string): Snapshot | undefined => useSyncExternalStore(subscribe, () => snapshots.get(code), () => undefined);
+
 /** 指數即時報價：直接以 ContractBase 訂閱 Quote（不經 ensureContract，沒有合約解析請求） */
 function useIndexQuote(contract: ContractBase) {
     const code = contract.code;
@@ -119,7 +122,7 @@ function useIndexQuote(contract: ContractBase) {
 export function useIndexView(contract: ContractBase) {
     const code = contract.code;
     const index = useIndexQuote(contract);
-    const snap = useSyncExternalStore(subscribe, () => snapshots.get(code), () => undefined);
+    const snap = useIndexSnapshot(code);
     const liveClose = index ? Number(index.close) : NaN;
     const live = Number.isFinite(liveClose) && liveClose > 0;
     const close = live ? liveClose : snap ? Number(snap.close) : NaN;

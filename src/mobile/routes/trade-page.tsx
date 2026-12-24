@@ -9,6 +9,7 @@
 // ├ 五檔／明細／公司 Segmented（tabs）＋同列右側［整股｜盤中零股］（股票；明細、公司分頁時隱藏但保留狀態、窄螢幕換行）
 // │   （五檔買賣同列：委買量｜買價｜賣價｜委賣量、量條、五檔總量、買賣比與內外盤比）
 // │   （公司：components/company/company-tab，切到該分頁才延遲載入並讀 shioaji-data；只導覽與開外部連結，不下單）
+// │   （加權、櫃買沒有五檔與公司資料：這一塊整個換成漲跌家數與影響指數最多的股票，components/market/index-overview，延遲載入）
 // ├ 持倉摘要（每筆持倉一個［平倉］，開與持倉頁相同的平倉面板，延遲載入）・未成交 N 筆 ›（#/orders；GroupedSection）
 // └［買 進］［賣 出］→ openTicket()（只開下單面板，送單一律經確認面板）；以 ShellSlot bottom 放進底部 chrome
 //
@@ -45,6 +46,7 @@ import { nowWallClockUtc } from '../../lib/utils/kbars';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { mobileAccountLabel } from '../components/account-switch-sheet';
 import { loadCompanyTab } from '../components/company/load-company-tab';
+import { loadIndexOverview } from '../components/market/load-index-overview';
 import { loadPositionCloseSheet } from '../components/load-position-close-sheet';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
 import { ChartPeriodRow } from '../components/chart-period-row';
@@ -57,6 +59,7 @@ import { loadTradeChipsSheet } from '../components/trade-info/load-trade-chips-s
 import { TradeInfoStrip } from '../components/trade-info/trade-info-strip';
 import { useDocumentVisible } from '../components/trade-info/use-document-visible';
 import { TradeSwitchSheet } from '../components/trade-switch-sheet';
+import { WATCH_INDICES } from '../components/watch-index-strip';
 import { sameTrade, usePacedQuote } from '../hooks/use-paced-quote';
 import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
 import { DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
@@ -207,6 +210,10 @@ const PANEL_ITEMS = [
 // 不閒置預載、不增加首屏體積。載入失敗只在分頁內容區顯示「載入失敗」＋［重試］（retryableLazy 換新的 lazy 重新 import）。
 const CompanyTab = retryableLazy(() => loadCompanyTab().then(m => m.CompanyTab), 'CompanyTab');
 const resetCompanyTab = () => { CompanyTab.reset(); };
+
+// 加權、櫃買的漲跌家數與成分股（與市場頁「大盤」同一個元件）：只有這兩個指數的交易頁才 import。
+const IndexPanel = retryableLazy(() => loadIndexOverview().then(m => m.IndexPanel), 'IndexPanel');
+const resetIndexPanel = () => { IndexPanel.reset(); };
 
 // 「籌碼與當沖」說明面板（唯讀）：第一次點當沖資訊列才 import，不閒置預載；融資融券與券源的讀取也在面板模組內。
 const TradeChipsSheet = retryableLazy(() => loadTradeChipsSheet().then(m => m.TradeChipsSheet), 'TradeChipsSheet');
@@ -723,6 +730,8 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
     // 五檔整股／盤中零股：放在本頁（切到明細再回來不重設）；換商品時整頁重建而重設為整股
     const [oddLot, setOddLot] = useState(false);
 
+    // 加權、櫃買：沒有五檔、明細與公司資料，改顯示漲跌家數與成分股
+    const indexItem = WATCH_INDICES.find(i => i.contract.code === sym);
     const orderable = contract ? contract.target_code || contract.code : sym;
     const isStock = summaryUsesStockUnits(contract?.security_type);
     const tradable = contract ? contract.security_type !== 'IND' : true;
@@ -772,19 +781,27 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
                     </div>
                 )}
 
-            <div className={styles.panelRow} data-testid='trade-panel-row'>
-                <div className={styles.panelTabs}>
-                    <Segmented<PanelKey> items={PANEL_ITEMS} value={panel} onChange={setPanel} semantics='tabs' ariaLabel='五檔、明細與公司' size='compact' />
-                </div>
-                {depthOddCapable(contract) && (
-                    <div className={styles.oddToggleSlot}>
-                        {panel === 'depth' && <DepthOddToggle oddLot={oddLot} onChange={setOddLot} />}
+            {indexItem ? (
+                <ModuleErrorBoundary onRetry={resetIndexPanel} fallback={props => <ModuleLoadError {...props} testId='trade-index-load-error' />}>
+                    <Suspense fallback={<Skeleton label='漲跌家數載入中…' rows={5} testId='trade-index-loading' />}>
+                        <IndexPanel index={indexItem} showValue={false} />
+                    </Suspense>
+                </ModuleErrorBoundary>
+            ) : (
+                <div className={styles.panelRow} data-testid='trade-panel-row'>
+                    <div className={styles.panelTabs}>
+                        <Segmented<PanelKey> items={PANEL_ITEMS} value={panel} onChange={setPanel} semantics='tabs' ariaLabel='五檔、明細與公司' size='compact' />
                     </div>
-                )}
-            </div>
-            {panel === 'depth' && <DepthWithTrades code={sym} contract={contract} oddLot={oddLot} />}
+                    {depthOddCapable(contract) && (
+                        <div className={styles.oddToggleSlot}>
+                            {panel === 'depth' && <DepthOddToggle oddLot={oddLot} onChange={setOddLot} />}
+                        </div>
+                    )}
+                </div>
+            )}
+            {!indexItem && panel === 'depth' && <DepthWithTrades code={sym} contract={contract} oddLot={oddLot} />}
             {/* 明細同公司分頁：第一次切入才掛載，切走只隱藏（不重抓歷史；隱藏時不重繪，TickList 內部處理） */}
-            {contract && <TickList code={sym} contract={contract} active={panel === 'ticks'} />}
+            {!indexItem && contract && <TickList code={sym} contract={contract} active={panel === 'ticks'} />}
             {companyMounted && (
                 <div hidden={panel !== 'company'} data-testid='trade-company'>
                     <ModuleErrorBoundary onRetry={resetCompanyTab} fallback={props => <ModuleLoadError {...props} testId='company-load-error' />}>

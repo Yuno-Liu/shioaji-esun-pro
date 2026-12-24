@@ -2,7 +2,7 @@
 //
 // 為什麼用 hash：nginx 的 SPA fallback 會把未知路徑導向桌面 index.html，
 // `#/trade/2330` 這類 hash 路由不會落到桌面版。
-// 路由：#/watchlist（預設）、#/trade/:code、#/market（產業流向）、#/market/signals（盤中異動）、#/orders、#/positions、#/account。
+// 路由：#/watchlist（預設）、#/trade/:code、#/market（產業流向）、#/market/overview（大盤）、#/market/signals（盤中異動）、#/orders、#/positions、#/account。
 // 舊書籤 #/sector 解析為 #/market（App 以 replace 正規化，不新增歷史紀錄）。
 // 解析與組字串是純函式；useHashRoute() 只訂閱 hashchange。
 
@@ -15,14 +15,17 @@ export type MobileRoute =
     | { name: 'watchlist' }
     /** code：商品鍵（台股裸代碼、美股 `US:AAPL`，見 product-key.ts）；null＝交易分頁尚未選商品（例如直接點底部「交易」） */
     | { name: 'trade'; code: string | null }
-    /** 底部分頁「市場」：flow＝產業流向（#/market）、signals＝盤中異動（#/market/signals） */
+    /** 底部分頁「市場」：flow＝產業流向（#/market）、overview＝大盤（#/market/overview）、signals＝盤中異動（#/market/signals） */
     | { name: 'market'; segment: MarketSegment }
     /** view 'conditional'＝委託頁的「條件單」（#/orders/conditional） */
     | { name: 'orders'; view?: 'conditional' }
     | { name: 'positions' }
     | { name: 'account' };
 
-export type MarketSegment = 'flow' | 'signals';
+export type MarketSegment = 'flow' | 'overview' | 'signals';
+
+/** 有自己網址（#/market/<分段>）的分段；產業流向是 #/market */
+const isSubSegment = (v: string | null | undefined): v is Exclude<MarketSegment, 'flow'> => v === 'overview' || v === 'signals';
 
 export type MobileTab = MobileRoute['name'];
 
@@ -33,7 +36,8 @@ export const MARKET_SEGMENT_KEY = 'sj-mobile-market-segment';
 
 export function lastMarketSegment(): MarketSegment {
     try {
-        return sessionStorage.getItem(MARKET_SEGMENT_KEY) === 'signals' ? 'signals' : 'flow';
+        const saved = sessionStorage.getItem(MARKET_SEGMENT_KEY);
+        return isSubSegment(saved) ? saved : 'flow';
     } catch {
         return 'flow';
     }
@@ -62,7 +66,7 @@ export function parseHash(hash: string): MobileRoute {
         case 'market':
         case 'sector':
             if (rest.length === 0) return { name: 'market', segment: 'flow' };
-            return head === 'market' && rest.length === 1 && rest[0] === 'signals' ? { name: 'market', segment: 'signals' } : DEFAULT_ROUTE;
+            return head === 'market' && rest.length === 1 && isSubSegment(rest[0]) ? { name: 'market', segment: rest[0] } : DEFAULT_ROUTE;
         case 'orders':
             if (rest.length === 1 && rest[0] === 'conditional') return { name: 'orders', view: 'conditional' };
             return rest.length === 0 ? { name: 'orders' } : DEFAULT_ROUTE;
@@ -90,7 +94,7 @@ export function formatRoute(route: MobileRoute): string {
         // 美股鍵的冒號不編碼（#/trade/US:AAPL）；代碼本身已在白名單內
         return isUsKey(key) ? `#/trade/${key}` : `#/trade/${encodeURIComponent(key)}`;
     }
-    if (route.name === 'market') return route.segment === 'signals' ? '#/market/signals' : '#/market';
+    if (route.name === 'market') return route.segment === 'flow' ? '#/market' : `#/market/${route.segment}`;
     if (route.name === 'orders' && route.view) return `#/orders/${route.view}`;
     return `#/${route.name}`;
 }
