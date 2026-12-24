@@ -133,7 +133,7 @@ vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderActio
 // 「我的成交」標記（葉節點）另見 chart-fills.test.tsx
 vi.mock('./chart-fills', () => ({ ChartFills: (props: unknown) => { m.fillProps.push(props as Record<string, unknown>); return null; } }));
 vi.mock('../motion/haptics', () => ({ haptic: m.haptic }));
-vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send, fetchHistoryTicks: m.fetchTicks }));
+vi.mock('../../lib/shioaji', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/shioaji')>()), ...m.send, fetchHistoryTicks: m.fetchTicks, fetchHealth: async () => ({ status: 'healthy' }) }));
 
 import { EmptyAnswerError, QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import { HISTORY_STALE_MS, resetHistoryEntriesForTest } from '../lib/chart-history-freshness';
