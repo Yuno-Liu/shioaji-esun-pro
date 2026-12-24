@@ -211,6 +211,51 @@ describe('2 庫存讀取很慢', () => {
         expect(rig.sidecar.placed.map(p => p.quantity)).toEqual([3]);
     });
 
+    it('較早開始的讀取晚回來：不會把已排除的內容帶回來', async () => {
+        await start();
+        await rig.arm(input({}, { action: { ...input().action, quantity: 'allClosable' } }));
+        await rig.trade('2330', 1_000);
+        await run(5_000);
+        const waits = [9_000, 5_000];
+        rig.sidecar.delay = path => (path === POSITIONS ? new Promise(r => { rig.clock.after(waits.shift() ?? 60_000, r); }) : undefined);
+        void rig.engine.refreshPortfolio();
+        await rig.clock.advance(100);
+        void rig.engine.portfolioFor([], { exact: true });
+        await rig.clock.advance(3_900);
+        const mine = manualSell(2);
+        rig.sidecar.trades.push(mine);
+        rig.sidecar.fill(mine, 2);
+        rig.hold('2330', 3_000);
+        rig.sidecar.dealEvent(mine, 2, 'manual');
+        await new Promise(r => { setTimeout(r, 10); });
+        await rig.clock.advance(6_000);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(5_000);
+        expect(rig.sidecar.placed.map(p => p.quantity)).toEqual([3]);
+    });
+
+    it.each(['等 /info 時', '第一次讀不到委託清單時'])('%s手動掛出賣單：合計不超過庫存', async name => {
+        const info = name === '等 /info 時';
+        await start();
+        await rig.arm(input({ quantity: 5 }));
+        await rig.trade('2330', 1_000);
+        await run(5_000);
+        const release = rig.sidecar.hold(info ? '/api/v1/info' : '/api/v1/order/trades');
+        if (!info) rig.sidecar.hold(POSITIONS);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(1_200);
+        const mine = manualSell(5);
+        rig.sidecar.trades.push(mine);
+        if (info) {
+            rig.sidecar.orderEvent(mine);
+            await new Promise(r => { setTimeout(r, 10); });
+            await rig.clock.advance(500);
+        }
+        release();
+        await rig.clock.advance(8_000);
+        expect(placed()).toEqual([]);
+    });
+
     it('一次卡住的讀取不擋住下一次', async () => {
         await start();
         await rig.arm(input());

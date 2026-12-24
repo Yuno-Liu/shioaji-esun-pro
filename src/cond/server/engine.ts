@@ -150,7 +150,12 @@ export class Engine {
     private readonly closing = new Map<IntentKey, { at: number; tries: number }>();
     private readonly reportSubscribed = new Set<string>();
     /** 上一份庫存的原始內容，間隔太短的查詢直接沿用 */
-    private lastPositions: { env: Env; startedAt: number; rows: Map<string, StockPosition[]> } | null = null;
+    /** slow：讀了很久，途中有成交時不採用 */
+    private lastPositions: { env: Env; startedAt: number; rows: Map<string, StockPosition[]>; slow: boolean } | null = null;
+    /** 已併入狀態的最新委託清單 */
+    private lastOrders: { instanceId: string; rows: OrderRow[] } | null = null;
+    /** 上一次讀完委託清單的時間，不論成敗 */
+    private ordersSettledAt = -Infinity;
     private positionsAt = -Infinity;
     private positionsLater: Promise<void> | null = null;
     private readonly held = new Map<string, number>();
@@ -439,7 +444,11 @@ export class Engine {
         ];
     }
 
-    private async readOrders(refresh: boolean): Promise<OrderRow[]> {
+    private readOrders(refresh: boolean): Promise<OrderRow[]> {
+        return this.fetchOrders(refresh).finally(() => { this.ordersSettledAt = this.clock.now(); });
+    }
+
+    private async fetchOrders(refresh: boolean): Promise<OrderRow[]> {
         const instanceId = this.instanceId;
         if (!instanceId) throw new Error('instance');
         const keys = this.relevantAccounts();
@@ -455,6 +464,7 @@ export class Engine {
                 this.host.step({ type: 'orderReport', now, report });
             }
         }
+        this.lastOrders = { instanceId, rows };
         if (keys.length) this.host.step({ type: 'orderList', now, instanceId, refreshed: refresh, rows });
         return rows;
     }
@@ -469,14 +479,14 @@ export class Engine {
         if (this.stopped || this.env !== env) throw new Error('env');
         const last = this.lastPositions;
         // 較晚開始的那次已經先回來
-        if (last?.env === env && last.startedAt > startedAt && keys.every(key => last.rows.has(key))) return this.applyPositions(env, last.startedAt, last.rows);
+        if (last?.env === env && last.startedAt > startedAt && keys.every(key => last.rows.has(key))) return this.applyPositions(env, last.startedAt, last.rows, last.slow);
         const slow = this.clock.now() - startedAt > POSITIONS_SLOW_MS;
         const rows = new Map(keys.map((key, i) => [key, lists[i]!]));
-        this.lastPositions = { env, startedAt, rows };
+        this.lastPositions = { env, startedAt, rows, slow };
         return this.applyPositions(env, startedAt, rows, slow);
     }
 
-    private applyPositions(env: Env, startedAt: number, rows: Map<string, StockPosition[]>, slow = false): PositionSnapshot[] {
+    private applyPositions(env: Env, startedAt: number, rows: Map<string, StockPosition[]>, slow: boolean): PositionSnapshot[] {
         const now = this.clock.now();
         const interested = this.interestedPositions();
         const snapshots = [...rows].flatMap(([key, list]) => {
@@ -535,7 +545,7 @@ export class Engine {
         // 還沒讀過的帳戶不必等
         if (!last || last.env !== this.env || !this.relevantAccounts().every(key => last.rows.has(key))) return this.positionReads.request();
         if (now - last.startedAt < POSITIONS_GAP_MS && !this.dealtAt.size) {
-            return this.applyPositions(last.env, last.startedAt, last.rows);
+            return this.applyPositions(last.env, last.startedAt, last.rows, last.slow);
         }
         if (now - this.positionsAt < POSITIONS_GAP_MS) await sleep(this.clock, this.positionsAt + POSITIONS_GAP_MS - now);
         return this.positionReads.request();
@@ -555,7 +565,6 @@ export class Engine {
      */
     async portfolioFor(positions: PositionKey[], { exact = false, holdings = true } = {}): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
         const added = positions.map(p => { const id = randomUUID(); this.requested.set(id, p); return id; });
-        let listedAt = Infinity;
         try {
             const read = async () => {
                 const first = await (exact ? this.positionReads.request() : this.recentPositions());
@@ -564,11 +573,9 @@ export class Engine {
                 return this.positionReads.request();
             };
             const wait = exact ? EXIT_POSITIONS_WAIT_MS : QUERY_POSITIONS_WAIT_MS;
-            const [orders, held] = await Promise.allSettled([this.orderReads.request().then(rows => { listedAt = this.clock.now(); return rows; }), holdings ? this.within(wait, read()) : []]);
-            // 等庫存的期間可能有新的委託：重讀清單，不可拿較舊的蓋掉。重讀失敗時核心用手上最新的一份
-            const late = exact && this.clock.now() - listedAt > REPORT_SETTLE_MS;
+            const [orders, held] = await Promise.allSettled([this.orderReads.request(), holdings ? this.within(wait, read()) : []]);
             return {
-                orders: late ? await this.orderReads.request().catch(() => null) : orders.status === 'fulfilled' ? orders.value : null,
+                orders: orders.status === 'fulfilled' ? orders.value : null,
                 positions: held.status === 'fulfilled' ? held.value : null,
             };
         } finally {
@@ -656,14 +663,20 @@ export class Engine {
             ]);
             // 其他讀取可能比 /info 久得多：核心已不接受時才等重讀，其餘不耽擱停損
             const infoAge = () => this.clock.now() - (this.info?.startedAt ?? -Infinity);
-            if (!this.stopped && infoAge() > INFO_FRESH_MS) await this.refreshInfo();
+            await Promise.all([
+                !this.stopped && infoAge() > INFO_FRESH_MS ? this.refreshInfo() : undefined,
+                // 等庫存的期間可能有新的賣單
+                !this.stopped && exit && this.clock.now() - this.ordersSettledAt > REPORT_SETTLE_MS ? this.orderReads.request().catch(() => undefined) : undefined,
+            ]);
             if (!this.stopped && infoAge() > INFO_FRESH_MS) await sleep(this.clock, PREPARE_RETRY_MS);
             if (this.stopped || !this.host.writable) return;
             const contract = this.facts.facts(plan.contract, this.host.engine);
             if (!contract) { this.log.warn('prepareNoContract', { plan: planId }); return; }
+            // 等待期間可能又讀到較新的清單：一律用最新的，不可拿較舊的蓋掉
+            const orders = portfolio.orders && this.lastOrders?.instanceId === this.instanceId ? this.lastOrders.rows : null;
             const facts: PrepareFacts = {
                 now: this.clock.now(), gates: this.gates(), limits: this.config.limits, contract,
-                orders: portfolio.orders, positions: portfolio.positions, tags: this.newTags(5),
+                orders, positions: portfolio.positions, tags: this.newTags(5),
                 positionDoubtful: this.doubtful.has(keyOf(positionOf(plan))),
                 confirmed: this.offers.get(planId) ?? null,
             };
