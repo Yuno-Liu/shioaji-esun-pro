@@ -199,6 +199,47 @@ it('監看中的數量不含暫停與已觸發的', async () => {
     expect(text(one('cond-group-watching'))).toContain('監看中（1）・其他狀態（2）');
 });
 
+describe('清單的目前值', () => {
+    const now = () => all('cond-plan-now').map(text);
+
+    it('現在的價與還差多少，跟著每次讀取更新，不另外讀取', async () => {
+        engine.plans = [view()];
+        await render();
+        expect(now()).toEqual(['現在 1,000 元，還差 50 元（5%）']);
+        engine.plans = [view({}, { leaves: [{ ...view().leaves[0]!, observed: 960 }] })];
+        await flush(5_000);
+        expect(now()).toEqual(['現在 960 元，還差 10 元（1%）']);
+        expect(api.plans).toHaveBeenCalledTimes(2);
+        expect(api.plan).not.toHaveBeenCalled();
+    });
+
+    it('讀不到或引擎沒有在判斷：只寫上次的值，不說現在、不算距離', async () => {
+        engine.plans = [view()];
+        await render();
+        api.status.mockImplementation(async () => fail(unreachable));
+        api.plans.mockImplementation(async () => fail(unreachable));
+        await flush(5_000);
+        expect(now()).toEqual(['上次 1,000 元']);
+        await act(async () => tree!.unmount());
+        resetCondStoreForTest();
+        api.status.mockImplementation(async () => ok(status({ ready: false })));
+        api.plans.mockImplementation(async () => ok({ rev: 7, plans: engine.plans }));
+        await render();
+        expect(now()).toEqual(['上次 1,000 元']);
+    });
+
+    it('已結束的不顯示；沒有值的不顯示', async () => {
+        engine.plans = [
+            view({ id: 'p1', status: 'cancelled' }),
+            view({ id: 'p2' }, { leaves: [{ leafId: 'c1', value: 'unknown', askFirst: null, observed: null, reason: 'feedDown', asOf: null }] }),
+            view({ id: 'p3' }, { leaves: [] }),
+        ];
+        await render();
+        expect(all('cond-plan')).toHaveLength(3);
+        expect(now()).toEqual([]);
+    });
+});
+
 describe('全部暫停與恢復', () => {
     it('結果不明而且讀不到：保持未定，重新讀取成功或離開畫面後解除；離開時還在送出則等結果', async () => {
         const pauseUnknown = async () => {
