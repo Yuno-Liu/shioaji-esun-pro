@@ -128,6 +128,17 @@ describe('權證', () => {
         expect(peekWarrants('2330')).toBeUndefined();
     });
 
+    it('週末重新連線：星期五的清單就是最新的，不重讀；星期一早上換檔後要重讀', async () => {
+        const reconnect = () => m.contract.forEach(l => l({ action: 'RECONNECT', base_changed: true, security_type: null }));
+        m.warrants.mockResolvedValue(WARRANTS_2330.map(w => ({ ...w, update_date: '2026-12-25' })));
+        for (const [at, kept] of [['2026-12-26T10:00:00+08:00', true], ['2026-12-27T21:00:00+08:00', true], ['2026-12-28T08:30:00+08:00', false]] as const) {
+            vi.setSystemTime(Date.parse(at));
+            await loadWarrants('2330');
+            reconnect();
+            expect(peekWarrants('2330') !== undefined, at).toBe(kept);
+        }
+    });
+
     it('格式全部看不懂時是失敗，不說成沒有權證', async () => {
         m.warrants.mockResolvedValueOnce([{ code: '030156' }]);
         await expect(loadWarrants('2330')).rejects.toThrow('格式');

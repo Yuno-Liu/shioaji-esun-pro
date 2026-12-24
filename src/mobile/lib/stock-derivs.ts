@@ -9,6 +9,7 @@
 // - 只憑代碼查權證拿不到名稱、標的與履約價（lib/contracts-cache）。看過的權證另外存在本機 SEEN_KEY，
 //   重新整理後仍然有名稱、也能回到標的；參考價與漲跌停不是今天的就清掉。
 
+import { previousWeekday } from './deriv-sessions';
 import { isWarrantCode } from '../../lib/contract-market';
 import { getCachedContract, primeContract } from '../../lib/contracts-cache';
 import { expiryTime, isStockFuture } from '../../lib/flash-link';
@@ -279,6 +280,12 @@ export async function loadHasDerivs(code: string): Promise<boolean> {
 
 // ---- 合約清單變更 ----
 
+/** 現在最新的一份商品檔是哪一天的：週末沒有新的，是星期五那一份（國定假日不知道） */
+function newestProductDay(now: number): string {
+    const day = productDay(now);
+    return new Date(day).getUTCDay() % 6 === 0 ? previousWeekday(day) : day;
+}
+
 let watching = false;
 function watchContracts(): void {
     if (watching) return;
@@ -287,7 +294,7 @@ function watchContracts(): void {
         if (!e.base_changed) return;
         if (e.security_type === 'FUT' || e.security_type == null) futures.clear();
         if (e.security_type === 'WRT' || e.security_type == null) {
-            if (e.action === 'RECONNECT') warrants.keepOnly(({ rows }) => rows.some(w => w.updated === productDay(Date.now())));
+            if (e.action === 'RECONNECT') warrants.keepOnly(({ rows }) => rows.some(w => w.updated === newestProductDay(Date.now())));
             else warrants.clear();
             underlyings.clear();
         }
