@@ -153,6 +153,8 @@ import { getMobileDeviceSettings, MOBILE_DEVICE_SETTINGS_KEY, resetMobileDeviceS
 import * as cs from '../styles/chart.css';
 import * as tradeStyles from '../styles/trade.css';
 import * as segmentedStyles from '../ui/segmented.css';
+import { newFullscreenKeep } from '../hooks/use-chart-fullscreen';
+import { SymbolNavContext, TradeKeepContext, type TradeKeep } from './symbol-nav';
 import { chartToolNote, GAP_RELOAD_MIN_MS, INDICATOR_FLUSH_MS, LONG_PRESS_MS, TAP_SAME_SPOT_PX, TradeChart } from './trade-chart';
 
 const contract = {
@@ -801,6 +803,31 @@ describe('TradeChart 全螢幕（W2）', () => {
                 expect(textOf(p[0]!)).toBe(want);
             }
         }
+    });
+
+    it('全螢幕下方有上一檔／下一檔；換商品重建圖表後仍在全螢幕，焦點回到剛按的鍵', async () => {
+        const step = vi.fn();
+        const nav = { title: '持倉', position: 2, total: 3, prev: { key: '2317' }, next: { key: '2454' }, step };
+        const keep: TradeKeep = { fs: newFullscreenKeep(), carryTo: null, tabs: {}, focus: null };
+        const focused: string[] = [];
+        const mock = (el: { props: unknown }) => {
+            const p = el.props as Record<string, string>;
+            return p['data-testid']?.startsWith('symbol-') ? { focus: () => focused.push(p['data-testid']!) } : nodeMock();
+        };
+        const el = (code: string) => createElement(TradeKeepContext.Provider, { value: keep }, createElement(SymbolNavContext.Provider, { value: nav },
+            createElement(TradeChart, { key: code, code, contract: { ...contract, code }, period: '5m', lines: [] })));
+        await act(async () => { view = create(el('2330'), { createNodeMock: mock }); });
+        expect(byTestId('symbol-next')).toHaveLength(0); // 一般版面的鍵在交易頁底部列
+        await act(async () => { byTestId('chart-fs-enter')[0]!.props.onClick(); });
+        expect(byTestId('chart-fs-buy')).toHaveLength(1);
+        await act(async () => { byTestId('symbol-next')[0]!.props.onClick(); });
+        expect(step).toHaveBeenCalledWith(1);
+        await act(async () => { view!.update(el('2454')); });
+        expect(rootNode().props['data-fullscreen']).toBe('true');
+        expect(focused).toEqual(['symbol-next']);
+        await act(async () => { byTestId('chart-fs-exit')[0]!.props.onClick(); });
+        await act(async () => { view!.update(el('2317')); });
+        expect(rootNode().props['data-fullscreen']).toBe('false');
     });
 
     it('指數不顯示全螢幕買賣鍵', async () => {

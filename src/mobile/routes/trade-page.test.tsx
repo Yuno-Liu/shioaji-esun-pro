@@ -60,7 +60,7 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
     const { useQuote } = await import('../../hooks/use-stream');
     return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
 });
-vi.mock('../../lib/contracts-cache', () => ({ useContract: m.useContract, ensureContract: m.ensureContract }));
+vi.mock('../../lib/contracts-cache', () => ({ useContract: m.useContract, ensureContract: m.ensureContract, getCachedContract: () => undefined }));
 vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState }));
 vi.mock('../../lib/privacy', () => ({ getPrivacyMode: () => false, maskAccountId: (id: string) => id, usePrivacyMode: () => false, usePrivacyMoney: m.usePrivacyMoney, maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket, openOrderAction: m.openOrderAction, setCurrentCode: m.setCurrentCode }));

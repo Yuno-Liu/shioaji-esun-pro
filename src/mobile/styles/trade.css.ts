@@ -886,6 +886,9 @@ export const tradeBar = style({
     padding: `8px calc(${SPACE.s4} + ${SAFE_RIGHT}) 8px calc(${SPACE.s4} + ${SAFE_LEFT})`,
 });
 
+/** 有［上一檔］［下一檔］的底部列：一律在配件槽最下面（美股說明列在它上面），兩顆鍵的位置才固定 */
+export const tradeBarLast = style({ order: 1 });
+
 /** 交易鍵高度 CONTROL_LARGE（字級大時隨 rem 放大，至少 56px） */
 export const tradeButtonSize = style({
     minHeight: SIZE.controlLarge,
