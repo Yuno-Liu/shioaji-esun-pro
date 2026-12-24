@@ -38,7 +38,7 @@ vi.mock('../../lib/contracts-cache', () => ({
 vi.mock('../../lib/esun/account-details', () => ({
     useEsunOrderMeta: (t: { order: { id: string } } | null) => (t ? h.meta.get(t.order.id) ?? null : null),
 }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
+vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false, secretMoney: (t: string) => t }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('./route-badge', () => ({
     useOrderRoute: (a: { broker_id: string } | null) => (a ? { esun: false, broker: '永豐', simulation: false } : null),

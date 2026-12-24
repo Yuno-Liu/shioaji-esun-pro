@@ -3,6 +3,9 @@
 // - 當日 1 分 K 收盤價折線＋淡色面積；昨收（參考價）畫虛線基準並決定顏色：最後一點高於參考價 up 色、低於 down 色、
 //   相等（平盤）mutedForeground（vars.color.up／down，跟著台灣／國際配色）；沒有參考價時以第一點比較。
 // - 即時價只更新尾端點（points＋last）；重繪以 rAF 合併，依 devicePixelRatio 設定畫布像素；主題變更時重畫。
+//   即時成交造成的重畫每檔約每秒一次（lib/watch-sparkline-data.ts 的 SPARK_REDRAW_MS）。
+// - 畫布尺寸與顏色讀一次就沿用（SparkLook），不必每次重畫都問版面與樣式；主題、配色改變，或 ResizeObserver 回報尺寸改變
+//   （字級、旋轉、從隱藏變可見）時重讀。沒有 ResizeObserver 時每次都重讀。
 // - 沒有動畫（減少動態下行為相同）。沒有 canvas／2D context 的環境（測試）不畫。
 // - 預設尺寸是自選列的 56×32（styles.spark）；傳 className 時改用該尺寸，並以 ResizeObserver 在版面尺寸改變時重畫（指數列展開面板）。
 // - 橫軸固定為交易時段（使用者要求；股票、指數 09:00–13:30，期貨／選擇權日盤 08:45–13:45、夜盤 15:00–05:00；
@@ -41,10 +44,26 @@ export function sparkTone(data: readonly number[], reference: number | undefined
 
 const TONE_COLOR = { up: vars.color.up, down: vars.color.down, flat: vars.color.mutedForeground } as const;
 
-/** xs：每個點的橫向位置（0–1，時間軸）；缺少或長度不符時等距排列 */
-export function drawSparkline(cv: HTMLCanvasElement, data: readonly number[], reference: number | undefined, xs?: readonly number[] | null): void {
-    const cssW = cv.clientWidth || 56;
-    const cssH = cv.clientHeight || 32;
+/** 畫布的 CSS 尺寸與已解析的顏色 */
+export interface SparkLook {
+    w: number;
+    h: number;
+    colors: Record<keyof typeof TONE_COLOR, string>;
+}
+
+export function measureSparkLook(cv: HTMLCanvasElement): SparkLook {
+    return {
+        w: cv.clientWidth || 56,
+        h: cv.clientHeight || 32,
+        colors: { up: cssColor(cv, TONE_COLOR.up), down: cssColor(cv, TONE_COLOR.down), flat: cssColor(cv, TONE_COLOR.flat) },
+    };
+}
+
+/** xs：每個點的橫向位置（0–1，時間軸）；缺少或長度不符時等距排列。look：沿用已讀過的尺寸與顏色 */
+export function drawSparkline(
+    cv: HTMLCanvasElement, data: readonly number[], reference: number | undefined, xs?: readonly number[] | null, look: SparkLook = measureSparkLook(cv),
+): void {
+    const { w: cssW, h: cssH, colors } = look;
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
     const pw = Math.max(1, Math.round(cssW * dpr));
     const ph = Math.max(1, Math.round(cssH * dpr));
@@ -75,7 +94,7 @@ export function drawSparkline(cv: HTMLCanvasElement, data: readonly number[], re
     const y = (v: number) => cssH - ((v - min) / (max - min)) * (cssH - 2) - 1;
 
     if (ref !== undefined) {
-        ctx.strokeStyle = cssColor(cv, vars.color.mutedForeground);
+        ctx.strokeStyle = colors.flat;
         ctx.globalAlpha = 0.7;
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 2]);
@@ -86,7 +105,7 @@ export function drawSparkline(cv: HTMLCanvasElement, data: readonly number[], re
         ctx.setLineDash([]);
     }
 
-    const color = cssColor(cv, TONE_COLOR[sparkTone(data, ref)]);
+    const color = colors[sparkTone(data, ref)];
     ctx.beginPath();
     data.forEach((v, i) => {
         if (i === 0) ctx.moveTo(x(0), y(v));
@@ -119,6 +138,7 @@ export function WatchSparkline({ points, last, reference, className, xs }: { poi
     const theme = themeKey(useThemeSettings());
     // 畫布寬高改變（旋轉、字級、窄螢幕自選列改為 40px）時重畫
     const [resized, setResized] = useState(0);
+    const look = useRef<{ theme: string; resized: number; value: SparkLook } | null>(null);
     useEffect(() => {
         const cv = ref.current;
         if (!cv || typeof ResizeObserver !== 'function') return;
@@ -132,7 +152,10 @@ export function WatchSparkline({ points, last, reference, className, xs }: { poi
         const raf = requestAnimationFrame(() => {
             const base = points ?? [];
             const data = base.length > 0 && last !== undefined && Number.isFinite(last) ? [...base, last] : base;
-            drawSparkline(cv, data, reference, data === base ? xs : null);
+            if (look.current?.theme !== theme || look.current.resized !== resized || typeof ResizeObserver !== 'function') {
+                look.current = { theme, resized, value: measureSparkLook(cv) };
+            }
+            drawSparkline(cv, data, reference, data === base ? xs : null, look.current.value);
         });
         return () => cancelAnimationFrame(raf);
     }, [points, last, reference, theme, resized, xs]);

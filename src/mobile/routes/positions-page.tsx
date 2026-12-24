@@ -27,7 +27,7 @@
 //   現股空單（當沖先賣）＝Sell＋Cash＋daytradeShort，只在 contract.day_trade==='Yes' 時可用，否則停用並說明。
 //   下單面板以「目前選取的帳戶」下單，持倉帳戶不同時先確認切換帳戶；面板內仍需預覽並滑動確認才會送出。
 // - 看圖：navigate({ name: 'trade', code })。
-// - 版面（設計規格 §7.7，流程與 testid 不變）：分組型頁面；PageHeader「持倉」＋⟳；Segmented 市場、PopUpButton 帳戶與排序；
+// - 版面（設計規格 §7.7，流程與 testid 不變）：分組型頁面；PageHeader「持倉」＋遮蔽金額鍵＋⟳；Segmented 市場、PopUpButton 帳戶與排序；
 //   對帳／連線說明用 InlineNote；依帳戶分組（footnote 組標頭＋GroupedSection）；每筆：代碼名稱、條件小膠囊、
 //   「多／空 N 張」實心膠囊、損益 numMd；均價、現價、報酬率／昨餘、成本、市值 numSm；損益條 scaleX（中線為 0）；
 //   動作列［庫存明細］…［平倉］（中性外框，避免與新單買賣鍵混淆）［加碼］［看圖 ›］。
@@ -104,6 +104,7 @@ import {
     type PositionSortMode,
 } from '../components/position-metrics';
 import { PositionSummaryCard } from '../components/position-summary';
+import { PrivacyEyeButton } from '../components/privacy-eye-button';
 import { ResumeGateNote } from '../components/resume-gate-note';
 import { RouteBadge } from '../components/route-badge';
 import { CondCloseNote, CondPositionButton } from '../components/cond/cond-entry';
@@ -982,12 +983,11 @@ interface CloseSheetProps {
     gateProblem: string | null;
     busy: boolean;
     feedback: { kind: 'cancelled' | 'notSent'; text: string } | null;
-    privMoney: boolean;
     onCancel: () => void;
     onContinue: (plan: ClosePlan) => void;
 }
 
-function CloseSheet({ position, gate, gateProblem, busy, feedback, privMoney, onCancel, onContinue }: CloseSheetProps) {
+function CloseSheet({ position, gate, gateProblem, busy, feedback, onCancel, onContinue }: CloseSheetProps) {
     const contract = useContract(position?.code ?? null);
     const plan = position ? closePlanFor(position, contract) : POSITIONS_TEXT.gone;
     const problem = typeof plan === 'string' ? plan : gateProblem;
@@ -999,7 +999,8 @@ function CloseSheet({ position, gate, gateProblem, busy, feedback, privMoney, on
                     <GroupedSection>
                         <p className={styles.sheetSummary}>
                             {position.code}{contract?.name ? ` ${contract.name}` : ''} {positionCondText(position, contract)} {sideText(position.direction)}{' '}
-                            {maskMoney(positionQtyText(position), privMoney)}
+                            {/* 正在確認平倉的數量：遮蔽金額時也照實顯示 */}
+                            {positionQtyText(position)}
                             {typeof plan !== 'string' && ` → 市價${closeActionText(plan)}`}
                         </p>
                         {position.account && <p className={styles.sheetRoute}><RouteBadge account={position.account} size='lg' row /></p>}
@@ -1562,6 +1563,7 @@ export function PositionsPage() {
                 title='持倉'
                 actions={(
                     <>
+                        <PrivacyEyeButton />
                         <button
                             type='button'
                             className={styles.headerToggle}
@@ -1778,7 +1780,6 @@ export function PositionsPage() {
                     gateProblem={gateProblem}
                     busy={closing}
                     feedback={closeFeedback}
-                    privMoney={privMoney}
                     onCancel={cancelClose}
                     onContinue={(plan) => { void continueClose(plan); }}
                 />

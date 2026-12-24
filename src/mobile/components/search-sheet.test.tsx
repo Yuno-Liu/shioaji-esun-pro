@@ -1,7 +1,7 @@
 // 搜尋面板（規格 §6.1）：searchProducts(query, 10) 以 debounce 查詢、新輸入取消前一次（signal）、
 // 舊結果不覆蓋新結果；加入自選與開交易頁。
 import { createElement } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({ searchProducts: vi.fn() }));
@@ -9,6 +9,7 @@ vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts })
 // 美股指數清單：不發請求
 vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 
+import { RECENT_CODES_KEY } from '../lib/recent-codes';
 import * as wlStyles from '../styles/watchlist.css';
 import { InlineNote } from '../ui/inline-note';
 import { BottomSheet } from './bottom-sheet';
@@ -46,6 +47,31 @@ afterEach(async () => {
     view = undefined;
     vi.useRealTimers();
     vi.unstubAllGlobals();
+});
+
+describe('SearchSheet — 最近查看', () => {
+    const rows = () => view!.root.findAll(n => n.props['data-testid'] === 'search-recent-item');
+    const textOf = (n: ReactTestInstance | string): string => (typeof n === 'string' ? n : n.children.map(textOf).join(' '));
+    const saved = (list: unknown) => vi.stubGlobal('localStorage', { getItem: (k: string) => (k === RECENT_CODES_KEY ? JSON.stringify(list) : null), setItem: () => undefined, removeItem: () => undefined });
+
+    it('還沒輸入時列出，點一列開交易頁，不發請求；輸入後換成搜尋結果', async () => {
+        saved([{ code: '2330', name: '台積電', securityType: 'STK' }, { code: 'US:AAPL', name: 'Apple', securityType: 'STK' }]);
+        await render();
+        expect(rows().map(textOf)).toEqual(['2330 台積電 股票', 'AAPL Apple 美股']);
+        await act(async () => { vi.advanceTimersByTime(SEARCH_DEBOUNCE_MS * 2); });
+        expect(m.searchProducts).not.toHaveBeenCalled();
+        await act(async () => { rows()[1]!.props.onClick(); });
+        expect(onOpenTrade).toHaveBeenCalledExactlyOnceWith('US:AAPL');
+        m.searchProducts.mockResolvedValue([]);
+        await type('2');
+        expect(rows()).toHaveLength(0);
+    });
+
+    it('沒有紀錄時不顯示標題', async () => {
+        saved([]);
+        await render();
+        expect(JSON.stringify(view!.toJSON())).not.toContain('最近查看');
+    });
 });
 
 describe('SearchSheet', () => {

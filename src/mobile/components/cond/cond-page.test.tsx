@@ -13,6 +13,7 @@ vi.mock('../../../cond/client/api', async original => ({ ...await original<typeo
 
 import { resetCondStoreForTest } from '../../../cond/client/store';
 import type { EngineStatus, PlanView } from '../../../cond/core/model';
+import { setPrivacyMoney } from '../../../lib/privacy';
 import { noteEngineContact, resetEngineLinkForTest } from '../../../cond/client/engine-link';
 import { anyUnsettled, resetUnsettledForTest } from '../../lib/unsettled';
 import { CondPage } from './cond-page';
@@ -55,11 +56,50 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => tree?.unmount());
     tree = undefined;
+    setPrivacyMoney(false);
     resetCondStoreForTest();
     resetCondLinkForTest();
     resetUnsettledForTest();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+});
+
+describe('遮蔽金額', () => {
+    const sized = { action: { ...plan().action, quantity: 47 } } as const;
+    const bigIntent = intent({ order: { ...order, quantity: 47 }, progress: { filled: 19, cancelled: 0, fills: {}, terminal: false, terminalKind: null, reserved: false } });
+
+    it('清單與詳細的數量遮蔽；按下操作後整個面板照實顯示，取消操作又遮蔽', async () => {
+        setPrivacyMoney(true);
+        await open(view(sized, { intents: [bigIntent] }), { history: [{ at: NOW, text: '已送出 賣出 47 張，跌到 950 元以下' }] });
+        expect(text(one('cond-plan'))).toContain('賣出 ••••• 張');
+        const detail = () => text(one('cond-detail'));
+        expect(detail()).toContain('賣出 ••••• 張');
+        expect(detail()).toContain('成交 •••••／••••• 張');
+        expect(detail()).toContain('已送出 賣出 ••••• 張，跌到 950 元以下');
+        expect(detail()).not.toMatch(/47|19／/);
+        await click('cond-cancel-order');
+        expect(detail()).toContain('台積電 2330 47 張');
+        expect(detail()).toContain('成交 19／47 張');
+        expect(detail()).not.toContain('•••••');
+        await act(async () => { tree!.root.find(n => n.type === 'button' && text(n) === '返回').props.onClick(); });
+        expect(detail()).not.toMatch(/47|19／/);
+    });
+
+    it('待確認：取得報價後，滑動前看到的是真實數量', async () => {
+        setPrivacyMoney(true);
+        api.confirmOffer.mockResolvedValue(ok(offer({ orders: [{ ...order, quantity: 47 }] })));
+        await open(view({ ...sized, status: 'needsConfirm', reason: 'crossedInGap' }));
+        await click('cond-offer-get');
+        expect(all('cond-detail-slide-handle')).toHaveLength(1);
+        expect(text(one('cond-offer'))).toContain('47 張');
+        expect(text(one('cond-detail'))).not.toContain('•••••');
+    });
+
+    it('結果不明、要使用者核對的委託照實顯示', async () => {
+        setPrivacyMoney(true);
+        await open(view({ ...sized, status: 'needsConfirm' }, { intents: [intent({ ...bigIntent, dispatch: 'unknown' })] }), { candidates: [row] });
+        expect(text(one('cond-detail'))).toContain('台積電 2330 47 張');
+    });
 });
 
 describe('清單', () => {

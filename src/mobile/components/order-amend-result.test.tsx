@@ -30,10 +30,10 @@ vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPri
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => undefined, ensureContract: () => Promise.resolve(undefined) }));
 vi.mock('../../lib/esun/account-details', () => ({ useEsunOrderMeta: () => null }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
 vi.mock('./route-badge', () => ({ useRowRoute: () => null, useOrderRoute: () => null, routeBadgeText: () => '' }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'acct' }));
 
+import { plainText, revealText, setPrivacyMoney } from '../../lib/privacy';
 import type { AppNotice } from '../../lib/trade';
 import { closeOrderAction, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
@@ -58,6 +58,7 @@ function row(account: typeof sinopac, status: Record<string, unknown> = {}, orde
 let view: ReactTestRenderer | undefined;
 const slide = () => view!.root.findAll(n => n.type === SlideToConfirm)[0]!;
 const notices = () => m.notify.mock.calls.map(c => c[0] as AppNotice);
+const plain = () => notices().map(n => ({ ...n, body: plainText(n.body ?? '') }));
 const titles = () => notices().map(n => n.title);
 const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
@@ -90,6 +91,7 @@ afterEach(async () => {
     view = undefined;
     resetUnsettledForTest();
     m.listeners.clear();
+    setPrivacyMoney(false);
     vi.useRealTimers();
     vi.unstubAllGlobals();
 });
@@ -125,7 +127,19 @@ describe.each([
         expect(titles()).toEqual(['減量已送出']);
         m.trades = [row(account, { cancel_quantity: 3 })];
         await tick(1_000);
-        expect(notices().slice(1)).toEqual([{ kind: 'ok', title: '減量已生效', body: '2330 剩餘 4 → 2 張' }]);
+        expect(plain().slice(1)).toEqual([{ kind: 'ok', title: '減量已生效', body: '2330 剩餘 4 → 2 張' }]);
+        // 通知之後才打開遮蔽金額：數量帶遮蔽標記，渲染時會遮
+        expect(notices().map(n => revealText(n.body!, { priv: false, privMoney: true }))).toEqual(['2330 剩餘 •••••；等待確認', '2330 剩餘 •••••']);
+    });
+
+    it('遮蔽金額：減量已送出、已生效的通知遮蔽數量；結果未知要核對，照實顯示', async () => {
+        setPrivacyMoney(true);
+        await send('qty');
+        expect(notices()[0]!.body).toBe('2330 剩餘 •••••；等待確認');
+        await tick(30_000);
+        expect(notices()[1]).toMatchObject({ kind: 'err', title: '減量結果未知' });
+        expect(notices()[1]!.body).toContain('2330 剩餘 4 → 2 張');
+        expect(m.updateQty).toHaveBeenCalledTimes(1);
     });
 
     it.each<[Kind, string]>([['price', '改價'], ['qty', '減量']])('%s 一直沒變：更新委託一次後通知結果未知（琥珀色），不重送', async (kind, label) => {

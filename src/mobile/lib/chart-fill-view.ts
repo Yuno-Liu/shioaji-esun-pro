@@ -6,6 +6,7 @@
 
 import { fillPriceText, resolvedCode, type ChartFill } from '../../lib/chart-fills';
 import { esunTimedDeals } from '../../lib/esun/order-mapping';
+import { maskMoney } from '../../lib/privacy';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
 import type { AccountedTrade } from '../../lib/types/order';
@@ -93,7 +94,7 @@ export interface FillDetailRow {
 /** 明細最多列幾個（方向＋價格）；其餘以「等 N 筆」表示 */
 export const FILL_DETAIL_MAX = 4;
 
-export function fillDetail(contract: ContractInfo, fills: readonly ChartFill[]): { rows: FillDetailRow[]; more: number } {
+export function fillDetail(contract: ContractInfo, fills: readonly ChartFill[], mask = false): { rows: FillDetailRow[]; more: number } {
     const groups = new Map<string, { action: ChartFill['action']; unit: ChartFill['unit']; price: number; quantity: number; count: number }>();
     for (const f of fills) {
         const key = `${f.action}|${f.price}|${f.unit}`;
@@ -106,7 +107,7 @@ export function fillDetail(contract: ContractInfo, fills: readonly ChartFill[]):
     const all = [...groups];
     return {
         rows: all.slice(0, FILL_DETAIL_MAX).map(([key, g]) => ({
-            key, action: g.action, text: `${g.action === 'Buy' ? '買' : '賣'} ${g.quantity.toLocaleString('en-US')}${g.unit} ${fillPriceText(g.price, tickDecimals(tickSizeFor(contract, g.price)))}`,
+            key, action: g.action, text: `${g.action === 'Buy' ? '買' : '賣'} ${maskMoney(g.quantity.toLocaleString('en-US'), mask)}${g.unit} ${fillPriceText(g.price, tickDecimals(tickSizeFor(contract, g.price)))}`,
         })),
         more: all.slice(FILL_DETAIL_MAX).reduce((s, [, g]) => s + g.count, 0),
     };

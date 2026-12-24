@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
     live: true,
     meta: new Map<string, unknown>(),
     contracts: {} as Record<string, unknown>,
+    privMode: false,
     privMoney: false,
     /** 列元件渲染次數：OrderRow 每次渲染呼叫一次 useEsunOrderMeta；DealItem 每次渲染呼叫一次 mobileAccountLabel */
     renders: { orderRow: 0, dealItem: 0 },
@@ -66,9 +67,10 @@ vi.mock('../../lib/esun/account-details', () => ({
     },
 }));
 vi.mock('../../lib/privacy', () => ({
-    usePrivacyMode: () => false,
+    usePrivacyMode: () => h.privMode,
     usePrivacyMoney: () => h.privMoney,
     maskMoney: (text: string, priv: boolean) => (priv ? '•••••' : text),
+    secretMoney: (text: string) => text,
 }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('../components/route-badge', () => ({
@@ -88,7 +90,7 @@ import type { AccountedTrade } from '../../lib/types/order';
 import { BottomSheet } from '../components/bottom-sheet';
 import { OrderActionSheet } from '../components/order-action-sheet';
 import { SlideToConfirm } from '../components/slide-to-confirm';
-import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
+import { closeOrderAction, getMobileUi, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
 import { orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
 import { BULK_ENV_SWITCH_NOT_SENT, ORDERS_REFRESH_COOLDOWN_MS, OrdersPage, resetOrdersRefreshCooldownForTest } from './orders-page';
@@ -160,6 +162,7 @@ beforeEach(() => {
     h.live = true;
     h.meta.clear();
     h.contracts = {};
+    h.privMode = false;
     h.privMoney = false;
     m.assertLive.mockImplementation(() => undefined);
     resetMobileUiForTest();
@@ -539,6 +542,37 @@ function deferred<T>() {
     return { promise, resolve };
 }
 
+describe('OrdersPage — 遮蔽金額', () => {
+    it('委託列的數量遮蔽；操作面板（改價、減量、刪單）照實顯示', async () => {
+        h.privMoney = true;
+        setState([trade('o1', { order: { quantity: 97 }, status: { status: 'PartFilled', deal_quantity: 43, cancel_quantity: 21, msg: '已成交 43 張' } })]);
+        await render();
+        const list = text(byTestId('order-row')[0]!);
+        expect(list).toContain('1,080 × ••••• 張');
+        expect(list).toContain('成交 ••••• · 剩餘 •••••');
+        expect(list).toContain('已取消 ••••• · 原始委託 ••••• 張');
+        expect(list).toContain('訊息：已成交 ••••• 張');
+        expect(list).not.toMatch(/(97|43|21|33|76) ?(張|·|）)/);
+        for (const kind of ['price', 'qty', 'cancel'] as const) {
+            await act(async () => { openOrderAction('o1', kind); });
+            const sheet = text(byTestId('order-action-sheet')[0]!);
+            expect(sheet).toContain('1,080 × 97 張');
+            expect(sheet).toContain('成交 43 · 剩餘 33');
+            expect(sheet).not.toContain('•••••');
+            await act(async () => { closeOrderAction(); });
+        }
+    });
+
+    it('等使用者核對的委託（結果未確認）數量照實顯示，其他列照樣遮蔽', async () => {
+        h.privMoney = true;
+        setState([{ ...trade('u1', { order: { quantity: 97 } }), released: false } as AccountedTrade, trade('o1', { order: { quantity: 43 } })]);
+        await render();
+        expect(text(testIdIn(row('u1')!, 'order-price')[0]!)).toBe('1,080 × 97 張');
+        expect(text(row('u1')!)).not.toContain('•••••');
+        expect(text(testIdIn(row('o1')!, 'order-price')[0]!)).toBe('1,080 × ••••• 張');
+    });
+});
+
 describe('OrdersPage — 委託列新欄位', () => {
     it('shows average fill price, fill progress, cancelled / original quantity, broker message and badges', async () => {
         setState([
@@ -668,7 +702,7 @@ describe('OrdersPage — 成交分頁', () => {
         setState([trade('o1', { status: { status: 'Filled', deal_quantity: 1, deals: [deal('d1', 1080, 1, 1_700_000_100)] } })]);
         await render();
         await press(byTestId('orders-tab-deals')[0]!);
-        expect(text(byTestId('deals-total-buy')[0]!)).toBe('買進 1 筆 · 1 張 · 股票 ••••• 元');
+        expect(text(byTestId('deals-total-buy')[0]!)).toBe('買進 1 筆 · ••••• 張 · 股票 ••••• 元');
     });
 
     it('shows 目前沒有成交 when there are orders but no deals', async () => {
@@ -720,6 +754,25 @@ describe('OrdersPage — 成交分頁匯出 CSV', () => {
             ['', '證券', '8840-0099887', '台積電', '買', '1081', '1', '張', '券商未提供成交時間'],
         ]);
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'ok', title: '成交明細 3 筆已匯出' }));
+    });
+
+    it('遮蔽帳號時：按鈕與通知說明檔案含完整帳號，檔案內容不變；沒遮蔽時不說明', async () => {
+        setState([filled('s1', {}, [deal('d1', 1080, 1, 1_700_000_100)])]);
+        await openDeals();
+        expect(text(byTestId('deals-export')[0]!)).toBe('匯出 CSV');
+        await exportNow();
+        const before = (await shared()).rows;
+        expect(m.notify.mock.calls.at(-1)![0].body).not.toContain('完整帳號');
+        h.privMode = true;
+        await rerender();
+        await act(async () => { setState([...(h.state as { trades: AccountedTrade[] }).trades]); });
+        await rerender();
+        expect(text(byTestId('deals-export')[0]!)).toBe('匯出 CSV（含完整帳號）');
+        expect(byTestId('deals-export')[0]!.props['aria-label']).toBe('匯出 CSV（含完整帳號）：成交明細');
+        await exportNow();
+        expect(m.notify).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'ok', body: expect.stringContaining('檔案含完整帳號') }));
+        expect((await shared()).rows).toEqual(before);
+        expect(before[0]![2]).toBe('9A95-0123456');
     });
 
     it('只匯出目前篩選的帳戶', async () => {

@@ -50,6 +50,7 @@ vi.mock('../../lib/privacy', () => ({
     usePrivacyMode: () => false,
     usePrivacyMoney: () => false,
     maskMoney: (text: string) => text,
+    secretMoney: (text: string) => text,
 }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('../components/route-badge', () => ({

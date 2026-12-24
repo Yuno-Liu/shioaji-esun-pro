@@ -44,7 +44,7 @@ import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/ord
 import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
-import { usePrivacyMode } from '../../lib/privacy';
+import { maskMoney, secretMoney, usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
@@ -59,6 +59,7 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/wo
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { instrumentText, useContractName } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
+import { maskBrokerMessage } from '../lib/mask-quantity';
 import { avgFillPrice, avgPriceDigits, fillProgress, orderBadges } from '../lib/order-fills';
 import { closeOrderAction, getMobileUi, useMobileUi, type OrderActionKind } from '../lib/mobile-store';
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
@@ -283,8 +284,8 @@ export function OrderBadges({ trade }: { trade: Trade }) {
     );
 }
 
-/** 成交進度條（成交量 ÷ 減量後的委託量）；數字另有文字。填色以 ProgressBar 的 scaleX 呈現（不做 width 轉場） */
-export function FillBar({ trade }: { trade: Trade }) {
+/** 成交進度條（成交量 ÷ 減量後的委託量）；數字另有文字，mask 時無障礙名稱也不含數量。填色以 ProgressBar 的 scaleX 呈現（不做 width 轉場） */
+export function FillBar({ trade, mask = false }: { trade: Trade; mask?: boolean }) {
     const p = fillProgress(trade);
     const unit = orderUnitOf(trade);
     const pct = Math.round(p.ratio * 100);
@@ -292,7 +293,7 @@ export function FillBar({ trade }: { trade: Trade }) {
         <span
             className={a.progress}
             role='progressbar'
-            aria-label={`成交進度 ${fmtInt(p.filled)}／${fmtInt(p.effective)} ${unit}`}
+            aria-label={mask ? '成交進度' : `成交進度 ${fmtInt(p.filled)}／${fmtInt(p.effective)} ${unit}`}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={pct}
@@ -323,8 +324,11 @@ export function TradeInstrument({ trade, testId = 'order-instrument' }: { trade:
     );
 }
 
-/** 委託內容（委託頁列與操作面板摘要共用；全部用 span，可放在按鈕內） */
-export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta | null }) {
+/**
+ * 委託內容（委託頁列與操作面板摘要共用；全部用 span，可放在按鈕內）。
+ * mask：遮蔽金額時由委託頁傳入。操作面板（改價、減量、刪單）不傳，數量照實顯示。
+ */
+export function OrderLines({ trade, meta, mask = false }: { trade: Trade; meta: EsunOrderMeta | null; mask?: boolean }) {
     const priv = usePrivacyMode();
     const account = tradeAccountOf(trade);
     // 該筆委託帳戶自己的環境（切換後殘留的舊環境委託不標成目前環境）
@@ -338,6 +342,7 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
     const progress = fillProgress(trade);
     const avg = avgFillText(trade);
     const message = orderMessageText(trade);
+    const qty = (n: number) => (mask ? maskMoney(fmtInt(n), true) : fmtInt(n));
     return (
         <>
             <span className={styles.line}>
@@ -346,25 +351,25 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
                 <OrderBadges trade={trade} />
             </span>
             <span className={styles.line}>
-                <span data-testid='order-price'>{orderPriceText(trade)} × {fmtInt(trade.order.quantity)} {unit}</span>
+                <span data-testid='order-price'>{orderPriceText(trade)} × {qty(trade.order.quantity)} {unit}</span>
                 <span className={styles.sub} data-testid='order-fill'>
-                    成交 {fmtInt(trade.status.deal_quantity)} · 剩餘 {fmtInt(remaining)}
+                    成交 {qty(trade.status.deal_quantity)} · 剩餘 {qty(remaining)}
                 </span>
                 {avg && <span className={styles.sub} data-testid='order-avg'>均價 {avg}</span>}
                 <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
             </span>
             {(progress.filled > 0 || progress.cancelled > 0) && (
                 <span className={styles.line}>
-                    {progress.filled > 0 && <FillBar trade={trade} />}
+                    {progress.filled > 0 && <FillBar trade={trade} mask={mask} />}
                     {progress.cancelled > 0 && (
                         <span className={styles.sub} data-testid='order-cancelled'>
-                            已取消 {fmtInt(progress.cancelled)} · 原始委託 {fmtInt(progress.original)} {unit}
-                            {remaining > 0 ? `（減量後 ${fmtInt(progress.effective)}）` : ''}
+                            已取消 {qty(progress.cancelled)} · 原始委託 {qty(progress.original)} {unit}
+                            {remaining > 0 ? `（減量後 ${qty(progress.effective)}）` : ''}
                         </span>
                     )}
                 </span>
             )}
-            {message && <span className={styles.msg} data-testid='order-msg'>訊息：{message}</span>}
+            {message && <span className={styles.msg} data-testid='order-msg'>訊息：{maskBrokerMessage(message, mask)}</span>}
             <span className={styles.line}>
                 <span className={styles.sub} data-testid='order-route'>
                     {route ? routeBadgeText(route) : '帳戶未知'}
@@ -500,8 +505,9 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
 /**
  * 改價／減量送出後確認真的有改到，並通知結果。模組層函式：面板關閉、換頁後仍會通知；絕不 reject。
  * before＝送出前的委託列；since＝送出前的時間；change.quantity 是減少量。
+ * what＝照實的內容：結果未知或無法判斷時使用者要拿來核對，不遮蔽；done＝已生效時的內容（減量的數量可遮蔽）。
  */
-async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<ChangeResult> {
+async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string, done = what): Promise<ChangeResult> {
     const label = change.kind === 'price' ? '改價' : '減量';
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 確認過程出錯或卡住＝不知道有沒有改到
@@ -518,7 +524,7 @@ async function notifyAmendResult(before: Trade, change: MutationIntent, since: n
     // confirmed 也包含委託已結束（全部成交、已刪單）：不能說成已生效
     const row = findTradeRow(getTradingState().trades, orderRowId(before));
     if (row && isWorkingTrade(row)) {
-        notify({ kind: 'ok', title: `${label}已生效`, body: what });
+        notify({ kind: 'ok', title: `${label}已生效`, body: done });
         return result;
     }
     notify({
@@ -853,7 +859,9 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                         // 以送出當下的剩餘量換算減少量（期間部分成交時仍維持使用者要的「新的剩餘數量」）
                         const before = latest.current;
                         const now = remainingWorkingOrderQuantity(before);
-                        const what = `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}`;
+                        const change = `${now} → ${n} ${unit}`;
+                        const what = `${trade.contract.code} 剩餘 ${change}`;
+                        const done = `${trade.contract.code} 剩餘 ${secretMoney(change)}`; // 通知渲染時依遮蔽金額顯示
                         const sentAt = Date.now();
                         void runner.run('改量', () => {
                             // 上一次減量的結果還沒確認：剩餘量可能是舊的，再送會重複減
@@ -866,10 +874,10 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                             // qtyConfirm 只擋下一次減量，不影響改單與刪單的判斷
                             const confirmed = trackUnsettled('qtyConfirm', rowId);
                             const deadline = Date.now() + AMEND_RESULT_MAX_MS;
-                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what)
+                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what, done)
                                 .then(result => (result === 'unconfirmed' ? untilQtyChanged(before, deadline) : undefined))
                                 .finally(confirmed);
-                            notify({ kind: 'info', title: '減量已送出', body: `${what}；等待確認` });
+                            notify({ kind: 'info', title: '減量已送出', body: `${done}；等待確認` });
                         }, { gated: true });
                     }}
                 />

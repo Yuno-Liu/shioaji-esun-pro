@@ -681,6 +681,7 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
   - 列（64px）：左側第一行名稱（單行省略），第二行代碼＋市場標記（上市→市、上櫃→櫃、興櫃→興、期貨→期、選擇權→權、指數→指）＋試撮／處置徽章。代碼與市場標記不縮，空間不足時由名稱省略吸收。右側第一行成交價（依漲跌著色，保留 PriceFlash），第二行「漲跌 漲跌幅」純文字（帶正負號、依漲跌著色，不再用實心膠囊）。
   - 表頭「名稱｜指標切換（漲跌 漲跌幅 ↔ 總量，兩態；舊值 'chg' 讀成 'pct'）｜編輯」。編輯鍵從頁首移到表頭（testid `watch-edit` 不變；aria-label「編輯自選」／「完成編輯」，含可見文字）。
   - 迷你走勢（使用者要求，有限制地做）：canvas 畫目前或最近一個交易時段的 1 分 K 收盤折線＋淡色面積，昨收虛線為基準並決定顏色。即時成交依分鐘寫入尾段。
+    - 重畫：即時成交每筆都寫入尾段，但每檔最多每秒重算並重畫一次（`SPARK_REDRAW_MS`；第一筆立即，最後一筆在間隔結束時補畫）。畫布尺寸與顏色讀一次就沿用，主題或配色改變、尺寸改變（字級、旋轉、從隱藏變可見，由 ResizeObserver 得知）時才重讀。
     - 橫軸固定為交易時段（2026-11-13，使用者要求「走勢圖可以改成 x 軸固定是開盤期間 9 點–13 點半」；自選、排行、持倉列與底部指數面板同一套）：股票、指數 09:00–13:30，期貨／選擇權依自己的時段（日盤 08:45–13:45、夜盤 15:00–翌日 05:00）。每點依 1 分 K label（分鐘結束）放在顯示時段內的位置 xs（0–1，與抽樣後的點一一對應，和點放在同一個快照 `SparkSeries`；收盤寬限內的 label 夾在收盤處）。盤中線只畫到最後一點（約為現在）、隨時間往右延伸，右側留白是尚未到的時間；淡色面積只填到最後一點；昨收虛線仍橫跨全寬。盤前、週末、假日補找顯示最近一段的完整走勢（以實際顯示的那一段計算位置）。原本等距拉滿寬度，盤中看起來像已走完一整天（使用者回報「下方加權櫃買走勢圖不是即時」，實測資料每分鐘都有更新）。已知：列不可見期間沒有寫入尾段（請求上限不變，不因此重讀），重新可見後的空檔畫成直線，收盤後補讀一次補齊；排行列沒有即時成交，線停在讀取 K 線的時間。附加即時價（`last`）或位置與點數不符時退回等距。
     - 只有可見列掛載（不可見列沒有 canvas、不排 rAF、不讀 K 線）。
     - 每檔每時段最多 2 次成功讀取：盤中讀過的，收盤後再補一次。休市時段往前補找一次。失敗或盤中資料不足時，15 分鐘後重試。佇列同時 ≤2，未開始的請求在列離開畫面時取消。
@@ -699,7 +700,7 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
     - 請求：收合時 0 個 K 線請求；展開時每檔每個時段最多 2 次 1 分 K 讀取、同時最多 2 個，全由 `lib/watch-sparkline-data.ts` 的快取與上限處理，沒有另外的輪詢。面板卸載（收合、離開自選頁）即釋放。
     - 360／390 寬 × 字級 1／1.15／1.3 以 CDP 行動裝置模擬量過（假快照與假 K 線，其他 `/api` 一律 503）：收合與展開都沒有溢出或裁切，切換鍵 44／51／57px 見方；360 寬字級大時漲跌幅與成交金額各自整段換行，展開後指數列約 237px 高。
   - 搜尋面板改為延遲載入（第一次開啟才掛載，失敗時面板顯示載入失敗與重試），讓首屏仍在目標內。
-- 搜尋面板：large；搜尋框為 body 內 `position: sticky; top: 0` 的 `islandBg` 欄（不模糊）；結果列與自選列同樣式，尾端「加入／已加入」Chip。選做：開啟鍵 handler 內以 `flushSync` 掛載面板後同步 `focus()` 輸入框（iOS 只允許手勢同一呼叫堆疊叫出鍵盤，需實機確認）。
+- 搜尋面板：large；搜尋框為 body 內 `position: sticky; top: 0` 的 `islandBg` 欄（不模糊）；結果列與自選列同樣式，尾端「加入／已加入」Chip。選做：開啟鍵 handler 內以 `flushSync` 掛載面板後同步 `focus()` 輸入框（iOS 只允許手勢同一呼叫堆疊叫出鍵盤，需實機確認）。輸入框空白時顯示「最近查看」（同交易頁切換商品面板的本機紀錄與列樣式；點一列開交易頁，不發請求）。
 
 **自選增減與排序**（使用者要求「自選要增加可增加或減少的功能」與手指拖曳排序；以程式碼為準）：
 
@@ -759,7 +760,8 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
   - 資料：`fetchFutures({})`（一次 GET，約 1.86 MB JSON／118 KB gzip，2,559 檔）只在第一次開啟固定清單時讀，依台北日期快取（兩個分頁共用）；分頁停留跨過午夜重新讀取；伺服器推送期貨合約清單變更（contract 事件 `base_changed`）時只清快取，下次開啟才重讀。讀取中 Skeleton、失敗 InlineNote＋［重試］。
   - 請求：清單每個台北日 1 次；每次開啟 1 次批次快照（≤500 檔一批，列的價格備援，同自選清單載入時的快照，也是股價類排序的依據）；每列合約請求 0（名稱、參考價取自清單資料，不經 `useQuote` → `ensureContract`）；可見列只訂 Tick（不訂 BidAsk）；迷你走勢依設定只讀可見列。約 300 列時，捲動中進入可見範圍的列等捲動停下 200ms 才訂閱與讀 K 線（`createSettledTracker`），快速滑過整份清單不會一路訂閱上百檔。
 - 排序（`components/watch-sort.tsx`、`lib/watch-sort.ts`，延遲載入 `loadWatchSort`）：
-  - 表頭「名稱｜排序｜指標切換｜編輯」；排序鍵開選項面板：自訂順序（只有自己的清單；伺服器順序，預設）、股票代號、股價、漲幅%、漲跌。固定清單沒有自訂順序，預設股票代號（標的代號，同一標的一般在小型前）。再點目前的選項＝反向；預設方向：代號由小到大，股價、漲幅%、漲跌由大到小；沒有資料的列不論方向都在最後。
+  - 表頭「名稱｜排序｜指標切換｜編輯」；排序鍵開選項面板：自訂順序（只有自己的清單；伺服器順序，預設）、股票代號、股價、漲幅%、漲跌、成交量、成交值、振幅。固定清單沒有自訂順序，預設股票代號（標的代號，同一標的一般在小型前）。再點目前的選項＝反向；預設方向：代號由小到大，其他由大到小；沒有資料的列不論方向都在最後。
+  - 成交量、成交值：單位或幣別不同的不互比，固定分成 股票 → 期貨與選擇權 → 美股 → 指數，方向只作用在組內。期權快照的總額是價格 × 口數（尚未以實際期權快照核對），平均每口落在當日高低之間時乘上契約乘數才比；落在高低 × 乘數之間時視為已經是金額；兩者都不符、或不知道乘數的，當沒有資料。美股快照沒有成交值，也當沒有資料。振幅＝（最高 − 最低）÷ 參考價（同 §7.3），是比率，不分組。三者用同一份排序快照，不多發請求。
   - 只是檢視順序，絕不寫回伺服器清單；編輯模式不顯示排序鍵、一律伺服器順序（拖曳、多選刪除照舊）；排序檢視中長按面板不顯示移到最上／上移／下移（它們依伺服器順序）。
   - 股價類排序：選擇時（或開啟已設定股價類排序的清單時）取一次批次快照（lib `fetchSnapshots`，每批 ≤500 檔；5 秒內沿用），表頭第二行「排序依據 HH:MM:SS」＋［⟳］（間隔 ≥5 秒）；之後即時行情只更新列上的數字，不自動重排。連續月代碼（TXFR1）的快照以 `target_code` 對應。
   - 偏好依清單 id 存在本裝置 `sj-mobile-watch-sort-v1`（`{ [清單 id]: { key, dir } }`）；清單改名會換 id，排序回到預設。
@@ -768,7 +770,7 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
 
 **持倉排序**（第 6 批，2026-11-09，使用者要求「自選持倉也要有排序功能」；以程式碼為準）：
 
-- 重用自選清單的排序鍵（`components/watch-sort.tsx`、`lib/watch-sort.ts`）：「持倉」分段表頭「名稱｜排序」（`holdings-header`，固定清單的表頭樣式）；選項「持倉順序」（合併順序，即持倉頁的券商順序，預設）、股票代號、股價、漲幅%、漲跌；再點目前的選項＝反向，預設方向同自選（代號由小到大，股價類由大到小）。`WatchSort` 新增 `manualLabel`、`manualText`、`footer` 讓「自訂順序」那一項顯示為「持倉順序」（說明「持倉頁的順序」，面板說明「不會改動持倉」）。
+- 重用自選清單的排序鍵（`components/watch-sort.tsx`、`lib/watch-sort.ts`）：「持倉」分段表頭「名稱｜排序」（`holdings-header`，固定清單的表頭樣式）；選項「持倉順序」（合併順序，即持倉頁的券商順序，預設）、股票代號、股價、漲幅%、漲跌、成交量、成交值、振幅；再點目前的選項＝反向，預設方向同自選（代號由小到大，股價類由大到小）。`WatchSort` 新增 `manualLabel`、`manualText`、`footer` 讓「自訂順序」那一項顯示為「持倉順序」（說明「持倉頁的順序」，面板說明「不會改動持倉」）。
 - 列以合併鍵（`S:`／`F:`＋代碼）識別（`SortItem.id`；同代碼的股票帳戶與期權帳戶持倉各一列），股票代號以字串比較（00878 在 1101 前，期貨代碼在數字後）。
 - 股價類排序：選擇時（或開啟已設定股價類排序時）取一次批次快照（lib `fetchSnapshots`，≤500 檔一批；5 秒內沿用），表頭第二行「排序依據 HH:MM:SS」＋［⟳］（間隔 ≥5 秒）；之後即時行情只更新列上的數字，不自動重排。合約取自合約快取（lib/trading-state 已預先解析）；尚未解析的持倉（`resolved: false`）不送進快照請求，排在最後，解析完成後下一次排序依據才納入。沒有資料（沒有成交、快照沒有）的列不論方向都在最後；排序結果交回前新增的持倉先接在最後，不會少列。
 - 偏好存在這台裝置，與自選排序同一個 localStorage 鍵 `sj-mobile-watch-sort-v1`，清單 id `pos:holdings`（`HOLDINGS_SORT_ID`；與伺服器清單 id、固定清單 `fut:…` 分開）。
@@ -1083,6 +1085,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - 列上動作 Chip（`order-row-price`、`order-row-qty`、`order-row-cancel`）只呼叫 `openOrderAction(id, 'price'|'qty'|'cancel')`；改價、減量受既有閘門停用規則，刪單不受限（沿用）。
 - 選取模式：勾選圈 44px、列內容右移；`orders-select-toolbar`（已選 N 筆、全選／全不選、完成）與「刪除已選（N 筆）」（`orders-cancel-selected`）以 `ShellSlot slot="bottom"` 放在分頁列上方（測試原地渲染）；按下開批次刪單面板（仍需滑動確認）。切分頁或帳戶清除選取（沿用）。
 - 成交分頁：精簡列＋尾端合計 GroupedSection（遮蔽沿用）。載入 Skeleton（保留「委託載入中…」）；空狀態 EmptyState（`orders-empty` 文字沿用）。
+- 遮蔽金額：委託列、委託明細與成交分頁的委託、成交、剩餘、已取消數量，以及券商訊息裡的張股口元數字，都以 ••••• 顯示；進度條的無障礙名稱不含數量。價格、成交均價不遮蔽。改價、減量、刪單面板與全部刪單、批次刪單是確認用，照實顯示（`OrderLines` 的 `mask` 只由委託頁傳入）；標示「結果未確認，點開處理」的委託，在委託列與明細面板也照實顯示，使用者要拿數量到券商核對是哪一筆。
 - 明細面板：large、GroupedSection＋成交時間軸（圓點＋細線）。
 - **名稱規則**（委託列、成交列、委託明細與委託操作面板的摘要、帳戶頁已實現損益列；`lib/contract-names.ts`）：商品一律名稱為主、代碼為次（「名稱 代碼」，aria-label 也含兩者）。名稱來源依序為資料本身的名稱（`trade.contract.name`、損益列或玉山成交明細的 name）→ 全域合約快取（`useContract`）→ 都沒有時以 `ensureContract(code)` 查一次。每個不重複代碼本 session 最多查一次，失敗或查到的名稱就是代碼（例如權證）不重試，只顯示代碼。只讀合約，不訂閱行情、不送委託。委託列與成交列的第一行不換行（`orders.css.ts` 的 FIRST_LINE：`flexWrap: 'nowrap'`）：只有名稱以省略號縮短，代碼、買賣膠囊、徽章與時間不縮，名稱到達時列高不變（`orders-first-line.test.ts`）。
 
@@ -1104,7 +1107,8 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 
 ### 7.7 持倉（`positions-page.tsx`、`position-summary.tsx`、`position-esun-details.tsx`、`positions.css.ts`）
 
-- 頁首 PageHeader「持倉」＋⟳（6 秒冷卻沿用）；分組型頁面底色。
+- 頁首 PageHeader「持倉」＋遮蔽金額鍵＋［選取］＋⟳（6 秒冷卻沿用）；分組型頁面底色。
+- 遮蔽金額鍵（`components/privacy-eye-button.tsx`，`privacy-eye`，44px、aria-label「遮蔽金額」、aria-pressed）：持倉頁與帳戶頁頁首右側各一個，和帳戶頁「顯示」的「遮蔽金額」開關是同一個設定，任一處切換都立即生效。遮蔽範圍見 §7.8。
 - 摘要卡（GroupedSection）：caption「未實現損益合計（估）」＋numHero（漲跌色、正負號、PriceFlash、遮蔽時不閃）；下方雙欄股票市值、期貨權益數與風險指標（RatioBar＋等級文字＋狀態色）。
 - Segmented toggle［全部｜股票｜期貨｜選擇權］；PopUpButton 帳戶、排序；對帳／ResumeGateNote 用 InlineNote。
 - 依帳戶分組：footnote 組標頭（沿用文字）＋GroupedSection；每筆：代碼名稱、條件小膠囊、「多／空 N 張」（實心＋inkStrong）、損益 numMd；第二行均價、現價、報酬率 numSm；股票第三行昨餘、成本、市值（testid 沿用）；損益條改 `transform: scaleX(r)`（中線為 0 往兩側）；動作列［平倉］（**中性外框樣式**，避免與新單買賣鍵混淆）［加碼］［看圖 ›］與玉山「庫存明細」（立即展開＋150ms 淡入）。
@@ -1195,6 +1199,12 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 
 - 帳戶頁維持同一頁的區塊順序（`account-page.tsx:45-57`），不改讀取與刷新時機；`account-ui.tsx` 的 `Card`、`CollapsibleCard`、`Item`、`Switch`、`Segmented` 改為 GroupedSection 外觀（標題移到卡片外 footnote、資訊列 ≥44px、髮絲分隔），props 與 testId 不變；CollapsibleCard 展開立即、內容 150ms 淡入、chevron 旋轉；Switch 拇指改 `transform: translateX`（取代 `account.css.ts:189` 的 left 轉場）。
 - 顯示區（`display-card.tsx`）新增「降低透明度：跟隨系統／開／關」Segmented（寫 `ui-settings.transparency`，立即改寫 html 屬性）。本裝置區（`device-settings-section.tsx`）新增「介面觸覺回饋（Android）」Switch（`ui-settings.uiHaptics`）。風控區註腳「此鎖定只對本裝置有效」沿用。2026-11-09 更正註腳：原本寫「不會同步到桌面」，但鎖定存在與桌面共用的 `sj-pro-risk`（同源 localStorage），同一瀏覽器開啟的桌面網頁版也會套用，改為「此鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用）；不會同步到其他裝置或其他瀏覽器，也沒有伺服器端總開關。」（`account-page.test.tsx` 鎖住這段文字）。2026-12-23 伺服器條件單上線後改為「新單鎖定只對本裝置有效（存在這個瀏覽器，同一瀏覽器開啟的桌面網頁版也會套用），不會同步到其他裝置或其他瀏覽器；伺服器條件單會一併暫停，解除鎖單後不會自動恢復。」
+- 「遮蔽金額」的範圍（`display-privacy-money` 的說明文字要與此一致）：
+  - 遮蔽：餘額、損益、市值、費用、交割款、額度；持股、委託、成交、條件單的數量（含圖表「我的成交」明細、無障礙名稱）；持倉展開明細與帳戶頁的成交價（含玉山明細的成交均價、損益平衡價）與已實現獲利率。
+  - 手機版自己發的通知（委託已送出、平倉委託已送出、減量已送出、減量已生效）用 `secretMoney()` 標記數量，渲染時依開關遮蔽；減量「結果未知」與「委託已無未成交量」要使用者核對，數量照實。
+  - 照常顯示：行情、委託頁與條件單的價格，持倉列的均價、兩平價、報酬率，期貨平倉價，圖表上的委託線標籤，委託與成交回報通知，下單與減量輸入的數量；以及送出前的確認畫面——下單預覽、改價、減量、刪單、平倉（單筆說明與批次）、條件單的預覽與詳細面板裡正在確認的操作、結果不明等使用者核對的委託。使用者要確認的就是這些數字，不可遮蔽。
+  - 切到其他 App 時（`lib/privacy-cover.ts`，只在遮蔽金額開啟時）：頁面隱藏就同步蓋上一片不透明底色，回來立刻移除；不經過 React，不影響已開啟的面板、焦點與恢復閘門。iOS 可能在網頁收到通知之前就截好 App 切換畫面的縮圖，所以不保證縮圖一定被蓋住，介面上也不寫這項功能。
+- 「遮蔽帳號」開啟時，匯出 CSV 的按鈕寫「匯出 CSV（含完整帳號）」，匯出後的通知也提醒檔案含完整帳號；檔案內容不變（`components/csv-export-button.tsx`，成交明細與已實現損益共用）。
 - 本裝置區新增「圖表長按選價下單」Switch（`device-chart-pick`，`sj-mobile-device-v1` 的 `chartPricePick`，預設關；說明「開啟後長按交易圖表選價位…關閉時長按只看價格。」），交易圖表即時套用（§7.3）。
 - HTTPS 說明頁（`secure-context-gate.tsx`、`gate.css.ts`）：仍不建立任何連線；頁面 `overflow-x: hidden`、`overflow-wrap: anywhere`；診斷表 `grid-template-columns: auto minmax(0, 1fr)`；網址與診斷值保留 `SELECTABLE`（已用於 `secure-context-gate.tsx` 與 `diagnostics-card.tsx`）；步驟改編號卡；靜態、無材質、無動畫。裁切原因以 390 寬行動模擬 @2x 重拍確認。
 - 第 1 期起說明頁只在非 secure context 時才載入（`app.tsx` 的 MobileApp 以 retryableLazy 載入 `gate/secure-context-gate`）。載入中與載入失敗時顯示最小的靜態說明（`secure-context-gate-fallback`：「需要 HTTPS」「無法下單」）；兩者都不 bootstrap、不開串流、不掛載交易畫面（`secure-context-gate.test.tsx`、`secure-context-gate-lazy.test.tsx`）。
@@ -1638,7 +1648,7 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
     - Tailscale 方案沒有另外的使用者驗證，能連到主機 443 的 tailnet 裝置都能下單（F1）；目前以文件要求 ACL 只允許自己的裝置、不用 funnel（mobile.md）。可再加 nginx 檢查 `Tailscale-User-Login`，需先實測 serve 是否注入並移除偽造值。
     - 嚴格 CSP（F2）：手機版可用 `script-src 'self'`、`connect-src 'self' https://sinotrade.github.io`，但要先處理 mobile.html 的 inline 開機錯誤畫面腳本，並先以 Report-Only 在 iOS／Android 實測。
     - 部署掛載與容器權限（F9）：玉山 bridge 唯讀掛載整個專案根目錄（含 `.env`）、兩個 sidecar 共用 `./certs`、web 與永豐 sidecar 沒有 `no-new-privileges`；需在部署環境實測。
-    - 遮蔽金額是否涵蓋委託數量（F11）：目前圖上委託線標籤與委託明細的數量不遮蔽，未成交賣單數量可推回持股量；屬政策決定。
+    - 遮蔽金額是否涵蓋委託數量（F11）：已決定涵蓋（§7.6、§7.8）；圖上委託線標籤仍顯示數量，設定的說明已寫明。
     - 效能：trading-state 每筆 tick 重算全部持倉並發布、每秒以 BroadcastChannel 傳出整份 state；冷啟動合約重複抓 3 次；LCP 等全部合約 info；首屏帶入桌面專用與玉山模組（§13 末）。
     - 實機待確認：iOS 15.4（沒有 `requestIdleCallback`）預載後切分頁不再閃「載入中」；Android 省流量模式只預載必要模組；HSTS 生效後不要再用 `http://<機器>.ts.net:8080` 開啟；精簡列在 360／390 寬三檔字級的換行（期權列最高約 109px）。
 

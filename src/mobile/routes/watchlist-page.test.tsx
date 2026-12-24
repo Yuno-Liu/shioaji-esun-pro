@@ -119,7 +119,7 @@ import { WatchSparkline } from '../components/watch-sparkline';
 import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
 import { PUNISH_PATH, resetPunishedCodesForTest } from '../lib/regulatory-punish';
 import { resetWatchPrefsForTest, setWatchSparklineEnabled, WATCH_SPARK_KEY } from '../lib/watch-prefs';
-import { resetSparklinesForTest, SPARK_RETRY_MS, sparklineQueueForTest } from '../lib/watch-sparkline-data';
+import { resetSparklinesForTest, SPARK_REDRAW_MS, SPARK_RETRY_MS, sparklineQueueForTest } from '../lib/watch-sparkline-data';
 import { WatchlistProvider } from '../lib/watchlist-context';
 import { fill } from '../styles/primitives.css';
 import * as wlStyles from '../styles/watchlist.css';
@@ -921,6 +921,7 @@ describe('WatchlistPage 迷你走勢（只為可見列讀取目前時段的 1 �
             m.quotes.set('2330', { tick: { close, price_chg: '0', simtrade, date: DAY, time }, index: undefined });
             await act(async () => { m.emit(); });
             await act(async () => { vi.advanceTimersByTime(WATCH_REPAINT_MS); });
+            await act(async () => { vi.advanceTimersByTime(SPARK_REDRAW_MS); });
         };
         await live('1010', '09:59:10');
         expect(sparkOf('2330')!.props.points).toEqual([1000, 1004, 1010]);

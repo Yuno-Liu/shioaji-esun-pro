@@ -4,7 +4,11 @@ import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sm = vi.hoisted(() => ({ series: null as null | { points: number[]; xs: number[] }, ticks: [] as unknown[] }));
+const sm = vi.hoisted(() => ({ series: null as null | { points: number[]; xs: number[] }, ticks: [] as unknown[], convention: 'tw' }));
+vi.mock('../../lib/theme-store', async original => ({
+    ...await original<typeof import('../../lib/theme-store')>(),
+    useThemeSettings: () => ({ mode: 'dark', convention: sm.convention, fontScale: 1 }),
+}));
 vi.mock('../lib/watch-sparkline-data', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/watch-sparkline-data')>(),
     useSparkline: () => sm.series,
@@ -46,6 +50,7 @@ beforeEach(() => {
     }));
 });
 afterEach(() => {
+    sm.convention = 'tw';
     vi.unstubAllGlobals();
 });
 
@@ -196,6 +201,50 @@ describe('WatchSparkline', () => {
         sm.series = null;
         await act(async () => { view!.update(createElement(WatchSparkCell, { contract, reference: 10, tick: undefined })); });
         expect(props()).toMatchObject({ points: null, xs: null });
+        await act(async () => view!.unmount());
+    });
+
+    it('尺寸與顏色沿用到主題改變或 ResizeObserver 回報尺寸改變；之後用新的重畫', async () => {
+        let frames: (() => void)[] = [];
+        const paint = () => { const run = frames; frames = []; run.forEach(f => f()); };
+        vi.stubGlobal('requestAnimationFrame', (cb: () => void) => { frames.push(cb); return frames.length; });
+        vi.stubGlobal('cancelAnimationFrame', () => { frames = []; });
+        let resize: () => void = () => undefined;
+        vi.stubGlobal('ResizeObserver', class {
+            constructor(cb: () => void) { resize = cb; }
+            observe() {}
+            disconnect() {}
+        });
+        let up = 'UP1';
+        const read = vi.fn(() => ({ getPropertyValue: () => up }));
+        vi.stubGlobal('getComputedStyle', read);
+        const ctx = fakeCtx();
+        const cv = fakeCanvas(ctx);
+        const el = (points: number[]) => createElement(WatchSparkline, { points, reference: 10 });
+        const lastStroke = () => (ctx.strokes as string[]).at(-1);
+        let view: ReactTestRenderer | undefined;
+        await act(async () => { view = create(el([10, 11]), { createNodeMock: () => cv }); });
+        paint();
+        const once = read.mock.calls.length;
+        expect(once).toBeGreaterThan(0);
+        await act(async () => { view!.update(el([10, 11, 12])); });
+        paint();
+        await act(async () => { view!.update(el([10, 11, 13])); });
+        paint();
+        expect(read).toHaveBeenCalledTimes(once); // 資料更新不重讀
+
+        up = 'UP2';
+        sm.convention = 'intl';
+        await act(async () => { view!.update(el([10, 11, 13])); });
+        paint();
+        expect(lastStroke()).toBe('UP2');
+
+        // 字級改變、或從隱藏（尺寸 0）變可見
+        cv.clientWidth = 70;
+        cv.clientHeight = 40;
+        await act(async () => { resize(); });
+        paint();
+        expect(cv).toMatchObject({ width: 210, height: 120 });
         await act(async () => view!.unmount());
     });
 
