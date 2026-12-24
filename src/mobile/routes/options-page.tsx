@@ -4,7 +4,7 @@
 // ├（捲動時固定在上方）到期日選單・［回到價平］／剩餘天數、價平的基準與時間／現在的時段與報價狀態／讀取失敗的說明／欄位名稱
 // ├ 每個履約價一列：買權（買價、賣價、成交）｜履約價（價平、即時或快照時間）｜賣權
 // └ 說明
-// 開啟時價平在畫面中間；從交易頁返回時回到原本的到期日與位置。點買權或賣權只開那個合約的交易頁，沒有下單入口。
+// 從入口開啟時價平在畫面中間；返回時回到原本的到期日與位置。點買權或賣權只開那個合約的交易頁，沒有下單入口。
 // 行情（訂閱上限、快照）在 components/options/chain-feed；合約讀取在 chain-contracts；純計算在 chain-model。
 // 每一格自己讀自己的報價：報價很密時只重繪那一格，頁面與列都不重繪。
 
@@ -18,12 +18,12 @@ import {
 import { centeredRange, scrollTopFor, visibleRange, type StrikeRange } from '../../lib/option-window';
 import { ensureStream } from '../../lib/stream';
 import { contractsDay, loadChainContracts, resetChainContracts, type ChainContracts } from '../components/options/chain-contracts';
-import { chainFeed, type FeedStatus } from '../components/options/chain-feed';
+import { chainFeed, SNAPSHOT_GAP_MS, type FeedStatus } from '../components/options/chain-feed';
 import {
     buildRows, contractsFrom, expiryLabel, expiryName, guessIndex, liveWindow, NEAR_SPAN, nearestIndex, priceText, quoteText, referenceText, sideAriaLabel, tradeText,
     type ChainRow, type Side, type SideView,
 } from '../components/options/chain-model';
-import { savedOptionExpiry, saveOptionExpiry } from '../components/options/options-entry';
+import { chainPlace, savedOptionExpiry, saveChainPlace, saveOptionExpiry } from '../components/options/options-entry';
 import { useDocumentVisible } from '../components/trade-info/use-document-visible';
 import { navigate } from '../lib/hash-router';
 import { rememberSymbolList } from '../lib/symbol-list';
@@ -151,10 +151,6 @@ function StatusLines() {
 
 // ---- 表格 ----
 
-/** 上次看的位置（這次開啟 App 期間）：最上面那一列與捲過多少 */
-let lastView: { key: string; strike: number; offset: number } | null = null;
-export function resetChainViewForTest(): void { lastView = null; }
-
 interface Geometry { main: HTMLElement; listTop: number; headHeight: number; rowHeight: number; viewport: number }
 
 function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
@@ -172,8 +168,15 @@ function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
     const tried = useSyncExternalStore(chainFeed.subscribeReference, chainFeed.referenceTried);
     const atmIndex = useSyncExternalStore(chainFeed.subscribeReference, () => nearestIndex(rows, chainFeed.getReference()?.value));
     const center = atmIndex >= 0 ? atmIndex : guessIndex(rows);
-    const latest = useRef({ center });
-    latest.current = { center };
+    // 離開一陣子再進來，手上的基準可能是幾分鐘前的：先照它放，讀到新的（或讀取失敗）才算定案，也才開始訂閱
+    const openedAt = useRef(Date.now());
+    const fresh = useSyncExternalStore(chainFeed.subscribeStatus, () => {
+        const { error, readAt } = chainFeed.getStatus();
+        return error !== null || (readAt !== null && readAt >= openedAt.current - 2 * SNAPSHOT_GAP_MS);
+    });
+    const ready = tried && fresh;
+    const latest = useRef({ center, ready });
+    latest.current = { center, ready };
 
     const measure = useCallback((): { g: Geometry; top: number } | null => {
         const list = listRef.current, head = headRef.current;
@@ -197,7 +200,7 @@ function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
         if (!g) return;
         const top = g.main.scrollTop - g.listTop + g.headHeight;
         const i = Math.min(rows.length - 1, Math.max(0, Math.floor(top / g.rowHeight)));
-        lastView = { key: expiry.key, strike: rows[i]!.strike, offset: top - i * g.rowHeight };
+        saveChainPlace({ key: expiry.key, strike: rows[i]!.strike, offset: top - i * g.rowHeight });
     }, [rows, expiry.key]);
 
     /** 捲動停下來之後：看得到的列換成即時，附近的列讀快照 */
@@ -212,7 +215,7 @@ function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
             probe,
             underlying,
             // 基準還沒讀到就訂，訂到的是估計位置的，馬上又要整批換掉
-            live: chainFeed.referenceTried() ? contractsFrom(rows, range, middle) : [],
+            live: latest.current.ready || (placed.current && chainFeed.referenceTried()) ? contractsFrom(rows, range, middle) : [],
             near: contractsFrom(rows, centeredRange(middle, rows.length, NEAR_SPAN), middle),
         });
         if (m) note();
@@ -232,26 +235,27 @@ function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
 
     // 第一次：回到上次的位置，沒有就把（估計的）價平放中間
     useLayoutEffect(() => {
-        const at = lastView?.key === expiry.key ? rows.findIndex(r => r.strike === lastView!.strike) : -1;
-        const offset = lastView?.offset ?? 0;
+        const last = chainPlace();
+        const at = last?.key === expiry.key ? rows.findIndex(r => r.strike === last.strike) : -1;
+        const offset = last?.offset ?? 0;
         if (at >= 0) {
             placed.current = true;
             scrollTo(g => at * g.rowHeight + offset);
         } else {
-            placed.current = chainFeed.referenceTried();
+            placed.current = latest.current.ready;
             toAtm();
         }
         settle();
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
-    // 基準第一次讀到：使用者還沒捲動就移到價平，並開始訂閱
+    // 基準讀到了：使用者還沒捲動就移到價平，並開始訂閱
     useLayoutEffect(() => {
-        if (!tried) return;
+        if (!ready) return;
         if (!placed.current) toAtm();
         placed.current = true;
         settle();
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [tried]);
+    }, [ready]);
 
     useEffect(() => {
         const main = listRef.current?.closest?.('main') as HTMLElement | null | undefined;

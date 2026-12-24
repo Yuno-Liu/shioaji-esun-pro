@@ -60,9 +60,9 @@ vi.mock('../components/trade-info/use-document-visible', async () => {
 
 import { resetChainContracts } from '../components/options/chain-contracts';
 import { chainFeed, KEEP_MS } from '../components/options/chain-feed';
-import { resetOptionExpiryForTest, saveOptionExpiry, savedOptionExpiry } from '../components/options/options-entry';
+import { OptionsEntry, resetOptionExpiryForTest, saveChainPlace, saveOptionExpiry, savedOptionExpiry } from '../components/options/options-entry';
 import { symbolListFor } from '../lib/symbol-list';
-import { OptionsPage, resetChainViewForTest, SCROLL_REST_MS } from './options-page';
+import { OptionsPage, SCROLL_REST_MS } from './options-page';
 
 const NOW = Date.parse('2026-12-24T10:31:00+08:00');
 const ROW = 60, HEAD = 200, TITLE = 50, HEIGHT = 800;
@@ -119,7 +119,7 @@ beforeEach(() => {
     });
     m.snapshots.mockReset().mockImplementation(async (list: ContractBase[]) => answer(list));
     resetChainContracts();
-    resetChainViewForTest();
+    saveChainPlace(null);
     resetOptionExpiryForTest();
 });
 afterEach(async () => {
@@ -222,6 +222,24 @@ describe('離開與返回', () => {
         await open();
         expect(main.scrollTop).toBe(at);
         expect(m.options).toHaveBeenCalledTimes(reads);
+    });
+
+    it('從入口再開一次：不回到上次的位置，現在的價平放中間', async () => {
+        saveOptionExpiry('TXO:2027-01-20');
+        await open();
+        await run(6_000);
+        expect(middle()).toBe(37400);
+        await leave();
+        m.snapshots.mockImplementation(async (list: ContractBase[]) => answer(list).map(s => (s.code === 'IX0001' ? { ...s, close: 38210 } : s)));
+        await run(60_000);
+        let entry!: ReactTestRenderer;
+        await act(async () => { entry = create(createElement(OptionsEntry, { contract: { security_type: 'IND', code: 'IX0001' } as ContractBase })); });
+        await act(async () => { entry.root.findAllByProps({ 'data-testid': 'options-entry' }).at(-1)!.props.onClick(); });
+        await act(async () => entry.unmount());
+        await open();
+        await run(1_000);
+        expect(row(38200).props['data-atm']).toBe('true');
+        expect(middle()).toBe(38200);
     });
 
     it('退到背景放掉訂閱、不讀快照；回來再訂', async () => {
