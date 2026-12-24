@@ -137,6 +137,9 @@ docker compose up -d --build --no-deps esun-bridge
 ./scripts/deploy-docker.sh up --pull
 ```
 
+相依套件的已知漏洞由 GitHub Actions 的 `dependency-audit` 每週檢查一次，也可以手動執行。它不在 pull request 執行，不會擋住合併；
+npm 套件有高風險以上、或橋接的 Python 套件有任何已知漏洞時，那次執行顯示失敗。第一次要到 Actions 頁啟用它。
+
 **web 一律盤外部署**：web 重建時，共用它網路命名空間的 sidecar 與條件單引擎都會跟著重建，期間行情中斷、條件不會判斷。
 
 ```powershell

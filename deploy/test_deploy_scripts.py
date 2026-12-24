@@ -855,6 +855,13 @@ class ComposeAndDocsTest(unittest.TestCase):
         self.assertRegex(self.service_block("shioaji-pro-web"),
                          r"(?m)^      args:\n(?:        #.*\n)*        GIT_REVISION: \$\{GIT_REVISION:-unknown\}$")
 
+    def test_dependency_audit_never_runs_on_pull_requests(self) -> None:
+        text = _read(os.path.join(REPO_ROOT, ".github", "workflows", "dependency-audit.yml")).replace("\r\n", "\n")
+        triggers = re.search(r"(?m)^on:\n((?:  .*\n)+)", text).group(1)
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["schedule", "workflow_dispatch"])
+        self.assertIn("\npermissions:\n  contents: read\n\n", text)
+        self.assertEqual(text.count("permissions:"), 1)
+
     def test_linux_host_bridge_gateway_ip_note(self) -> None:
         # nginx 的 resolver 不讀 /etc/hosts：Linux Docker Engine 的模式 B 要改用 gateway IP
         for rel in (".env.docker.example", os.path.join("docs", "fork", "esun.md")):

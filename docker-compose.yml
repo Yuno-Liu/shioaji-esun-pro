@@ -97,7 +97,7 @@ services:
       test:
         - CMD-SHELL
         - |
-          curl -sf -m 2 http://127.0.0.1:21322/api/v1/info > /dev/null || exit 1
+          curl -sf -m 5 http://127.0.0.1:21322/api/v1/info > /dev/null || exit 1
           f=/tmp/web-failures
           if curl -sf -m 2 http://127.0.0.1:${PORT:-8080}/healthz > /dev/null; then echo 0 > $$f; exit 0; fi
           [ -f $$f ] || exit 1
@@ -111,7 +111,7 @@ services:
           fi
           exit 1
       interval: 15s
-      timeout: 5s
+      timeout: 10s
       retries: 3
     command: >
       sh -c 'rm -f /tmp/web-failures;

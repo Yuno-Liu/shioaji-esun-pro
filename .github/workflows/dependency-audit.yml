@@ -1,0 +1,60 @@
+# fork 專屬：每週檢查正式環境相依套件的已知漏洞，也可以手動執行。
+# 不在 pull request 執行，新公告不會擋住無關的合併。發現高風險以上的漏洞時這次執行顯示失敗，內容在執行摘要。
+# fork 的排程預設停用：第一次要到 Actions 頁啟用這個 workflow。
+name: dependency-audit
+
+on:
+  schedule:
+    # 每週一 01:20 UTC（台北 09:20）
+    - cron: "20 1 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    name: npm production dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # 只讀 pnpm-lock.yaml，不安裝套件
+      - name: List all known vulnerabilities
+        run: |
+          {
+            echo '## npm（正式環境相依）'
+            echo '```'
+            pnpm audit --prod || true
+            echo '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on high or critical
+        run: pnpm audit --prod --audit-level high
+
+  python:
+    name: E.Sun bridge Python dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 檔案內已釘選全部版本，不解析也不安裝套件
+      - name: Fail on known vulnerabilities
+        run: |
+          set -o pipefail
+          {
+            echo '## 玉山橋接（Python）'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          status=0
+          pipx run pip-audit==2.10.1 --no-deps --disable-pip -r deploy/requirements-esun-bridge.txt 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
