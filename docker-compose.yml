@@ -42,9 +42,14 @@ services:
       - COND_ENGINE_TOKEN=${COND_ENGINE_TOKEN:-}
       - WEB_SERVER_NAMES=${WEB_SERVER_NAMES:-}
       - WEB_BASIC_AUTH=${WEB_BASIC_AUTH:-off}
+      # 只允許這個 Tailscale 帳號，預設不限制；只在 WEB_BIND=127.0.0.1 並經 tailscale serve 時有意義（docs/fork/mobile.md）
+      - WEB_ALLOWED_TAILSCALE_LOGIN=${WEB_ALLOWED_TAILSCALE_LOGIN:-}
       # NGINX_ENVSUBST_FILTER 由 Dockerfile 的 runner stage 統一定義
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
     # 刻意不設 depends_on: esun-bridge：nginx 以 resolver 在執行期解析 esun-bridge，橋接未啟動或不健康時
     # web 仍可運作（/esun/ 回 502）。有這個相依時，`docker compose up -d shioaji-pro-web shioaji-server`
     # 會連帶啟動被刻意停掉的 bridge（例如盤中只重建 web、或改用宿主機橋接時）。
@@ -79,6 +84,9 @@ services:
       - RUST_LOG=${SJ_RUST_LOG:-warn}
     volumes:
       - ./certs:/app/certs:ro
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
     healthcheck:
       # 未設定金鑰時只會 sleep，回報 unhealthy 才不會讓人誤以為行情正常。
       # 同時檢查 web 的 /healthz（免 Basic Auth；Host 127.0.0.1 一定在白名單）：兩者共用網路命名空間，

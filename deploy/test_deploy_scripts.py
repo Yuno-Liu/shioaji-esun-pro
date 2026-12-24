@@ -618,6 +618,12 @@ class ComposeAndDocsTest(unittest.TestCase):
         digest = hashlib.sha256(self.service_block("esun-bridge").rstrip("\n").encode("utf-8")).hexdigest()
         self.assertEqual(digest, "c18931adbfb61272a47b95120b187801458d4c3693b0bd8d9938980f9611e62d")
 
+    def test_web_and_sidecar_cannot_gain_privileges(self) -> None:
+        for name in ("shioaji-pro-web", "shioaji-server"):
+            block = self.service_block(name)
+            self.assertIn("\n    security_opt:\n      - no-new-privileges:true\n", block, name)
+            self.assertGreaterEqual(int(re.search(r"(?m)^    pids_limit: (\d+)$", block).group(1)), 256, name)
+
     def test_cond_engine_container(self) -> None:
         block = self.service_block("cond-engine")
         for line in (

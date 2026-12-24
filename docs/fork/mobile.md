@@ -90,7 +90,53 @@ WEB_SERVER_NAMES=trade.lan
 >
 > - **不要**執行 `tailscale funnel`：funnel 會把頁面公開到網際網路。
 > - 不要把這台主機分享給其他 tailnet 或其他使用者。
-> - 在 Tailscale 管理介面的存取控制（ACL／grants）只允許自己的帳號或裝置連到這台主機的 443。
+> - 在 Tailscale 管理介面的存取控制（ACL／grants）只允許自己的帳號或裝置連到這台主機的 443。這是主要的防線；
+>   下面的「只允許一個 Tailscale 帳號」是第二道，預設關閉。
+
+### 選用：只允許一個 Tailscale 帳號
+
+`.env` 設定 `WEB_ALLOWED_TAILSCALE_LOGIN` 後，nginx 比對 `tailscale serve` 填入的 `Tailscale-User-Login`，不是這個帳號就回 403。
+頁面、`/api/`、`/esun/`、`/cond/` 全部套用，只有 `/healthz` 例外。預設空白，不檢查。
+
+```dotenv
+WEB_ALLOWED_TAILSCALE_LOGIN=you@example.com   # Tailscale 管理介面 Users 頁顯示的登入帳號，不分大小寫
+```
+
+放行的條件只有兩種：
+
+- 帳號相同。
+- 電腦自己開啟：網址是 `127.0.0.1` 或 `localhost`，而且沒有帳號標頭、也沒有任何 `X-Forwarded-*` 標頭。桌面版因此照常可用。
+  經 serve 進來的請求一定帶有 `X-Forwarded-*`，把 Host 改成 `localhost` 也不會被當成電腦自己。
+
+限制：
+
+- **只有 `WEB_BIND=127.0.0.1` 並經 `tailscale serve`（HTTPS 或 HTTP 模式）時才可靠。** serve 會先移除對方自己填的帳號標頭，再填入真正的帳號。
+  把 8080 開放到區網、用 Caddy（方案 B）、自行終結 TLS（方案 C）或 `tailscale serve --tcp` 時，這個標頭可以偽造，不能靠它保護。
+- 有標籤（tagged）的裝置沒有帳號標頭，一律 403。需要用它連線時不要開啟這個設定，改用 ACL。
+- 它認的是帳號，不是裝置。手機遺失時仍要到 Tailscale 管理介面移除該裝置。
+- 在電腦上用 `WEB_SERVER_NAMES` 的其他名稱（例如 `http://trade.lan:8080`）開啟也會是 403，請改用 `127.0.0.1`。
+
+第一次啟用要先確認標頭無法偽造（盤外進行，重建 web 會中斷行情；只讀取，不會下單）：
+
+1. 先填一個不存在的帳號 `WEB_ALLOWED_TAILSCALE_LOGIN=test@example.invalid`，套用：
+
+   ```bash
+   docker compose up -d --no-build --no-deps shioaji-pro-web shioaji-server cond-engine
+   ```
+
+2. 在電腦上執行。前三行都**不可以**是 200，第四行要是 200：
+
+   ```powershell
+   curl.exe -s -o NUL -w "%{http_code}`n" https://<機器>.<tailnet>.ts.net/mobile.html
+   curl.exe -s -o NUL -w "%{http_code}`n" -H "Tailscale-User-Login: test@example.invalid" https://<機器>.<tailnet>.ts.net/mobile.html
+   curl.exe -s -o NUL -w "%{http_code}`n" -H "Host: localhost" https://<機器>.<tailnet>.ts.net/mobile.html
+   curl.exe -s -o NUL -w "%{http_code}`n" http://127.0.0.1:8080/mobile.html
+   ```
+
+   第二或第三行是 200 時，代表這個 Tailscale 版本的標頭不可信，請不要使用這個設定。
+3. 改成自己的帳號，再執行一次步驟 1 的指令。手機要能照常開啟；`docker compose logs shioaji-pro-web` 沒有自己的 403。
+
+**被擋在外面時**：電腦用 `http://127.0.0.1:8080` 一定打得開。把 `.env` 的 `WEB_ALLOWED_TAILSCALE_LOGIN` 清空，再執行步驟 1 的指令就會關閉檢查。
 
 ## 方案 B：Caddy（`tls internal`）
 
@@ -133,6 +179,8 @@ WEB_SERVER_NAMES=trade.lan
 - **HSTS 只送給 `*.ts.net`**（`max-age=31536000`，不含 `includeSubDomains`、`preload`）。
   ⚠️ 瀏覽器收過一次後，一年內都會把 `http://<機器>.<tailnet>.ts.net:8080` 這類網址強制改成 HTTPS，請一律用 `https://` 開啟。
   localhost、區網主機名不送 HSTS。
+- **存取紀錄不含網址參數**：只記方法、路徑、狀態碼、大小、時間（`rt` 是總時間，`urt` 是上游時間）與去掉參數的 Referer，
+  貼出紀錄時不會帶到身分證字號等參數。nginx 的錯誤紀錄（連不到上游時）仍會寫完整網址，貼出前請自行檢查。
 - **`/api/` 回應一律 `Cache-Control: no-store`**：帳務、持倉 JSON 不留在瀏覽器 HTTP 快取。
 - **不把帳密與 cookie 轉給上游**：`/api/`、`/esun/` 轉送前清掉 `Authorization`（Basic Auth 帳密）與 `Cookie`。
   玉山 token 照常由 nginx 注入。

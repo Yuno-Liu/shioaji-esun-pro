@@ -103,6 +103,7 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 | `WEB_PORT` | `8080` | web 在主機上的埠號。 |
 | `WEB_SERVER_NAMES` | 空 | 額外允許的 Host（空白分隔），同時是 nginx `server_name` 與橋接 `ESUN_ALLOWED_HOSTS`。 |
 | `WEB_BASIC_AUTH` | `off` | nginx Basic Auth 的 realm；`off` 表示停用。 |
+| `WEB_ALLOWED_TAILSCALE_LOGIN` | 空 | 選用：只允許這個 Tailscale 帳號，其他人回 403。空白表示不檢查；用法、測試與限制見 [mobile.md](mobile.md#選用只允許一個-tailscale-帳號)。 |
 | `ESUN_BRIDGE_TOKEN` | 空 | nginx 存取橋接的共享 token；部署腳本會自動產生（不顯示）。瀏覽器不持有 token。 |
 | `COND_ENGINE_SEND` | `off` | 條件單引擎的送單模式：`off` 只記錄；`simulation` 在永豐模擬環境送單。其他值引擎拒絕啟動，沒有正式環境的選項。 |
 | `COND_ENGINE_TOKEN` | 空 | nginx 存取條件單引擎的共享 token；部署腳本會自動產生（不顯示），重複執行不更換。空值時引擎拒絕所有條件單操作，退訂直接走 sidecar，其他功能不受影響。 |
@@ -181,7 +182,8 @@ nginx 透過 `host.docker.internal` 代理到宿主機。若容器連不到宿�
   `/cond/` 與 `POST /api/v1/stream/unsubscribe`，不會送到 sidecar 或 bridge。引擎不持有任何券商金鑰，只聽容器內的 127.0.0.1。
 - **安全標頭**：`X-Frame-Options: DENY`、`Content-Security-Policy: frame-ancestors 'none'`、`X-Content-Type-Options: nosniff`、
   `Referrer-Policy: same-origin`；`index.html`／`approval.html` 不快取，只有帶雜湊的資產長期快取。
-- **最小權限**：橋接以 uid 10001 執行、`cap_drop: ALL`、`no-new-privileges`，設定檔目錄唯讀掛載。
+- **最小權限**：橋接以 uid 10001 執行、`cap_drop: ALL`、`no-new-privileges`，設定檔目錄唯讀掛載。web 與永豐 sidecar 也有
+  `no-new-privileges` 與行程數上限（512），但仍以映像預設的使用者執行。
 - **SDK 完整性**：`deploy/install_sdk.py` 以 `deploy/esun_trade.sha256` 驗證 wheel，雜湊不符或沒有相容平台的 wheel 時建置失敗。
   repo 只附 Linux x86_64 與 Windows x64 wheel；ARM 主機（例如 Apple Silicon）需要另外取得對應 wheel。
 
