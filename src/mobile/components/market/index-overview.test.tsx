@@ -250,7 +250,7 @@ describe('沒有資料、不同交易日', () => {
         await mount();
         expect(textOf(one('overview-old-day'))).toBe('今天（12/24）還沒有新資料，下面是 12/23 的。');
         expect(textOf(one('overview-figures'))).toContain('12/23 13:33:00');
-        expect(textOf(one('overview-breadth'))).toContain('12/23 還沒有漲跌家數');
+        expect(textOf(one('overview-breadth'))).toContain('沒有收到 12/23 的收盤家數');
         expect(all('overview-ratio')).toHaveLength(0);
     });
 
@@ -275,7 +275,7 @@ describe('沒有資料、不同交易日', () => {
         await act(async () => view!.unmount());
         storage.set('sj-index-close:IX0001', JSON.stringify(quote({ date: '2026/12/23', time: '13:33:00' })));
         await mount();
-        expect(textOf(one('overview-breadth'))).toContain('還沒有漲跌家數');
+        expect(textOf(one('overview-breadth'))).toContain('沒有收到 12/24 的收盤家數');
     });
 
     const closeSnapshot = { code: 'IX0001', datetime: '2026-12-24T13:33:00', close: 23200, change_price: 200, total_amount: 4e11 };
@@ -319,6 +319,43 @@ describe('沒有資料、不同交易日', () => {
         await setQuote('IX0001', quote({ time: '13:31:00' }));
         await settle(500);
         expect(textOf(one('overview-behind'))).toBe('這些資料比指數（13:33:00）早：漲跌家數 13:31:00。');
+    });
+
+    it('收盤後才查（伺服器寫 00:00:01、試撮，2026-12-24 實測）：標成收盤，不說不是收盤結果', async () => {
+        vi.setSystemTime(new Date('2026-12-25T00:57:00+08:00'));
+        m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { time: '00:00:01', calculated_at: '2026-12-24T00:00:01+08:00', market_phase: 'closed', simtrade: true }));
+        await mount();
+        expect(textOf(one('overview-lift'))).toContain('（12/24 收盤）');
+        expect(textOf(one('overview-lift'))).not.toContain('試撮');
+        expect(all('overview-stock')).toHaveLength(16);
+        expect(all('overview-unclosed')).toHaveLength(0);
+        expect(all('overview-behind')).toHaveLength(0);
+        expect(textOf(one('overview-breadth'))).toContain('沒有收到 12/24 的收盤家數：要在 13:33 收盤時開著 App 才會留下');
+    });
+
+    it('開盤前查到、留到收盤後才再看：仍然說不是收盤結果', async () => {
+        vi.setSystemTime(new Date('2026-12-24T08:00:00+08:00'));
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { time: '00:00:01', calculated_at: '2026-12-24T00:00:01+08:00', market_phase: 'closed', simtrade: true }));
+        await mount();
+        await visible('hidden');
+        m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
+        vi.setSystemTime(new Date('2026-12-24T15:00:00+08:00'));
+        await visible('visible');
+        expect(textOf(one('overview-unclosed'))).toContain('成分股 00:00:01');
+    });
+
+    it('開盤前送出查詢、App 暫停到收盤後才收到回應：不標成收盤', async () => {
+        vi.setSystemTime(new Date('2026-12-24T08:00:00+08:00'));
+        let answer: (v: unknown) => void = () => undefined;
+        m.fetchIc.mockImplementation(() => new Promise(r => { answer = r; }));
+        m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
+        await mount();
+        vi.setSystemTime(new Date('2026-12-24T14:00:00+08:00'));
+        await act(async () => { answer(snapshotOf('IX0001', { time: '00:00:01', calculated_at: '2026-12-24T00:00:01+08:00', market_phase: 'closed', simtrade: true })); });
+        await settle(500);
+        expect(textOf(one('overview-lift'))).toContain('12/24 00:00:01，試撮');
+        expect(textOf(one('overview-unclosed'))).toContain('成分股 00:00:01');
     });
 
     it('盤中（手機時鐘稍慢）成分股比指數早超過 1 分鐘：仍然要說', async () => {
