@@ -135,7 +135,7 @@ import {
     type MobileIndicator,
     type MobileIndicatorSettings,
 } from '../lib/mobile-indicators';
-import { clearChartDay, setChartDay } from '../lib/chart-day';
+import { clearChartDay, setChartDay, setChartDayUnknown } from '../lib/chart-day';
 import { buyRatio, dateOfWallClock, flowView, lineFlowSupported, retainLineFlow, type FlowStatus, type FlowView, type LineFlowSnapshot } from '../lib/line-flow';
 import { thresholdIndex, thresholdLabel, useLineIndicatorSettings, type LineIndicatorSettings } from '../lib/line-indicators';
 import { useMobileDeviceSettings } from '../lib/mobile-device-settings';
@@ -1293,15 +1293,12 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             if (!mk.us) setChartWindow(old => (old?.start === next?.start && old?.end === next?.end ? old : next));
         };
         noteWindow();
-        /** 圖上最新的交易日（「分價」用同一天）：走勢＝目前時段，K 線＝最後一根；沒有資料時＝目前時段 */
-        let dayShown: string | null = null;
+        /** 圖上最新的交易日（「分價」用同一天）：走勢＝目前時段，K 線＝最後一根。沒有資料（讀取失敗、查不到）時不用今天代替：可能是週末、假日 */
         const noteDay = () => {
             if (!lineFlowSupported(ct)) return;
-            const time = (isLine ? win?.start : bars[bars.length - 1]?.time) ?? sessionWindowFor(mk.kind, mk.now()).start;
-            const day = dateOfWallClock(time);
-            if (day === dayShown) return;
-            dayShown = day;
-            setChartDay(code, day);
+            const last = bars[bars.length - 1];
+            if (last) setChartDay(code, dateOfWallClock(isLine && win ? win.start : last.time));
+            else setChartDayUnknown(code, () => retryRef.current());
         };
         /** 走勢：可見範圍＝整個時段（含右側未到的空白） */
         const fitSession = () => {
@@ -1524,6 +1521,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                             // 圖留著：流量用完才說明（可能少了最近一段）；其他失敗照舊不提示
                             quotaHold = isQuotaUsedText(why);
                             if (quotaHold || (why && !shownHistory)) setQuota(why);
+                            noteDay(); // 分價按重試時正好在背景重抓：失敗也要有結果
                             return false;
                         }
                         quotaHold = isQuotaUsedText(why);
