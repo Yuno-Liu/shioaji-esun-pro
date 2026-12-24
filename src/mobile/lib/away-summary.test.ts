@@ -206,6 +206,8 @@ describe('startAwaySummary', () => {
             await update([trade('1', 5)]);
             expect(body()).toEqual([[['1', 5]]]);
             expect(h.notify.mock.calls[0]![0].note).toContain('玉山的委託還沒讀到');
+            // 帳戶接上時會自動重讀，不叫使用者去更新
+            expect(h.notify.mock.calls[0]![0].note).toContain('讀到後會再通知');
             await connected();
             expect(h.notify).toHaveBeenCalledTimes(1);
             await update([trade('1', 5), esunTrade('8', 5), esunTrade('9', 0, REFUSED)]);
@@ -228,6 +230,38 @@ describe('startAwaySummary', () => {
             await connected();
             await update([trade('1', 0), esunTrade('8', 5)]);
             expect(h.notify.mock.calls[1]![0].orders).toEqual([expect.objectContaining({ tradeId: '8', quantity: 5 })]);
+        });
+
+        it('帳戶在清單裡、玉山委託卻讀不到（登入過期）：時間到明說一次，不點名永豐；讀到後補上', async () => {
+            await reopen();
+            h.accounts = [STOCK, ESUN];
+            h.esun = { environmentKnown: true, environment: 'production' };
+            // 永豐已讀到、有成交；整批沒有讀成功，所以 ordersSnapshotEnv 一直是 null
+            await update([trade('1', 5)], { ordersSnapshotEnv: null });
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS - 1_000);
+            expect(h.notify).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(2_000);
+            await update([trade('1', 5)], { ordersSnapshotEnv: null });
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS);
+            expect(h.notify).toHaveBeenCalledTimes(1);
+            const notice = h.notify.mock.calls[0]![0];
+            expect(notice.title).toBe('離開期間：委託沒有全部讀到');
+            expect(notice.body).toContain('部分券商');
+            expect(notice.body).toContain('請到委託頁按「更新」');
+            expect(`${notice.title}${notice.body}`).not.toContain('永豐');
+            await update([trade('1', 5), esunTrade('8', 5)]);
+            expect(h.notify).toHaveBeenCalledTimes(2);
+            expect(h.notify.mock.calls[1]![0].orders.map((o: { tradeId: string }) => o.tradeId)).toEqual(['1', '8']);
+        });
+
+        it.each(['resyncing', 'failed'])('%s 時不另外說明，恢復後還是讀不到才說', async state => {
+            await reopen();
+            await gate(state);
+            await vi.advanceTimersByTimeAsync(AWAY_WAIT_MS + 1_000);
+            expect(h.notify).not.toHaveBeenCalled();
+            await gate('stale-data');
+            expect(h.notify).toHaveBeenCalledTimes(1);
+            expect(h.notify.mock.calls[0]![0].title).toBe('離開期間：委託沒有全部讀到');
         });
 
         it('等的時候又離開：玉山沿用原本的紀錄，整理過的與自己剛下的單不重複', async () => {

@@ -8,7 +8,7 @@
 // - iOS 可能在背景把整頁丟掉：離開時的紀錄也寫進 localStorage，重新開啟時接著比。沒有紀錄（第一次開）就不整理。
 //   只存委託編號的雜湊、成交量與是否被拒，不存帳號、商品、價格或委託編號原文；讀出後立即移除。
 // - 沒有全部讀到時（資料可能過期，或有券商還沒接上，例如玉山 bridge 正在重啟）：先說讀到的並附說明，之後讀到再補沒說過的；
-//   等 AWAY_WAIT_MS 還有券商沒讀到就明說一次。
+//   等 AWAY_WAIT_MS 還有券商沒讀到就明說一次。帳戶在清單裡、委託卻一直讀不到（例如玉山登入過期）也一樣。
 // - 只報告結果，沒有任何送單、改單或刪單。
 
 import { getAccountState } from '../../lib/account-store';
@@ -22,7 +22,7 @@ import { onOrderEvent } from '../../lib/stream';
 import { notify } from '../../lib/trade';
 import { getTradingState, subscribeTradingState, type TradingState } from '../../lib/trading-state';
 import type { AccountedTrade } from '../../lib/types/order';
-import { AWAY_PARTIAL_NOTE, awayNotice, awayUnreadNotice, awayWaitNote, type AwayItem } from './away-notice';
+import { AWAY_PARTIAL_NOTE, awayIncompleteNotice, awayNotice, awayUnreadNotice, awayWaitNote, type AwayItem } from './away-notice';
 import { HIDDEN_THRESHOLD_MS } from './resume-gate';
 import { getResumeGate, subscribeResumeGate } from './resume-gate-runtime';
 
@@ -236,8 +236,10 @@ export function startAwaySummary(): () => void {
             else pending.baseline = noteItems(baseline, trades, items, since);
             if (notice) notify(notice);
         }
-        // 已整理過一部分，但有券商一直沒讀到（全部都還沒讀完時，狀態列與委託頁已有說明）
-        if (!pending || pending.told || done.size === 0 || unread().length === 0) return;
+        // 還沒有完整讀過委託，也不是正在同步：有券商讀不到，分不出是哪一個
+        const neverRead = done.size === 0 && !state.ordersSnapshotEnv && gate !== 'resyncing' && gate !== 'failed';
+        // 已整理過一部分，但有券商一直沒讀到（同步中或同步失敗時，狀態列與委託頁已有說明）
+        if (!pending || pending.told || !(neverRead || (done.size > 0 && unread().length > 0))) return;
         const left = returnedAt + AWAY_WAIT_MS - Date.now();
         if (left > 0) {
             clearTimeout(waitTimer);
@@ -245,7 +247,7 @@ export function startAwaySummary(): () => void {
             return;
         }
         pending.told = true;
-        notify(awayUnreadNotice(brokers()));
+        notify(neverRead ? awayIncompleteNotice(baseline.esunAccounts.length > 0) : awayUnreadNotice(brokers()));
     };
     // 延後到同一輪事件之後：ResumeGate 先進入 resyncing、回報先記進 shown，再比
     const schedule = () => {

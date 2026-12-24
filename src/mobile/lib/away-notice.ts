@@ -46,12 +46,19 @@ export const awayItemText = (i: AwayItem, qty: string) => `${awayItemName(i)} ${
 
 export const AWAY_PARTIAL_NOTE = '部分委託還沒讀到，可能還有其他變動';
 /** 有券商還沒接上：先整理讀到的，等它讀完再補 */
-export const awayWaitNote = (brokers: string) => `${brokers}的委託還沒讀到，可能還有其他變動，更新委託後會再通知`;
+export const awayWaitNote = (brokers: string) => `${brokers}的委託還沒讀到，可能還有其他變動，讀到後會再通知`;
 /** 等太久還是沒讀到：直接說不知道，不當成沒有變動 */
 export const awayUnreadNotice = (brokers: string): AppNotice => ({
     kind: 'info',
     title: `離開期間：${brokers}的委託還沒讀到`,
     body: '有沒有成交或被拒還不知道，請到委託頁按「更新」確認。',
+});
+
+/** 委託一直沒有全部讀到（例如玉山登入過期）：分不出是哪個券商，整理不出任何結果，直接說 */
+export const awayIncompleteNotice = (hasEsun: boolean): AppNotice => ({
+    kind: 'info',
+    title: '離開期間：委託沒有全部讀到',
+    body: `部分券商的委託讀不到，有沒有成交或被拒還不知道。請到委託頁按「更新」確認${hasEsun ? '；還是讀不到時，請到帳戶頁的「連線」按「重新檢查玉山」查看登入狀態' : ''}。`,
 });
 
 /** 整理成一則通知；沒有內容回 null。note：委託沒有全部讀到時的說明 */
