@@ -1803,6 +1803,8 @@ describe('加權、櫃買的交易頁', () => {
         expect(count('trade-panel-row')).toBe(0);
         expect(m.tickListProps).toHaveLength(0);
         expect(count('trade-buy')).toBe(0);
+        // 加權才有台指選擇權的入口
+        expect(count('options-entry')).toBe(code === 'IX0001' ? 1 : 0);
     });
 
     it('股票：仍是五檔、明細、公司', async () => {
@@ -1810,6 +1812,18 @@ describe('加權、櫃買的交易頁', () => {
         await settle();
         expect(count('trade-panel-row')).toBe(1);
         expect(count('index-panel-stub')).toBe(0);
+        expect(count('options-entry')).toBe(0);
+    });
+
+    it('台指期：圖表下方有［選擇權］，點了到 #/options，不開下單面板', async () => {
+        const future = { ...stock, code: 'TXFL9', security_type: 'FUT', exchange: 'TAIFEX', name: '臺股期貨', delivery_month: '209912' } as ContractInfo;
+        m.useContract.mockReturnValue(future);
+        m.ensureContract.mockResolvedValue(future);
+        await render('TXFL9');
+        await settle();
+        await act(async () => { byId('options-entry').props.onClick(); });
+        expect(m.navigate).toHaveBeenCalledWith({ name: 'options' });
+        expect(m.openTicket).not.toHaveBeenCalled();
     });
 });
 

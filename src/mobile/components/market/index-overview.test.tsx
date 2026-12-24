@@ -503,3 +503,14 @@ it('加權、櫃買的交易頁：不重複指數數值，成交金額與家數�
     expect(textOf(one('overview-lift'))).toContain('拉抬櫃買最多');
     expect(all('overview-index')).toHaveLength(0);
 });
+
+it('大盤：加權有［選擇權］入口，櫃買沒有；交易頁裡的面板不重複放', async () => {
+    await mount();
+    await press('overview-index-IX0001');
+    expect(all('options-entry')).toHaveLength(1);
+    await press('overview-index-IX0043');
+    expect(all('options-entry')).toHaveLength(0);
+    await act(async () => view!.unmount());
+    await mount('trade');
+    expect(all('options-entry')).toHaveLength(0);
+});

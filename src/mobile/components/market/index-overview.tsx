@@ -34,6 +34,7 @@ import { EmptyState } from '../../ui/empty-state';
 import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
 import { Segmented } from '../../ui/segmented';
+import { OptionsEntry } from '../options/options-entry';
 import { FALLBACK_VISIBLE_ROWS, useVisibilityTracker, type VisibilityTracker } from '../quote-row';
 import { icQuotaAt, icQueriedAt, sectorCooldownEnd, watchSectorBootstrapErrors } from '../sector/sector-retry';
 import { useDocumentVisible } from '../trade-info/use-document-visible';
@@ -353,6 +354,7 @@ let lastCode = INDEX_ITEMS[0]!.value;
 /** 市場頁「大盤」分段 */
 export function IndexOverview() {
     const [code, setCode] = useState(lastCode);
+    const index = WATCH_INDICES.find(i => i.contract.code === code)!;
     const pick = (next: string) => {
         lastCode = next;
         setCode(next);
@@ -362,7 +364,9 @@ export function IndexOverview() {
             <div className={ms.inset}>
                 <Segmented<string> items={INDEX_ITEMS} value={code} onChange={pick} semantics='toggle' ariaLabel='指數' testId='overview-index' />
             </div>
-            <IndexPanel key={code} index={WATCH_INDICES.find(i => i.contract.code === code)!} showValue />
+            {/* 加權才有：台指選擇權 */}
+            <OptionsEntry contract={index.contract} />
+            <IndexPanel key={code} index={index} showValue />
         </>
     );
 }
