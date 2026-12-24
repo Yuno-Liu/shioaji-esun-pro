@@ -124,7 +124,7 @@ import { navigate } from '../lib/hash-router';
 import { breakEvenRelation, computeStockPnl, stockPnlInputOf, taipeiYmd, todayStockFills, type StockPnl, type TodayFills } from '../lib/position-pnl';
 import { getMobileUi, openTicket, type TicketCond, type TicketLot } from '../lib/mobile-store';
 import { readPositionsView, writePositionsView, type PositionsView } from '../lib/positions-view';
-import { closeActionText, closeGateProblem, closePlanFor, CLOSE_TEXT, executeClose, positionKey, type ClosePlan } from '../lib/position-close';
+import { assertStillClosable, closeActionText, closeGateProblem, closePlanFor, CLOSE_TEXT, executeClose, positionKey, type ClosePlan } from '../lib/position-close';
 import { getResumeGate } from '../lib/resume-gate-runtime';
 import { orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
 import { holdUntilOrdersRead } from '../lib/unsettled';
@@ -1285,7 +1285,7 @@ export function PositionsPage() {
                     return p ? { position: p, plan: closePlanFor(p, getCachedContract(p.code)) } : null;
                 },
                 gateProblem: () => batchGateProblem(latestLive.current, startSeq),
-                execute: executeClose,
+                execute: (plan, p) => executeClose(plan, assertStillClosable(plan, p)),
                 stopRequested: () => batchStopRef.current,
                 onState: (i, st) => {
                     const key = items[i]!.key;

@@ -185,6 +185,7 @@ import { BATCH_STOPPED, batchExitAbortReason, decideBatchConfirm, isBatchExitAct
 import { resetTradingLimitsForTest } from '../hooks/use-trading-limits';
 import { POSITIONS_VIEW_KEY, readPositionsView } from '../lib/positions-view';
 import { addOnBlockReason, addOnPlanFor, batchGateProblem, batchLegs, batchSelectReason, closeBeforeSend, closePlanFor, COMPACT_TEXT, executeClose, POSITIONS_TEXT, PositionsPage, REFRESH_COOLDOWN_MS, reconcileText, yesterdayText, type ClosePlan } from './positions-page';
+import { CLOSE_TEXT } from '../lib/position-close';
 import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { beginOrderDispatch, ENV_SWITCH_NOT_SENT, orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
 
@@ -1968,6 +1969,26 @@ describe('多選市價出清（§7.7、§10 S10）', () => {
         // 平倉鍵恢復可用（closingRef 已釋放）
         expect(inRow('TXFL6', 'position-close').props.disabled).toBe(false);
         expect(m.openTicket).not.toHaveBeenCalled();
+    });
+
+    it('場上已有同方向委託的那一筆不送（不會賣超過持倉），其他照送', async () => {
+        fakeLib();
+        const resting = {
+            account: futAcc, contract: { code: 'TXFL6' },
+            order: { id: 'w', action: 'Sell', price: 23000, quantity: 1, octype: 'Cover' },
+            status: { status: 'Submitted', order_quantity: 1, deal_quantity: 0, cancel_quantity: 0, deals: [] },
+        };
+        setPositions([stockPos(), futPos()], {}, { trades: [resting] });
+        await render();
+        await click(one('position-select-mode'));
+        await click(one('position-select-all'));
+        await click(one('position-clear-out'));
+        await waitFor('batch-exit-sheet');
+        await act(async () => { slide()!.props.onConfirm(); });
+        await waitFor('batch-exit-summary');
+        expect(sent).toEqual(['2330 Sell 3500']);
+        expect(textOf(one('batch-exit-summary'))).toBe('已送出 1 筆・未送出 1 筆');
+        expect(all('batch-exit-status').map(textOf).join()).toContain(CLOSE_TEXT.changed);
     });
 
     it('滑動時閘門已關閉：不開始、顯示原因、不送出', async () => {

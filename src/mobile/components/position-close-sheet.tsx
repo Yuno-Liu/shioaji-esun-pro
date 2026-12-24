@@ -2,6 +2,7 @@
 //
 // - 選市價或限價、選數量（預設全部可平倉的數量），按「繼續」才呼叫 lib/position-close 的 executeClose；
 //   lib 內部再開確認面板，滑動後才送出，確認只出現一次。
+// - 選的數量和單位一起記著（pick），送出前都不換算：可平的數量變了、單位不能用了，只會擋下並說明原因。
 // - 可平倉數量＝持倉 − 場上同方向的委託（closableOf）。按「繼續」時與真正送出前各重讀一次，超過就不送。
 // - 限價的帶入規則與下單面板同一套（useMobileTicket）：等最新價時留空、不把舊價當現價、參考價會標示、回前景後要重新確認。
 //   只在選了限價時掛載，市價不多訂行情。
@@ -51,6 +52,7 @@ import {
     closeUnitsOf,
     executeClose,
     heldOf,
+    planFullQtyText,
     planQtyText,
     planQuantity,
     type ClosePlan,
@@ -79,8 +81,8 @@ type CloseMode = 'market' | 'limit';
 interface LimitInput {
     price: number;
     problem: string | null;
-    /** 按「繼續」＝認可這個價格，之後不再自動帶入（同下單面板按預覽） */
-    confirm: () => void;
+    /** 按「繼續」：之後不再自動帶入；來源標示照舊（同下單面板按預覽） */
+    onContinue: () => void;
 }
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err ?? ''));
@@ -101,9 +103,8 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
     const orders = useTradingValue(s => s.queries?.orders);
     const held = useTradingValue(s => (position ? heldOf(position, s.positions) : 0));
     const [mode, setMode] = useState<CloseMode>('market');
-    const [unitPick, setUnitPick] = useState<CloseUnit | null>(null);
-    /** null＝全部 */
-    const [picked, setPicked] = useState<number | null>(null);
+    /** 使用者選的數量與當時的單位；amount 為 null＝這個單位的全部，整個 null＝全部可平倉的數量 */
+    const [pick, setPick] = useState<{ unit: CloseUnit; amount: number | null } | null>(null);
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
     const [feedback, setFeedback] = useState<{ kind: 'cancelled' | 'notSent'; text: string } | null>(null);
@@ -123,10 +124,15 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
     const closable = position ? closableOf(position, held, trades, orders) : null;
     const room = closable?.room ?? 0;
     const units: readonly CloseUnit[] = position ? closeUnitsOf(position, contract, room) : ['口'];
-    const unit = unitPick && units.includes(unitPick) ? unitPick : units[0]!;
+    // 選過的單位不能用了也不換掉（planOf 擋下），不然同一個數字的意思會變
+    const unit = pick?.unit ?? units[0]!;
+    const unitOk = units.includes(unit);
     const per = unit === '張' ? SHARES_PER_LOT : 1;
     const max = Math.floor(room / per);
-    const amount = picked ?? max;
+    // 原本的單位不能用時，「一半」用現在能用的單位
+    const halfUnit = unitOk ? unit : units[0]!;
+    const half = Math.floor(room / (halfUnit === '張' ? SHARES_PER_LOT : 1) / 2);
+    const amount = pick?.amount ?? max;
     const quantity = amount * per;
     const side: Action = position?.direction === 'Sell' ? 'Buy' : 'Sell';
     const edit = (fn: () => void) => {
@@ -134,12 +140,13 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
         setFeedback(null);
         fn();
     };
-    const setAmount = (v: number) => edit(() => setPicked(Math.min(max, Math.max(0, v))));
-    const changeUnit = (u: CloseUnit) => edit(() => {
-        setUnitPick(u);
-        // 改單位時換算已選的數量；「全部」照舊是全部
-        if (picked !== null) setPicked(u === '張' ? Math.floor(quantity / SHARES_PER_LOT) : quantity);
-    });
+    // 超過可平倉的數量不改成上限：照使用者輸入的留著並擋下
+    const setAmount = (v: number) => edit(() => setPick({ unit, amount: v }));
+    // 使用者自己改單位時換算已選的數量；「全部」照舊是全部
+    const changeUnit = (u: CloseUnit) => edit(() => setPick({
+        unit: u,
+        amount: pick === null || pick.amount === null ? null : u === '張' ? Math.floor(quantity / SHARES_PER_LOT) : quantity,
+    }));
 
     /** 不能繼續時回原因 */
     const planOf = (p: AccountedPosition | undefined, free: number, input: LimitInput | null): ClosePlan | string => {
@@ -151,6 +158,7 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
         const base = closePlanFor(p, contract, { quantity: free > 0 && quantity > 0 ? quantity : p.quantity, ...(limit === undefined ? {} : { limit }) });
         if (typeof base === 'string') return base;
         if (free <= 0) return CLOSE_TEXT.noRoom;
+        if (!unitOk) return CLOSE_TEXT.unitGone;
         if (!(quantity > 0)) return CLOSE_TEXT.pickQuantity;
         return quantity > free ? CLOSE_TEXT.pickOver : base;
     };
@@ -165,7 +173,7 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
             : closeGateProblem(live, getResumeGate())
                 ?? (latest.held === 0 ? CLOSE_TEXT.gone : planQuantity(shown) > latest.room ? CLOSE_TEXT.changed : null);
         if (problem) { setFeedback({ kind: 'notSent', text: `未送出：${problem}` }); return; }
-        limit?.confirm();
+        limit?.onContinue();
         busyRef.current = true;
         setBusy(true);
         onBusyChange?.(true);
@@ -213,7 +221,7 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
                 {position && typeof plan !== 'string' && (
                     <p className={styles.sheetText} data-testid='position-close-plan'>
                         {/* 正在確認平倉的數量：遮蔽金額時也照實顯示 */}
-                        {limit && !(limit.price > 0) ? `限價 — ${closeActionText(plan)}` : closeHowText(plan)} {closeQtyText(position, planQuantity(plan))}
+                        {limit && !(limit.price > 0) ? `限價 — ${closeActionText(plan)}` : closeHowText(plan)} {planFullQtyText(plan)}
                     </p>
                 )}
                 <GroupedSection>
@@ -295,28 +303,28 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
                                     </span>
                                 </span>
                             </div>
-                            {units.length > 1 && (
+                            {(units.length > 1 || !unitOk) && (
                                 <Segmented<CloseUnit>
                                     semantics='toggle'
                                     size='compact'
                                     ariaLabel='數量單位'
                                     testId='position-close-unit'
                                     items={units.map(u => ({ value: u, label: u, testId: `position-close-unit-${u}` }))}
-                                    value={unit}
+                                    value={unitOk ? unit : null}
                                     disabled={busy}
                                     onChange={changeUnit}
                                 />
                             )}
                             <Stepper
                                 value={amount > 0 ? String(amount) : ''}
-                                onChange={v => setAmount(Number(v.replace(/[^\d]/g, '')))}
+                                onChange={v => setAmount(Number(v.replace(/[^\d]/g, '').slice(0, 9)))}
                                 onStep={d => setAmount(Math.max(1, amount + d))}
                                 inputMode='numeric'
                                 ariaLabel={`平倉數量（${unit}）`}
                                 decLabel='數量減一'
                                 incLabel='數量加一'
                                 testId='position-close-qty'
-                                disabled={busy || max === 0}
+                                disabled={busy || room === 0}
                                 atMin={amount <= 1}
                                 atMax={amount >= max}
                                 minText='已達最小數量'
@@ -326,11 +334,10 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
                             <QuickChips
                                 variant='qty'
                                 ariaLabel='平倉數量快捷'
-                                disabled={busy || max === 0}
-                                items={[{ key: 'all', label: '全部' }, { key: 'half', label: '一半', disabled: max < 2, disabledReason: '數量不足以分一半' }]}
+                                disabled={busy || room === 0}
+                                items={[{ key: 'all', label: '全部' }, { key: 'half', label: '一半', disabled: half < 1, disabledReason: '數量不足以分一半' }]}
                                 onPick={key => edit(() => {
-                                    if (key === 'all') { setPicked(null); setUnitPick(null); }
-                                    else setPicked(Math.floor(max / 2));
+                                    setPick(key === 'all' ? null : { unit: halfUnit, amount: half });
                                 })}
                             />
                             {!closable.ordersKnown && <p className={ticketStyles.footnote} data-testid='position-close-orders-unknown'>{CLOSE_TEXT.ordersUnknown}</p>}
@@ -338,8 +345,8 @@ export function PositionCloseSheet({ position, onClose, onBusyChange }: Position
                     </>
                 )}
                 {position && mode === 'limit' && contract
-                    ? <LimitPrice contract={contract} action={side} odd={stock && quantity < SHARES_PER_LOT} busy={busy}>{rest}</LimitPrice>
-                    : rest(mode === 'limit' ? { price: NaN, problem: CLOSE_TEXT.noContract, confirm: () => undefined } : null)}
+                    ? <LimitPrice contract={contract} action={side} odd={stock && unit === '股' && quantity < SHARES_PER_LOT} busy={busy}>{rest}</LimitPrice>
+                    : rest(mode === 'limit' ? { price: NaN, problem: CLOSE_TEXT.noContract, onContinue: () => undefined } : null)}
             </div>
         </BottomSheet>
     );
@@ -442,7 +449,7 @@ function LimitPrice({ contract, action, odd, busy, children }: {
                     價格可能過期{t.canConfirmPrice ? '' : '（同步完成後請再確認）'}
                 </InlineNote>
             )}
-            {children({ price: valid && !switching ? price : NaN, problem, confirm: t.confirmPrice })}
+            {children({ price: valid && !switching ? price : NaN, problem, onContinue: t.stopAutoPrice })}
         </>
     );
 }

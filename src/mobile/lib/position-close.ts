@@ -1,7 +1,8 @@
 // src/mobile/lib/position-close.ts — 平倉的檢查、可平倉數量與送出（持倉頁、交易頁共用；原本在 routes/positions-page.tsx）
 //
 // - closePlanFor：這筆持倉怎麼平（帶 pick 時為使用者選的數量與限價）；不能平回原因字串，不得送出。
-// - closableOf：現在最多能平多少＝持倉數量 − 場上同方向、會平掉這筆的委託。委託還沒確認時不扣（ordersKnown＝false，畫面說明）。
+// - closableOf：現在最多能平多少＝持倉數量 − 場上同方向、會平掉這筆的委託。看得到的委託一律扣掉；
+//   委託還沒確認時（ordersKnown＝false）場上可能還有沒列出來的，畫面說明。
 // - executeClose：呼叫 src/lib 送出，lib 內部開確認面板。市價同以往；限價是一筆限價 ROD 委託（整張或盤中零股，不混送）。
 // - assertStillClosable：真正送出前重讀持倉與委託，數量超過現在可平的就不送。
 
@@ -18,7 +19,7 @@ import type { Account, AccountedPosition } from '../../lib/types/portfolio';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { accountKeyOf } from '../components/position-metrics';
 import { notStarted } from './errors';
-import { fmtInt, fmtStockLots, formatToTick } from './num-format';
+import { fmtInt, fmtSharesBoth, fmtStockLots, formatToTick } from './num-format';
 import { isStockPosition } from './position-text';
 import { resumeAllowsNewOrders } from './resume-gate';
 import { assertResumeReady, getResumeGate, type ResumeGateSnapshot } from './resume-gate-runtime';
@@ -50,8 +51,9 @@ export const CLOSE_TEXT = {
     pickWholeLots: '融資、融券與權證只能整張平倉',
     limitMixed: '限價一次只送一筆委託，整張和零股要分開平倉：請改成整張，或改成 999 股以內',
     noRoom: '目前沒有可平倉的數量：場上同方向的委託已經佔用，請先刪單或改單',
-    ordersUnknown: '委託資料還沒確認，可平倉數量沒有扣掉場上的委託',
-    changed: '可平倉的數量變少了，這筆沒有送出；請核對數量後再按一次',
+    ordersUnknown: '委託資料還沒確認：只扣掉目前看得到的委託，場上可能還有其他委託',
+    unitGone: '可平倉的數量變了，原本選的單位不能用了；請重新選數量',
+    changed: '現在可平倉的數量不夠（場上可能有同方向的委託），這筆沒有送出；請核對數量後再按一次',
     priceExpired: '確認期間重新同步過行情，限價可能過期，這筆沒有送出',
 } as const;
 
@@ -169,7 +171,7 @@ export interface Closable {
     working: number;
     /** 現在可平的數量 */
     room: number;
-    /** 委託已確認；false 時 working 為 0（沒有扣） */
+    /** 委託已確認；false 時場上可能還有沒列出來的委託（working 是目前看得到的） */
     ordersKnown: boolean;
 }
 
@@ -194,7 +196,7 @@ export function heldOf(p: AccountedPosition, rows: readonly AccountedPosition[])
 /** held＝heldOf 的結果 */
 export function closableOf(p: AccountedPosition, held: number, trades: readonly AccountedTrade[] | undefined, orders: OrdersQuery): Closable {
     const ordersKnown = !!orders && orders.updatedAt !== null && !orders.needsReconcile && !orders.error;
-    const working = ordersKnown ? (trades ?? []).reduce((s, t) => s + closingQuantity(p, t), 0) : 0;
+    const working = (trades ?? []).reduce((s, t) => s + closingQuantity(p, t), 0);
     return { held, working, room: Math.max(0, Math.min(p.quantity, held - working)), ordersKnown };
 }
 
@@ -211,6 +213,9 @@ export function closeUnitsOf(p: AccountedPosition, contract: ContractInfo | unde
 export const closeQtyText = (p: AccountedPosition, quantity: number): string => (isStockPosition(p) ? fmtStockLots(quantity) : `${fmtInt(quantity)} 口`);
 export const planQuantity = (plan: ClosePlan): number => (plan.kind === 'stock' ? plan.shares : plan.lots);
 export const planQtyText = (plan: ClosePlan): string => (plan.kind === 'stock' ? fmtStockLots(plan.shares) : `${plan.lots} 口`);
+
+/** 確認用：滿一張時張數與股數都寫（選的是張或股都看得到同一個數量） */
+export const planFullQtyText = (plan: ClosePlan): string => (plan.kind === 'stock' ? fmtSharesBoth(plan.shares) : planQtyText(plan));
 
 export function closeActionText(plan: ClosePlan): string {
     const side = plan.action === 'Buy' ? '買進' : '賣出';
@@ -243,7 +248,8 @@ function assertNotReconciling(plan: ClosePlan): void {
 
 /**
  * 每次 beforeSend 重讀持倉與委託：數量超過現在可平的就丟出「未送出」。
- * 市價拆成整張＋零股兩腳時，第二腳只看持倉還有沒有零股那一部分：整張那腳可能還在場上，也可能已經從持倉扣掉。
+ * 市價拆成整張＋零股兩腳時，第二腳只看零股那一部分還夠不夠：整張那腳在場上時已算在委託裡，成交後已從持倉扣掉
+ * （同一筆成交回報同時更新委託與持倉），所以不再重複算。
  */
 export function assertStillClosable(plan: ClosePlan, p: AccountedPosition): () => void {
     const total = planQuantity(plan);
@@ -252,7 +258,7 @@ export function assertStillClosable(plan: ClosePlan, p: AccountedPosition): () =
     return () => {
         const s = getTradingState();
         const now = closableOf(p, heldOf(p, s.positions), s.trades, s.queries?.orders);
-        const enough = first || odd === 0 ? total <= now.room : odd <= now.held;
+        const enough = (first || odd === 0 ? total : odd) <= now.room;
         first = false;
         if (!enough) throw notStarted(now.held === 0 ? CLOSE_TEXT.gone : CLOSE_TEXT.changed);
     };
@@ -287,6 +293,8 @@ export async function executeClose(plan: ClosePlan, verify?: () => void): Promis
             orderType: 'ROD',
             ...(odd ? { orderLot: 'IntradayOdd' as const } : {}),
             ...(plan.orderCond ? { orderCond: plan.orderCond } : {}),
+            // 委託以張送出；選的可能是股，確認面板同時寫出股數
+            ...(odd ? {} : { confirmNote: `共 ${fmtInt(plan.shares)} 股` }),
             beforeSend,
         });
     } finally {

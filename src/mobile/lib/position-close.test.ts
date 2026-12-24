@@ -95,9 +95,9 @@ describe('可平倉數量（closableOf）', () => {
         expect(room(rows[0]!, [order], READ, rows).room).toBe(2);
         expect(room(rows[1]!, [order], READ, rows).room).toBe(1);
     });
-    it('委託還沒確認：不扣，並標示未確認', () => {
+    it('委託還沒確認：看得到的照樣扣，並標示可能不完整', () => {
         for (const orders of [undefined, { updatedAt: null }, { updatedAt: 1, needsReconcile: true }, { updatedAt: 1, error: 'x' }]) {
-            expect(closableOf(stock(), 3500, [working({})], orders)).toMatchObject({ room: 3500, ordersKnown: false });
+            expect(closableOf(stock(), 3500, [working({})], orders)).toMatchObject({ working: 1000, room: 2500, ordersKnown: false });
         }
     });
     it('單位：整張預設張、含零股預設股、不足一張只有股；信用與權證只有張；期權是口', () => {
@@ -120,9 +120,9 @@ describe('送出（executeClose）', () => {
         await executeClose(plan(future(), txf, { quantity: 1, limit: 22900 }));
         const options = { source: 'manual', orderType: 'ROD', beforeSend: expect.any(Function) };
         expect(m.quick.mock.calls).toEqual([
-            [c2330, 'Sell', 1085, 2, { ...options, account: acc }],
+            [c2330, 'Sell', 1085, 2, { ...options, account: acc, confirmNote: '共 2,000 股' }],
             [c2330, 'Sell', 1085, 500, { ...options, account: acc, orderLot: 'IntradayOdd' }],
-            [c2330, 'Sell', 1085, 1, { ...options, account: acc, orderCond: 'MarginTrading' }],
+            [c2330, 'Sell', 1085, 1, { ...options, account: acc, orderCond: 'MarginTrading', confirmNote: '共 1,000 股' }],
             [txf, 'Sell', 22900, 1, { ...options, account: fut, ocType: 'Cover' }],
         ]);
         expect(m.exit).not.toHaveBeenCalled();
@@ -156,6 +156,35 @@ describe('送出（executeClose）', () => {
         }
         state([stock()]);
         expect(await attempt(stock(), { quantity: 2000 }, () => state([stock({ quantity: 2000 })]))).toBeNull();
+    });
+    it('委託待對帳時（例如剛改價）：場上的委託照樣佔用，送出前也擋', async () => {
+        const pending = { updatedAt: 1, needsReconcile: true };
+        state([stock({ quantity: 3000 })], [], pending);
+        const err = await attempt(stock({ quantity: 3000 }), { quantity: 3000 }, () => state([stock({ quantity: 3000 })], [working({ quantity: 3 })], pending));
+        expect(err?.message).toBe(CLOSE_TEXT.changed);
+        expect(isNotStarted(err)).toBe(true);
+    });
+    it('市價兩腳：第二腳也扣掉場上全部的委託（含整張那腳與別的委託）', async () => {
+        const whole = working({ quantity: 1 });
+        const other = working({ id: 'b', quantity: 800, order_lot: 'IntradayOdd' });
+        const legs = (between: () => void) => m.exit.mockImplementation(async (...a: unknown[]) => {
+            const { beforeSend } = a.at(-1) as { beforeSend: () => void };
+            beforeSend();
+            between();
+            beforeSend();
+        });
+        const p = stock({ quantity: 2300 });
+        // 原本就有的 800 股一直在；整張那腳在場上或已成交，剩下的 500 股都還夠
+        for (const after of [() => state([p], [other, whole]), () => state([stock({ quantity: 1300 })], [other])]) {
+            state([p], [other]);
+            legs(after);
+            expect(await attempt(p, { quantity: 1500 }, () => undefined)).toBeNull();
+        }
+        // 兩腳之間別的委託變多：2,000 股裡 1,000 股是整張那腳、800 股被佔用，剩下的不夠 500 股
+        const p2 = stock({ quantity: 2000 });
+        state([p2], [working({ id: 'b', quantity: 100, order_lot: 'IntradayOdd' })]);
+        legs(() => state([p2], [whole, other]));
+        expect((await attempt(p2, { quantity: 1500 }, () => undefined))?.message).toBe(CLOSE_TEXT.changed);
     });
     it('市價兩腳：整張那腳已在場上時，零股那腳照送；持倉連零股都沒有才擋', async () => {
         const legs = (between: () => void) => m.exit.mockImplementation(async (...a: unknown[]) => {

@@ -102,7 +102,7 @@ afterEach(async () => {
 
 it('預設全部、市價：打開面板不送出；按「繼續」才交給 lib（lib 再開確認面板）', async () => {
     await open();
-    expect(text(one('position-close-plan'))).toContain('市價賣出 3張');
+    expect(text(one('position-close-plan'))).toContain('市價賣出 3張（3,000 股）');
     expect(m.exit).not.toHaveBeenCalled();
     await go();
     expect(m.exit).toHaveBeenCalledOnce();
@@ -111,10 +111,12 @@ it('預設全部、市價：打開面板不送出；按「繼續」才交給 lib
     expect(onBusy.mock.calls).toEqual([[true], [false]]);
 });
 
-it('選 1 張：只平 1 張；輸入超過可平的數量會停在上限，輸入空白不能繼續', async () => {
+it('選 1 張：只平 1 張；輸入超過可平的數量照留並擋下，輸入空白不能繼續', async () => {
     await open();
     await type('position-close-qty', '9');
-    expect(text(one('position-close-plan'))).toContain('3張');
+    expect(input('position-close-qty').props.value).toBe('9');
+    expect(problem()).toBe(CLOSE_TEXT.pickOver);
+    expect(one('position-close-continue').props.disabled).toBe(true);
     await type('position-close-qty', '');
     expect(problem()).toBe(CLOSE_TEXT.pickQuantity);
     expect(one('position-close-continue').props.disabled).toBe(true);
@@ -144,6 +146,69 @@ it('選好之後可平的變少：擋下並說明，不自動縮小；確認期�
     expect(text(one('position-close-feedback'))).toContain(CLOSE_TEXT.changed);
     expect(onClose).not.toHaveBeenCalled();
     expect(m.reconcile).not.toHaveBeenCalled();
+});
+
+it('數量和單位一起記著：可平的跨過整張時，選的 1 股不會變成 1 張', async () => {
+    await open(pos({ quantity: 2001 }));
+    await type('position-close-qty', '1');
+    await update(pos({ quantity: 2000 })); // 別的裝置賣掉 1 股
+    expect(text(one('position-close-plan'))).toContain('市價賣出 1股');
+    expect(input('position-close-qty').props.value).toBe('1');
+    await go();
+    expect(m.exit.mock.calls[0]![2]).toBe(1);
+});
+
+it('數量和單位一起記著：選的 2 張不會變成 2 股（步進、一半也一樣）', async () => {
+    const odd = { ...working(500), order: { ...working(500).order, order_lot: 'IntradayOdd' } } as AccountedTrade;
+    await open();
+    await type('position-close-qty', '2');
+    await update(pos(), [odd]);
+    expect(text(one('position-close-plan'))).toContain('市價賣出 2張（2,000 股）');
+    await press(chip('全部'));
+    expect(text(one('position-close-plan'))).toContain('2張+500股（2,500 股）');
+    await update(pos());
+    await press(chip('一半')); // 3 張的一半：1 張
+    await update(pos(), [odd]);
+    expect(text(one('position-close-plan'))).toContain('市價賣出 1張（1,000 股）');
+    await press(chip('全部'));
+    await update(pos());
+    await press(chip('－')); // 3 張減一：2 張
+    await update(pos(), [odd]);
+    await go();
+    expect(m.exit.mock.calls[0]![2]).toBe(2000);
+});
+
+it('選的單位不能用了：擋下、不換算；重新選單位或按「全部」才繼續', async () => {
+    await open();
+    await press(one('position-close-unit-張')); // 只選單位、數量全部
+    await update(pos({ quantity: 700 }));
+    expect(problem()).toBe(CLOSE_TEXT.unitGone);
+    expect(find('position-close-plan')).toHaveLength(0);
+    await go();
+    expect(m.exit).not.toHaveBeenCalled();
+    await press(chip('全部'));
+    expect(text(one('position-close-plan'))).toContain('市價賣出 700股');
+    // 選了股之後商品資料才載入，其實是權證（只能整張）
+    m.contract = undefined;
+    await update(pos());
+    await press(one('position-close-unit-股'));
+    await type('position-close-qty', '2000');
+    m.contract = { ...c2330, code: '2330', security_type: 'WRT' };
+    await update(pos());
+    expect(problem()).toBe(CLOSE_TEXT.unitGone);
+    await press(one('position-close-unit-張')); // 使用者自己改單位：換算成 2 張
+    expect(problem()).toBeNull();
+    expect(text(one('position-close-plan'))).toContain('市價賣出 2張');
+});
+
+it('委託待對帳：看得到的委託照樣扣掉，並說明可能還有其他委託', async () => {
+    const pending = () => { (m.trading.queries as { orders: object }).orders = { updatedAt: 1, needsReconcile: true }; };
+    await open();
+    state(pos(), [working(3)]);
+    pending();
+    await act(async () => { for (const l of m.listeners) l(); });
+    expect(problem()).toBe(CLOSE_TEXT.noRoom);
+    expect(text(one('position-close-orders-unknown'))).toBe(CLOSE_TEXT.ordersUnknown);
 });
 
 it('按「繼續」當下重讀持倉（畫面還沒跟上）', async () => {
@@ -217,6 +282,43 @@ it('限價：回前景後價格要重新確認；確認期間又同步過就不�
     });
     await go();
     expect(text(one('position-close-feedback'))).toContain(CLOSE_TEXT.priceExpired);
+});
+
+it('限價：按「繼續」再取消，自動帶入的價格不算確認過：標示還在，改成零股時清掉', async () => {
+    const cancelled = () => m.quick.mockRejectedValueOnce(new (OrderConfirmCancelled as unknown as new () => Error)());
+    await open(pos({ quantity: 2000 }));
+    await press(one('position-close-limit'));
+    cancelled();
+    await go();
+    expect(m.quick).toHaveBeenCalledOnce();
+    expect(text(one('position-close-price-source'))).toContain('快照收盤');
+    m.snapshot = { snapshot: snap(1090), loading: false };
+    await update(pos({ quantity: 2000 }));
+    expect(input('position-close-price').props.value).toBe('1085'); // 按過之後不再自動更改
+    await press(one('position-close-unit-股'));
+    await type('position-close-qty', '500');
+    expect(input('position-close-price').props.value).toBe('');
+    expect(one('position-close-continue').props.disabled).toBe(true);
+});
+
+it('限價：參考價按「繼續」再取消，標示還在；之後到的成交不改價', async () => {
+    m.snapshot = { snapshot: undefined, loading: false };
+    await open();
+    await press(one('position-close-limit'));
+    m.quick.mockRejectedValueOnce(new (OrderConfirmCancelled as unknown as new () => Error)());
+    await go();
+    expect(text(one('position-close-price-source'))).toContain('參考價');
+    m.snapshot = { snapshot: snap(1085), loading: false };
+    await update(pos());
+    expect(input('position-close-price').props.value).toBe('1070');
+});
+
+it('限價：用張選、清空數量時不當成零股，價格不動', async () => {
+    await open();
+    await press(one('position-close-limit'));
+    await type('position-close-qty', '');
+    expect(input('position-close-price').props.value).toBe('1085');
+    expect(problem()).toBe(CLOSE_TEXT.pickQuantity);
 });
 
 it('限價零股：不帶整股價；整張加零股不能一起送限價', async () => {
