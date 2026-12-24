@@ -447,6 +447,40 @@ describe('a close refused after it was accepted', () => {
         expect(m.notices.slice(n).map(x => x.title)).toEqual(['平倉失敗，部位還在 2330']);
     });
 
+    it.each([['融資', 'MarginTrading', 'Buy'], ['融券', 'ShortSelling', 'Sell']] as const)('%s 平 refused later: its own position is still there, also with cash of the same stock', async (name, cond, direction) => {
+        const credit = { ...shares(2000), id: 2, direction, cond } as AccountedPosition;
+        const r = await pane([credit]);
+        await press(r, '平');
+        expect(sent).toEqual([expect.objectContaining({ quantity: 2, order_cond: cond })]);
+        show([credit, shares(1000)]);
+        patchRow(oid(1), { status: 'Failed', status_code: '88', msg: '信用額度不足' });
+        const said = () => m.notices.filter(x => /部位還在|沒有成立/.test(x.title));
+        expect(said().map(x => x.title)).toEqual([`${name}平倉失敗，部位還在 2330`]);
+        expect(said()[0]!.body).toContain('信用額度不足');
+    });
+
+    it.each([
+        ['平', 'the odd shares were not sent', 'none', '平倉失敗，部位還在 2330', '沒有送成'],
+        ['平', 'the result of the odd shares is unknown', 'unknown', '平倉有一部分失敗 2330', '結果不明'],
+        ['閃電', 'the odd shares were not sent', 'none', '平倉失敗，部位還在 2330', '沒有送成'],
+        ['閃電', 'the result of the odd shares is unknown', 'unknown', '平倉有一部分失敗 2330', '結果不明'],
+    ] as const)('%s 1,500 shares, %s, then the whole lot is refused (%s)', async (how, _n, kind, title, part) => {
+        const good = m.stock.getMockImplementation()!;
+        m.stock.mockImplementation(async (c, o, a, opts) => {
+            if (o.order_lot !== 'IntradayOdd') return good(c, o, a, opts);
+            opts?.beforeDispatch?.();
+            throw Object.assign(new Error(kind === 'none' ? '零股被擋下' : '逾時'), kind === 'none' ? { mutationNotStarted: true } : {});
+        });
+        if (how === '閃電') await (await flash([shares(1500)], '2330')).flatten();
+        else await press(await pane([shares(1500)]), '平');
+        expect(sent.map(o => o.quantity)).toEqual([1]);
+        const n = m.notices.length;
+        patchRow(oid(1), { status: 'Failed', status_code: '88', msg: '庫存不足' });
+        expect(m.notices.slice(n).map(x => x.title)).toEqual([title]);
+        expect(lastNotice().body).toContain('庫存不足');
+        expect(lastNotice().body).toContain(part);
+    });
+
     it.each([['odd shares', 2, '500 股'], ['whole lots', 1, '1張']])('1,500 shares, only the %s are refused: says which part', async (_n, n, part) => {
         const r = await pane([shares(1500)]);
         await press(r, '平');

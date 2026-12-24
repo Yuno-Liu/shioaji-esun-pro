@@ -57,8 +57,9 @@ import {
 } from './bottom-dock-shared';
 import { usLinkKey } from '../lib/contract-key';
 import { captureServerMode } from '../lib/server-info-store';
-import { CLOSE_BUSY, closeIsOut, lockClose, reverseBlock, stockLegs, trackClose } from '../lib/close-guard';
+import { CLOSE_BUSY, closeIsOut, lockClose, reverseBlock, stockLegs, stockRest, trackClose } from '../lib/close-guard';
 import { unknownOrderId } from '../lib/order-refusal';
+import type { Trade } from '../lib/types/order';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { decAdd, fmtDec, fmtUsAvgPrice, fmtUsPrice } from '../lib/us/decimal';
 import { US_POSITIONS_UNAVAILABLE, type UsPositionsStatus } from '../lib/us/us-trading-state';
@@ -338,10 +339,8 @@ export function PositionsPane({
         const code = contract.target_code || contract.code;
         // 平倉照送（超過可平的部分券商會拒絕）；反手要等前一筆平倉、反手與停損停利的出場單有結果
         const blocked = mode2 === 'reverse' ? await reverseBlock(account, code, exit) : null;
-        // close-guard 對照持倉時只認得現股：融資、融券平倉不登記，否則券商拒絕時會把還在的部位說成「可能已處理」。鎖定照用
-        const credit = !!stockExit?.orderCond;
-        const tracked = credit ? { sending: () => undefined, sent: () => undefined }
-            : trackClose(account, code, exit, mode2 === 'reverse' ? p.quantity * 2 : p.quantity, mode2 === 'reverse' ? '反手' : '平倉');
+        // 融資、融券平倉只對照同一種條件的持倉；同一檔的現股分開算
+        const tracked = trackClose(account, code, exit, mode2 === 'reverse' ? p.quantity * 2 : p.quantity, mode2 === 'reverse' ? '反手' : '平倉', stockExit?.orderCond);
         let stopped: Error | null = null;
         let earlier = false;
         // 確認之後才鎖住這個帳戶＋商品（跨視窗），到委託有回應為止：開著的確認視窗不擋別的視窗平倉
@@ -349,7 +348,7 @@ export function PositionsPane({
         const afterConfirm = async () => {
             unlock = await lockClose(account, code);
             if (!unlock) throw (stopped = notSentError(CLOSE_BUSY));
-            earlier = !credit && closeIsOut(account, code);
+            earlier = closeIsOut(account, code, stockExit?.orderCond);
         };
         const beforeSend = () => {
             blockIfReconciling(p);
@@ -374,6 +373,7 @@ export function PositionsPane({
         if (stockExit) {
             // 下單確認視窗開著時也可能變成待對帳：真正送出前再查一次
             // 股票可能拆成「整張＋零股」兩筆 → 由 placeStockExitByShares 逐腳標記
+            const answered: Trade[] = [];
             try {
                 tracked.sent(stockLegs(p.quantity, await placeStockExitByShares(contract, stockExit.exit, p.quantity, account, {
                     afterConfirm,
@@ -381,9 +381,12 @@ export function PositionsPane({
                     voiceLabel: voiceLabel ?? undefined,
                     ...(stockExit.orderCond ? { orderCond: stockExit.orderCond } : {}),
                     serverMode,
+                    onAnswered: t => { answered.push(t); },
                 })));
             } catch (e) {
-                failed(e);
+                // 整張已送出、零股沒有：整張之後被退回時照樣說明
+                if (answered.length) tracked.sent(stockLegs(p.quantity, answered), stockRest(p.quantity, answered, e));
+                else failed(e);
                 throw stopped ?? e;
             } finally {
                 releaseLock();

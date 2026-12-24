@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../test/server-mode-confirmed';
 import { operationNotice } from '../test/operation-notice';
 import type { Account } from './types/portfolio';
@@ -13,6 +13,7 @@ vi.mock('./stream', () => ({ getStreamStatus: () => m.live }));
 vi.mock('./shioaji', () => ({ placeStockOrder: m.stock, placeFuturesOrder: m.future, fetchTrades: m.fetch, cancelOrder: m.cancel, cancelOrders: (ids: string[]) => Promise.allSettled(ids.map(id => m.cancel(id))), fetchTradeCacheHealth: m.health }));
 vi.mock('./trading-state', () => ({ tradeCacheContinuous: () => m.continuous }));
 import { placeStockExitByShares, placeQuickOrder, cancelAllOrders, onNotice } from './trade';
+import { stockRest } from './close-guard';
 import { beginServerInfoRequest, forgetServerInfo, observeServerInfo } from './server-info-store';
 const account = { account_type:'S', account_id:'a', broker_id:'b', signed:true, person_id:'fixture', username:'fixture' };
 const contract = { code:'2330',security_type:'STK',exchange:'TSE',limit_down:90,limit_up:110 } as ContractBase & {limit_down:number;limit_up:number};
@@ -238,6 +239,53 @@ it('an odd leg that fails after dispatch is reported as unknown, not as unsent',
     const err = await placeStockExitByShares(contract, 'Sell', 1500, account).catch(e => e);
     expect(String(err.message)).toContain('零股分單結果未知');
     expect(String(err.message)).not.toContain('零股分單未成立');
+});
+// Fork：每一筆一有回應就交出，讓平倉之後的說明知道整張那筆，零股失敗時也一樣
+describe('onAnswered', () => {
+    const [whole, odd] = [{ order: { id: 'w' } }, { order: { id: 'o' } }];
+    const sentOrders = () => m.stock.mock.calls.map(c => c.slice(0, 3));
+    it('整張回應後、零股送出前就交出整張那筆；之後交出零股', async () => {
+        const seen: unknown[] = [];
+        m.stock.mockImplementationOnce(async () => whole).mockImplementationOnce(async () => { seen.push('零股送出'); return odd; });
+        expect(await placeStockExitByShares(contract, 'Sell', 1500, account, { onAnswered: t => { seen.push(t); } })).toEqual([whole, odd]);
+        expect(seen).toEqual([whole, '零股送出', odd]);
+    });
+    it('丟出錯誤：兩筆照送，內容、次數與回傳和沒有給時完全一樣', async () => {
+        m.stock.mockResolvedValueOnce(whole).mockResolvedValueOnce(odd);
+        const plain = await placeStockExitByShares(contract, 'Sell', 1500, account);
+        const orders = sentOrders();
+        m.stock.mockClear();
+        m.stock.mockResolvedValueOnce(whole).mockResolvedValueOnce(odd);
+        const onAnswered = vi.fn(() => { throw new Error('說明出錯'); });
+        expect(await placeStockExitByShares(contract, 'Sell', 1500, account, { onAnswered })).toEqual(plain);
+        expect(onAnswered).toHaveBeenCalledTimes(2);
+        expect(sentOrders()).toEqual(orders);
+        expect(orders).toHaveLength(2);
+        expect(m.confirm).toHaveBeenCalledTimes(2);
+    });
+    it('整張沒有送成：一筆都不交出', async () => {
+        m.stock.mockRejectedValueOnce(new Error('連線中斷'));
+        const onAnswered = vi.fn();
+        await expect(placeStockExitByShares(contract, 'Sell', 1500, account, { onAnswered })).rejects.toThrow('連線中斷');
+        expect(onAnswered).not.toHaveBeenCalled();
+    });
+    it.each([
+        ['零股送出後沒有回應', () => { m.stock.mockResolvedValueOnce(whole).mockRejectedValueOnce(new Error('逾時')); }, '零股分單結果未知', 'unknown'],
+        ['零股當下被拒', () => { m.stock.mockResolvedValueOnce(whole).mockRejectedValueOnce(Object.assign(new Error('庫存不足'), { mutationNotStarted: true, brokerRejected: true })); }, '零股分單未成立', 'none'],
+        ['中間換了模式', () => { m.stock.mockImplementationOnce(async () => { setSimulation(false); return whole; }); }, '零股分單未送出', 'none'],
+        ['中間換了伺服器', () => { m.stock.mockImplementationOnce(async () => { m.base = 'other'; return whole; }); }, '零股分單未送出', 'none'],
+    ])('%s：仍交出整張那筆；錯誤照舊，stockRest 說得出零股怎麼了', async (_n, arrange, message, how) => {
+        setSimulation(true);
+        arrange();
+        const seen: unknown[] = [];
+        const err = await placeStockExitByShares(contract, 'Sell', 1500, account, { onAnswered: t => { seen.push(t); } }).catch(e => e as Error);
+        expect((err as Error).message).toContain(message);
+        expect(seen).toEqual([whole]);
+        expect(stockRest(1500, seen, err)).toEqual({ units: 500, how });
+        // 整張沒有回應，或沒有零股：沒有「剩下的零股」
+        expect(stockRest(1500, [], err)).toBeUndefined();
+        expect(stockRest(2000, seen, err)).toBeUndefined();
+    });
 });
 // 信用部位了結（實盤 bug 3）：融券空單回補＝Buy＋ShortSelling、融資多單＝Sell＋MarginTrading，只送整張
 it('covers a short with ONE whole-lot Buy + ShortSelling and confirms it as 融券買進', async () => {

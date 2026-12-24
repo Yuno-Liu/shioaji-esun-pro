@@ -1,6 +1,8 @@
-// 平倉送出成功之後才被退回：重讀持倉才說「部位還在」、同一筆只說一次、離開期間發生的回來後也會說、融資融券不管
+// 平倉送出成功之後才被退回：重讀持倉才說「部位還在」、同一筆只說一次、離開期間發生的回來後也會說、
+// 現股／融資／融券各看各的部位、整張＋零股只有整張送成時也說得對
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OrderEventReport } from '../../lib/order-report';
+import { plainText } from '../../lib/privacy';
 import type { AccountedTrade } from '../../lib/types/order';
 
 const h = vi.hoisted(() => ({
@@ -23,7 +25,7 @@ vi.mock('../../lib/esun', () => ({ esunTradeService: { getSnapshot: () => ({ env
 vi.mock('./resume-gate-runtime', () => ({ getResumeGate: () => ({ state: h.gate }), subscribeResumeGate: (l: () => void) => { h.gates.add(l); return () => h.gates.delete(l); } }));
 
 import { awayBaseline, awayItems } from './away-summary';
-import { CLOSE_READ_WAIT_MS, CLOSE_SYNC_WAIT_MS, CLOSE_TRACK_MS, CLOSES_KEY, closeRefusalTells, resetCloseRefusalForTest, startCloseRefusals, watchClose } from './close-refusal';
+import { CLOSE_READ_WAIT_MS, CLOSE_REST_WAIT_MS, CLOSE_SYNC_WAIT_MS, CLOSE_TRACK_MS, CLOSES_KEY, closeRefusalTells, resetCloseRefusalForTest, startCloseRefusals, watchClose } from './close-refusal';
 import { claimOrderNotice, resetOrderNoticeClaimForTest, shownNotices } from './order-notice-claim';
 import type { ClosePlan } from './position-close';
 
@@ -72,7 +74,7 @@ function sent(trades: AccountedTrade[], plan = stockPlan()) {
     watch.sent(trades);
     watch.done();
 }
-const said = () => h.notify.mock.calls.map(c => { const n = c[0] as { title: string; body: string }; return [n.title, n.body.replace(/[\uE000-\uF8FF]/g, '')]; });
+const said = () => h.notify.mock.calls.map(c => { const n = c[0] as { title: string; body: string }; return [n.title, plainText(n.body)]; });
 const text = () => JSON.stringify(said());
 
 beforeEach(() => {
@@ -276,10 +278,226 @@ describe('回報比券商的回應早到', () => {
     });
 });
 
+describe('融資賣出、融券買進被退回', () => {
+    const margin = (over: object = {}) => held(3000, { cond: 'MarginTrading', ...over });
+    const short = (over: object = {}) => held(3000, { cond: 'ShortSelling', direction: 'Sell', ...over });
+    const mRow = (id: string, over: { status?: object } = {}) => row(id, { ...over, order: { order_cond: 'MarginTrading' } });
+    const marginPlan = () => stockPlan({ orderCond: 'MarginTrading' });
+
+    it('融資賣出：融資的部位還在就這樣說，並寫明是融資', async () => {
+        readsAs([margin()]);
+        sent([mRow('1')], marginPlan());
+        const show = vi.fn();
+        expect(claimOrderNotice(refusal('1'), show)).toBe(true);
+        await flush();
+        expect(show).not.toHaveBeenCalled();
+        expect(said()).toEqual([['平倉沒有成功，部位還在', expect.stringContaining('台積電 2330 融資賣出')]]);
+        expect(JSON.parse(store.get(CLOSES_KEY)!)[0].cond).toBe('MarginTrading');
+        expect(store.get(CLOSES_KEY)).not.toMatch(/1234567|9A95|2330/);
+    });
+    it('融券買進：融券空單還在就這樣說，並寫明是融券', async () => {
+        readsAs([short()]);
+        sent([row('1', { order: { action: 'Buy', order_cond: 'ShortSelling' } })], stockPlan({ orderCond: 'ShortSelling', action: 'Buy' }));
+        claimOrderNotice(refusal('1', { action: 'Buy' }), vi.fn());
+        await flush();
+        expect(said()).toEqual([['平倉沒有成功，部位還在', expect.stringContaining('台積電 2330 融券買進')]]);
+    });
+    it.each([
+        ['融資平倉，只剩現股', 'MarginTrading', 'Sell', () => [held()]],
+        ['融資平倉，融資不夠、現股很多', 'MarginTrading', 'Sell', () => [held(9000), margin({ quantity: 1000 })]],
+        ['融券回補，只有現股空單', 'ShortSelling', 'Buy', () => [held(3000, { direction: 'Sell' })]],
+        ['融券回補，只有融資', 'ShortSelling', 'Buy', () => [margin()]],
+        ['現股平倉，只剩融資', undefined, 'Sell', () => [margin()]],
+    ])('%s：別種部位不算，不說部位還在', async (_n, orderCond, action, positions) => {
+        readsAs(positions());
+        sent([row('1', { order: { action, ...(orderCond ? { order_cond: orderCond } : {}) } })], stockPlan({ action, ...(orderCond ? { orderCond } : {}) }));
+        claimOrderNotice(refusal('1', { action }), vi.fn());
+        await flush();
+        expect(said()).toEqual([['平倉沒有成功', expect.stringContaining('請看持倉確認')]]);
+    });
+    it('同一檔的現股與融資同時平倉、都被退回：各說各的，一筆一則', async () => {
+        readsAs([held(), margin({ quantity: 1000 })]);
+        const cash = row('1', { order: { order_cond: 'Cash' } });
+        sent([cash]);
+        sent([mRow('2')], marginPlan());
+        setState({ trades: [cash, mRow('2')] });
+        claimOrderNotice(refusal('1'), vi.fn());
+        claimOrderNotice(refusal('2'), vi.fn());
+        await flush();
+        // 融資只剩 1,000 股，不拿現股的 3,000 股湊
+        expect(said().map(s => s[0])).toEqual(['平倉沒有成功，部位還在', '平倉沒有成功']);
+        expect(said()[0]![1]).toContain('2330 賣出');
+        expect(said()[1]![1]).toContain('2330 融資賣出');
+    });
+    it.each([['Cash', '平倉沒有成功，部位還在'], ['MarginTrading', '平倉沒有成功'], [undefined, '平倉沒有成功']])('同一檔剛有 %s 的賣出成交：同一種或分不出來才不說部位還在', async (order_cond, title) => {
+        readsAs([margin()]);
+        sent([mRow('1')], marginPlan());
+        setState({ trades: [mRow('1'), row('2', { order: { order_cond }, status: { status: 'Filled', deal_quantity: 3, deals: [{ ts: T0 / 1000 }] } })] });
+        claimOrderNotice(refusal('1'), vi.fn());
+        await flush();
+        expect(said().map(s => s[0])).toEqual([title]);
+    });
+    it('重新開啟後仍記得是融資；目前線上版本存的紀錄（沒有這個欄位）照常讀得到，算現股', async () => {
+        sent([mRow('1')], marginPlan());
+        sent([row('2')]);
+        const saved = JSON.parse(store.get(CLOSES_KEY)!) as Record<string, unknown>[];
+        expect(saved.map(c => c.cond)).toEqual(['MarginTrading', undefined]);
+        expect(Object.keys(saved[1]!).sort()).toEqual(['at', 'env', 'ev', 'group', 'key']);
+        stop();
+        resetCloseRefusalForTest();
+        readsAs([held()]);
+        stop = startCloseRefusals();
+        publish({ trades: [mRow('1', { status: REFUSED }), row('2', { status: REFUSED })] });
+        await flush();
+        expect(said().map(s => s[0])).toEqual(['平倉沒有成功', '平倉沒有成功，部位還在']);
+    });
+});
+
+describe('整張＋零股，零股那筆沒有送成', () => {
+    const lot = (over: { status?: object } = {}) => row('1', { ...over, order: { quantity: 1 } });
+    const oddRow = (over: { status?: object } = {}) => row('2', { ...over, order: { quantity: 500, order_lot: 'IntradayOdd' } });
+    const split = () => stockPlan({ shares: 1500 });
+    const lotRefusal = () => refusal('1', { quantity: 1 });
+    const wrapped = (cause: unknown) => new Error('整張分單已送出，零股分單…', { cause });
+    const REJECTED = Object.assign(new Error('庫存不足'), { mutationNotStarted: true, brokerRejected: true });
+    const UNSENT = Object.assign(new Error('持倉不夠'), { mutationNotStarted: true });
+    /** 整張有回應，零股那筆失敗；tried：零股那筆通過了最後檢查 */
+    function lotOnly(error: unknown, tried = true) {
+        const watch = watchClose(split())!;
+        watch.sending();
+        setState({ trades: [lot()] });
+        watch.sent([lot()]);
+        if (tried) watch.sending();
+        watch.done(error);
+    }
+    beforeEach(() => readsAs([held(1500)]));
+
+    it.each([
+        ['換了伺服器，零股沒有送', new Error('伺服器已切換；整張分單已送出，零股分單未送出'), false, '零股 500 股沒有送出'],
+        ['最後檢查擋下零股', wrapped(UNSENT), false, '零股 500 股沒有送出'],
+        ['送出前一刻被擋', wrapped(UNSENT), true, '零股 500 股沒有送出'],
+        ['零股當下就被券商拒絕', wrapped(REJECTED), true, '零股 500 股也沒有成功'],
+    ])('%s：整張被退回時說部位還在，零股另外寫明，券商的原因只算整張', async (_n, error, tried, text) => {
+        lotOnly(error, tried);
+        await flush(3_000);
+        expect(h.notify).not.toHaveBeenCalled();
+        const show = vi.fn();
+        expect(claimOrderNotice(lotRefusal(), show)).toBe(true);
+        publish({ trades: [lot({ status: REFUSED })] });
+        await flush();
+        expect(show).not.toHaveBeenCalled();
+        expect(said()).toEqual([['平倉沒有成功，部位還在', expect.stringContaining(text)]]);
+        expect(said()[0]![1]).toMatch(/^台積電 2330 賣出 1 張：券商回覆「集保庫存不足 3 張」。零股/);
+        publish();
+        await flush(60_000);
+        expect(said()).toHaveLength(1);
+    });
+    it('零股沒送出，持倉只剩整張的數量：不說整個部位還在', async () => {
+        lotOnly(wrapped(UNSENT));
+        readsAs([held(1000)]);
+        claimOrderNotice(lotRefusal(), vi.fn());
+        await flush();
+        expect(said()).toEqual([['平倉沒有成功', expect.stringMatching(/零股 500 股沒有送出。請看持倉確認。$/)]]);
+    });
+    it.each([[1000, '這部分的部位還在。零股 500 股的結果不明，請看委託確認。'], [500, '零股 500 股的結果不明，請看委託與持倉確認。']])('零股結果不明，持倉剩 %i 股：只說這一部分，不說整筆沒有成功', async (left, tail) => {
+        lotOnly(wrapped(new Error('連線中斷')));
+        readsAs([held(left)]);
+        claimOrderNotice(lotRefusal(), vi.fn());
+        await flush();
+        expect(said()).toEqual([['有一部分平倉沒有成功', expect.stringContaining(tail)]]);
+    });
+    it('整張先被退回、零股還沒回應：等零股有結果再說一則；一般通知不跳', async () => {
+        const watch = watchClose(split())!;
+        const show = vi.fn();
+        watch.sending();
+        // 比整張的回應還早到
+        claimOrderNotice(lotRefusal(), show);
+        setState({ trades: [lot({ status: REFUSED })] });
+        watch.sent([lot()]);
+        watch.sending();
+        publish();
+        await flush(5_000);
+        expect(h.notify).not.toHaveBeenCalled();
+        setState({ trades: [lot({ status: REFUSED }), oddRow()] });
+        watch.sent([oddRow()]);
+        watch.done();
+        await flush();
+        expect(show).not.toHaveBeenCalled();
+        expect(said()).toEqual([['有一部分平倉沒有成功', expect.not.stringContaining('零股')]]);
+        // 零股之後也被退回：另一次被退回，另一則
+        claimOrderNotice(refusal('2'), show);
+        await flush(1);
+        expect(said()).toHaveLength(2);
+        expect(show).not.toHaveBeenCalled();
+    });
+    it('零股一直沒有回應：等到上限就先說，當成結果不明', async () => {
+        const watch = watchClose(split())!;
+        watch.sending();
+        claimOrderNotice(lotRefusal(), vi.fn());
+        setState({ trades: [lot()] });
+        watch.sent([lot()]);
+        watch.sending();
+        await flush(CLOSE_REST_WAIT_MS - 1);
+        expect(h.notify).not.toHaveBeenCalled();
+        await flush(1);
+        expect(said()).toEqual([['有一部分平倉沒有成功', expect.stringContaining('零股 500 股的結果不明')]]);
+        watch.done(wrapped(new Error('逾時')));
+        await flush();
+        expect(said()).toHaveLength(1);
+    });
+    it('零股送出途中頁面被丟掉：重新開啟後當成結果不明，不說整筆沒有成功', async () => {
+        const watch = watchClose(split())!;
+        watch.sending();
+        watch.sent([lot()]);
+        watch.sending();
+        stop();
+        resetCloseRefusalForTest();
+        expect(store.get(CLOSES_KEY)).not.toMatch(/1234567|9A95|2330/);
+        stop = startCloseRefusals();
+        publish({ trades: [lot({ status: REFUSED })] });
+        await flush();
+        expect(said()).toEqual([['有一部分平倉沒有成功', expect.stringContaining('零股 500 股的結果不明')]]);
+    });
+    it('兩筆都有回應：不留下「結果不明」', async () => {
+        const watch = watchClose(split())!;
+        watch.sending();
+        setState({ trades: [lot(), oddRow()] });
+        watch.sent([lot()]);
+        watch.sending();
+        watch.sent([oddRow()]);
+        watch.done();
+        expect(store.get(CLOSES_KEY)).not.toContain('rest');
+        claimOrderNotice(lotRefusal(), vi.fn());
+        claimOrderNotice(refusal('2'), vi.fn());
+        await flush();
+        expect(said().map(s => s[0])).toEqual(['平倉沒有成功，部位還在']);
+    });
+    it('整張已被退回、還沒說就換了模式：照樣說一則，不拿另一個環境的持倉判斷', async () => {
+        const watch = watchClose(split())!;
+        watch.sending();
+        setState({ trades: [lot()] });
+        watch.sent([lot()]);
+        const show = vi.fn();
+        claimOrderNotice(lotRefusal(), show);
+        setState({ ordersSnapshotEnv: 'local|simulation' });
+        watch.done(new Error('確認後伺服器或模式已變更'));
+        await flush();
+        expect(show).not.toHaveBeenCalled();
+        expect(said()).toEqual([['平倉沒有成功', expect.stringMatching(/零股 500 股沒有送出。請看持倉確認。$/)]]);
+    });
+    it('整張的回應沒有編號：零股被退回照一般通知，不說成整筆', async () => {
+        const watch = watchClose(split())!;
+        watch.sending();
+        watch.sent([row('')]);
+        watch.sending();
+        watch.sent([oddRow()]);
+        watch.done();
+        expect(claimOrderNotice(refusal('2'), vi.fn())).toBe(false);
+    });
+});
+
 describe('不歸這裡說明的', () => {
-    it('融資、融券、現股回補、選擇權：沿用一般通知', () => {
-        expect(watchClose(stockPlan({ orderCond: 'MarginTrading' }))).toBeNull();
-        expect(watchClose(stockPlan({ orderCond: 'ShortSelling', action: 'Buy' }))).toBeNull();
+    it('現股回補、選擇權：沿用一般通知', () => {
         expect(watchClose(stockPlan({ action: 'Buy' }))).toBeNull();
         expect(watchClose(futPlan({ contract: { ...txf, security_type: 'OPT' } }))).toBeNull();
     });
