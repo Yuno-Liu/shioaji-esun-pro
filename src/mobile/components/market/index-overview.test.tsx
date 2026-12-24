@@ -1,0 +1,320 @@
+// 大盤（以真的 lib/index-components，只替換 HTTP、SSE 與行情訂閱）：
+// - 只在前景、只為目前顯示的指數訂閱 2 條貢獻排行；切換、退到背景、卸載就退訂。
+// - 指數、家數、成交金額、拉抬與壓低前 8 檔；點股票只開交易頁。
+// - 沒有資料不顯示 0；兩個交易日不混在一起；開盤中太久沒更新會說明。
+// - 訂閱失敗、整份查詢失敗、額度用完：說明原因；重試之後離開仍然全部退訂。
+// - 行情很密時限制重繪。
+import { createElement, Profiler } from 'react';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const m = vi.hoisted(() => ({
+    quotes: new Map<string, unknown>(),
+    quoteListeners: new Set<() => void>(),
+    handlers: new Map<string, (raw: string) => void>(),
+    retained: [] as string[],
+    released: [] as string[],
+    subscribe: vi.fn(),
+    unsubscribe: vi.fn(),
+    fetchIc: vi.fn(),
+    fetchSnapshots: vi.fn(),
+    navigate: vi.fn(),
+    openTicket: vi.fn(),
+}));
+
+vi.mock('../../../lib/stream', () => ({
+    ensureStream: () => undefined,
+    getQuote: (code: string) => m.quotes.get(code),
+    subscribeQuoteStore: (_code: string, l: () => void) => { m.quoteListeners.add(l); return () => { m.quoteListeners.delete(l); }; },
+    onStreamEvent: (type: string, handler: (raw: string) => void) => { m.handlers.set(type, handler); return () => m.handlers.delete(type); },
+    streamConnectionEpoch: () => 0,
+    onAnyTick: () => () => undefined,
+}));
+vi.mock('../../../lib/quote-ownership', () => ({
+    retainQuote: () => () => undefined,
+    retainContractQuotes: (c: { code: string }) => { m.retained.push(c.code); return () => { m.released.push(c.code); }; },
+}));
+vi.mock('../../../lib/shioaji', () => ({
+    fetchIndexComponents: m.fetchIc,
+    subscribeIndexComponents: m.subscribe,
+    unsubscribeIndexComponents: m.unsubscribe,
+    fetchSnapshots: m.fetchSnapshots,
+}));
+vi.mock('../../../lib/quote-quota', () => ({ checkQuoteQuota: async () => 'ok', onQuotaReset: () => () => undefined }));
+vi.mock('../../lib/contract-names', async importOriginal => ({ ...(await importOriginal<Record<string, unknown>>()), useVisibleRowName: (_r: unknown, _t: unknown, _f: unknown, _c: string, known: string | null) => known }));
+vi.mock('../quote-row', () => ({ FALLBACK_VISIBLE_ROWS: 8, useVisibilityTracker: () => null }));
+vi.mock('./signal-model', () => ({ signalName: (code: string) => (code === '2330' ? '台積電' : null) }));
+vi.mock('../../lib/hash-router', () => ({ navigate: m.navigate }));
+vi.mock('../../lib/mobile-store', () => ({ openTicket: m.openTicket }));
+
+let view: ReactTestRenderer | undefined;
+let doc: EventTarget & { visibilityState: string };
+let storage: Map<string, string>;
+
+const textOf = (n: ReactTestInstance): string => n.children.map(c => (typeof c === 'string' ? c : textOf(c))).join('');
+const all = (id: string) => view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === id);
+const one = (id: string) => { const found = all(id); expect(found, id).toHaveLength(1); return found[0]!; };
+const press = (id: string) => act(async () => one(id).props.onClick());
+
+async function settle(ms = 0) {
+    await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+async function mount(which: 'overview' | 'trade' = 'overview', code = 'IX0001') {
+    const { IndexOverview, IndexPanel } = await import('./index-overview');
+    const { WATCH_INDICES } = await import('../watch-index-strip');
+    await act(async () => {
+        view = create(which === 'overview'
+            ? createElement(IndexOverview)
+            : createElement(IndexPanel, { index: WATCH_INDICES.find(i => i.contract.code === code)!, showValue: false }));
+    });
+    await settle();
+}
+async function visible(state: 'visible' | 'hidden') {
+    doc.visibilityState = state;
+    await act(async () => { doc.dispatchEvent(new Event('visibilitychange')); });
+    await settle();
+}
+
+const quote = (over: Record<string, unknown> = {}) => ({
+    code: 'IX0001', exchange: 'TSE', date: '2026/12/24', time: '10:31:05.000000', reference: '23000', close: '23115.5',
+    amount_sum: '215000000000', raise_count: 625, flat_count: 80, fall_count: 295, limit_up_count: 12, limit_down_count: 0, estimate_amount_sum: '430000000000', ...over,
+});
+const setQuote = (code: string, index: Record<string, unknown>) => act(async () => { m.quotes.set(code, { index }); m.quoteListeners.forEach(l => l()); });
+
+const entry = (code: string, points: string) => ({
+    contract: { code }, category: '24', price: '100', reference: '99', price_chg: '1', pct_chg: Number(points) > 0 ? '1.01' : '-0.52', points,
+    reference_weight_ppm: 10_000, total_amount: 1, amount_share_bps: 1, price_source: 'trade', trading_status: 'active', data_status: 'live',
+});
+const snapshotOf = (code: string, over: Record<string, unknown> = {}) => ({
+    contract: { code }, date: '2026-12-24', time: '10:31:00', calculated_at: '2026-12-24T10:31:00+08:00', reference_date: '2026-12-23',
+    market_phase: 'continuous_trading', refresh_state: 'ready', simtrade: false, total_amount: 1, groups: [],
+    entries: [
+        ...Array.from({ length: 10 }, (_, i) => entry(i === 0 ? '2330' : String(3000 + i), String(50 - i))),
+        ...Array.from({ length: 10 }, (_, i) => entry(String(4000 + i), String(-20 + i))),
+    ],
+    ...over,
+});
+const subs = (fn = m.subscribe) => fn.mock.calls.map(([c, body]) => `${(c as { code: string }).code}:${(body as { order: string; limit: number }).order}:${(body as { limit: number }).limit}`);
+
+// 第一次載入要轉譯整串模組：放在這裡，不算進第一個測試的時間
+beforeAll(async () => { await import('./index-overview'); }, 60_000);
+
+beforeEach(() => {
+    vi.resetModules();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    vi.setSystemTime(new Date('2026-12-24T10:31:10+08:00'));
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    vi.stubGlobal('document', doc);
+    storage = new Map();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => storage.get(k) ?? null, setItem: (k: string, v: string) => { storage.set(k, v); } });
+    m.quotes.clear();
+    m.quoteListeners.clear();
+    m.handlers.clear();
+    m.retained.length = 0;
+    m.released.length = 0;
+    m.subscribe.mockReset().mockResolvedValue({ success: true });
+    m.unsubscribe.mockReset().mockResolvedValue({ success: true });
+    m.fetchIc.mockReset().mockImplementation(async (c: { code: string }) => snapshotOf(c.code));
+    m.fetchSnapshots.mockReset().mockResolvedValue([]);
+    m.navigate.mockReset();
+    m.openTicket.mockReset();
+});
+afterEach(async () => {
+    await act(async () => view?.unmount());
+    view = undefined;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
+
+describe('盤中', () => {
+    it('指數、家數、成交金額與資料時間；拉抬、壓低各前 8 檔；點股票只開交易頁', async () => {
+        m.quotes.set('IX0001', { index: quote() });
+        await mount();
+        expect(textOf(one('overview-value'))).toBe('23,115.50');
+        expect(textOf(one('overview-change'))).toBe('▲+115.50+0.50%');
+        expect(textOf(one('overview-amount'))).toBe('2,150 億');
+        expect(textOf(one('overview-estimate'))).toBe('4,300 億');
+        expect(textOf(one('overview-figures'))).toContain('12/24 10:31:05');
+        expect(['limit-up', 'up', 'flat', 'down', 'limit-down'].map(k => textOf(one(`overview-${k}`)))).toEqual(['12', '625', '80', '295', '0']);
+        expect(textOf(one('overview-breadth'))).toContain('上漲 62.5%平盤 8.0%下跌 29.5%');
+        const codes = (id: string) => one(id).findAll(n => n.type === 'button').map(n => n.props['data-code']);
+        expect(codes('overview-lift')).toEqual(['2330', '3001', '3002', '3003', '3004', '3005', '3006', '3007']);
+        expect(codes('overview-drag')).toEqual(['4000', '4001', '4002', '4003', '4004', '4005', '4006', '4007']);
+        expect(textOf(one('overview-lift'))).toContain('（12/24 10:31:00）');
+        const first = all('overview-stock')[0]!;
+        expect(first.props['aria-label']).toBe('台積電 2330，影響指數 +50.00 點，漲跌幅 +1.01%，開啟交易頁');
+        expect(all('overview-old-day')).toHaveLength(0);
+        expect(all('overview-quiet')).toHaveLength(0);
+        for (const b of view!.root.findAll(n => n.type === 'button')) expect(textOf(b)).not.toMatch(/買進|賣出|下單|送出/);
+        await act(async () => first.props.onClick());
+        expect(m.navigate.mock.calls).toEqual([[{ name: 'trade', code: '2330' }]]);
+        expect(m.openTicket).not.toHaveBeenCalled();
+    });
+
+    it('只訂目前顯示的指數；切換、退到背景、卸載就退訂；整份查詢每個指數只有一次', async () => {
+        await mount();
+        expect(subs()).toEqual(['IX0001:positive_desc:25', 'IX0001:negative_asc:25']);
+        expect(m.retained).toEqual(['IX0001']);
+        await press('overview-index-IX0043');
+        await settle();
+        expect(subs().slice(2)).toEqual(['IX0043:positive_desc:25', 'IX0043:negative_asc:25']);
+        expect(subs(m.unsubscribe)).toEqual(['IX0001:positive_desc:25', 'IX0001:negative_asc:25']);
+        expect(m.released).toEqual(['IX0001']);
+        expect(one('index-overview').props['data-index']).toBe('IX0043');
+
+        await visible('hidden');
+        expect(m.unsubscribe).toHaveBeenCalledTimes(4);
+        expect(m.released).toEqual(['IX0001', 'IX0043']);
+        await visible('visible');
+        expect(m.subscribe).toHaveBeenCalledTimes(6);
+        await act(async () => view!.unmount());
+        view = undefined;
+        expect(m.unsubscribe).toHaveBeenCalledTimes(6);
+        expect(m.fetchIc.mock.calls.map(([c]) => (c as { code: string }).code)).toEqual(['IX0001', 'IX0043']);
+        expect(m.fetchSnapshots).toHaveBeenCalledTimes(1);
+
+        // 從股票交易頁返回：仍是剛才看的指數
+        await mount();
+        expect(one('index-overview').props['data-index']).toBe('IX0043');
+    });
+
+    it('在背景掛載：不訂閱、不查詢', async () => {
+        doc.visibilityState = 'hidden';
+        await mount();
+        expect(m.subscribe).not.toHaveBeenCalled();
+        expect(m.fetchIc).not.toHaveBeenCalled();
+        expect(m.fetchSnapshots).not.toHaveBeenCalled();
+        expect(m.retained).toEqual([]);
+    });
+
+    it('超過 1 分鐘沒有新資料：說明不是現在的數字', async () => {
+        m.quotes.set('IX0001', { index: quote() });
+        await mount();
+        await settle(75_000);
+        expect(textOf(one('overview-quiet'))).toContain('最舊 10:31:00');
+        // 收盤後不再說
+        vi.setSystemTime(new Date('2026-12-24T14:00:00+08:00'));
+        await settle(15_000);
+        expect(all('overview-quiet')).toHaveLength(0);
+    });
+
+    it('每秒 20 筆行情：1 秒最多重繪 3 次，最後顯示最新的', async () => {
+        m.quotes.set('IX0001', { index: quote() });
+        const { IndexPanel } = await import('./index-overview');
+        const { WATCH_INDICES } = await import('../watch-index-strip');
+        let renders = 0;
+        await act(async () => { view = create(createElement(Profiler, { id: 'x', onRender: () => { renders += 1; } }, createElement(IndexPanel, { index: WATCH_INDICES[0]!, showValue: true }))); });
+        await settle(1_000);
+        renders = 0;
+        for (let i = 1; i <= 20; i++) {
+            await setQuote('IX0001', quote({ close: String(23000 + i) }));
+            await settle(50);
+        }
+        expect(renders).toBeLessThanOrEqual(3);
+        await settle(500);
+        expect(textOf(one('overview-value'))).toBe('23,020.00');
+    });
+});
+
+describe('沒有資料、不同交易日', () => {
+    it('什麼都還沒有：不顯示任何數字', async () => {
+        m.fetchIc.mockReturnValue(new Promise(() => undefined));
+        await mount();
+        expect(textOf(one('overview-empty'))).toBe('加權資料讀取中…');
+        expect(all('overview-value')).toHaveLength(0);
+        expect(textOf(one('index-overview'))).not.toMatch(/\b0\b/);
+    });
+
+    it('開盤前（家數全 0、指數是昨收）：顯示前一天的並說明，不顯示 0', async () => {
+        vi.setSystemTime(new Date('2026-12-24T08:50:00+08:00'));
+        m.quotes.set('IX0001', { index: quote({ time: '08:50:00', close: '22900', raise_count: 0, flat_count: 0, fall_count: 0, limit_up_count: 0, amount_sum: '0' }) });
+        m.fetchSnapshots.mockResolvedValue([{ code: 'IX0001', datetime: '2026-12-23T13:33:00', close: 22900, change_price: -50, total_amount: 3e11 }]);
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { date: '2026-12-23', calculated_at: '2026-12-23T13:33:10+08:00', market_phase: 'closed' }));
+        await mount();
+        expect(textOf(one('overview-old-day'))).toBe('今天（12/24）還沒有新資料，下面是 12/23 的。');
+        expect(textOf(one('overview-figures'))).toContain('12/23 13:33:00');
+        expect(textOf(one('overview-breadth'))).toContain('12/23 還沒有漲跌家數');
+        expect(all('overview-ratio')).toHaveLength(0);
+    });
+
+    it('成分股已是今天、指數還是昨天：昨天的指數不放在一起', async () => {
+        m.fetchSnapshots.mockResolvedValue([{ code: 'IX0001', datetime: '2026-12-23T13:33:00', close: 22900, change_price: -50, total_amount: 3e11 }]);
+        await mount();
+        expect(textOf(one('overview-figures'))).toContain('12/24 還沒有資料');
+        expect(textOf(one('overview-value'))).toBe('—');
+        expect(textOf(one('overview-amount'))).toBe('—');
+        expect(textOf(one('index-overview'))).not.toContain('22,900');
+    });
+
+    it('收盤後才開：家數用同一天收盤時存下的；不同天的不用', async () => {
+        vi.setSystemTime(new Date('2026-12-24T15:00:00+08:00'));
+        m.fetchSnapshots.mockResolvedValue([{ code: 'IX0001', datetime: '2026-12-24T13:33:00', close: 23200, change_price: 200, total_amount: 4e11 }]);
+        storage.set('sj-index-close:IX0001', JSON.stringify(quote({ time: '13:33:00', raise_count: 700 })));
+        await mount();
+        expect(textOf(one('overview-up'))).toBe('700');
+        expect(textOf(one('overview-breadth'))).toContain('12/24 13:33:00');
+        expect(all('overview-estimate')).toHaveLength(0);
+
+        await act(async () => view!.unmount());
+        storage.set('sj-index-close:IX0001', JSON.stringify(quote({ date: '2026/12/23', time: '13:33:00' })));
+        await mount();
+        expect(textOf(one('overview-breadth'))).toContain('還沒有漲跌家數');
+    });
+
+    it('試撮的貢獻標示試撮', async () => {
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { calculated_at: '2026-12-24T08:40:00+08:00', simtrade: true }));
+        await mount();
+        expect(textOf(one('overview-lift'))).toContain('08:40:00，試撮');
+    });
+});
+
+describe('失敗', () => {
+    it('訂閱失敗：說明並可重試；重試成功後離開仍全部退訂', async () => {
+        m.subscribe.mockRejectedValue(new Error('boom'));
+        await mount();
+        expect(textOf(one('overview-error'))).toContain('下面的股票不會更新');
+        m.subscribe.mockResolvedValue({ success: true });
+        await press('overview-retry');
+        await settle();
+        expect(all('overview-error')).toHaveLength(0);
+        await act(async () => view!.unmount());
+        view = undefined;
+        expect(m.unsubscribe).toHaveBeenCalledTimes(4);
+        expect(m.fetchIc).toHaveBeenCalledTimes(1);
+    });
+
+    it('整份查詢失敗：60 秒內重新進入不自動再查，按重試才查', async () => {
+        m.fetchIc.mockRejectedValue(new Error('400 bad'));
+        await mount();
+        expect(textOf(one('overview-error'))).toContain('成分股資料讀取失敗');
+        expect(textOf(one('overview-empty'))).toBe('還沒有加權的資料');
+        await act(async () => view!.unmount());
+        await mount();
+        expect(m.fetchIc).toHaveBeenCalledTimes(1);
+        m.fetchIc.mockImplementation(async (c: { code: string }) => snapshotOf(c.code));
+        await press('overview-retry');
+        await settle();
+        expect(m.fetchIc).toHaveBeenCalledTimes(2);
+        expect(all('overview-stock')).toHaveLength(16);
+    });
+
+    it('今天的查詢額度用完：說明原因，沒有重試', async () => {
+        m.fetchIc.mockRejectedValue(new Error('429 quota'));
+        m.quotes.set('IX0001', { index: quote() });
+        await mount();
+        expect(textOf(one('overview-quota'))).toContain('額度用完');
+        expect(all('overview-retry')).toHaveLength(0);
+        expect(textOf(one('overview-no-stocks'))).toContain('12/24 還沒有成分股資料');
+        expect(textOf(one('overview-up'))).toBe('625');
+    });
+});
+
+it('加權、櫃買的交易頁：不重複指數數值，成交金額與家數照樣顯示', async () => {
+    m.quotes.set('IX0043', { index: quote({ code: 'IX0043', exchange: 'OTC' }) });
+    await mount('trade', 'IX0043');
+    expect(all('overview-value')).toHaveLength(0);
+    expect(textOf(one('overview-amount'))).toBe('2,150 億');
+    expect(textOf(one('overview-lift'))).toContain('拉抬櫃買最多');
+    expect(all('overview-index')).toHaveLength(0);
+});

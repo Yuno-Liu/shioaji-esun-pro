@@ -74,6 +74,11 @@ vi.mock('../components/company/load-company-tab', async () => {
     const { createElement: h } = await import('react');
     return { loadCompanyTab: async () => ({ CompanyTab: (props: { contract?: { code: string } }) => h('div', { 'data-testid': 'company-stub' }, props.contract?.code ?? '') }) };
 });
+// 加權、櫃買的漲跌家數與成分股（延遲載入）：以替身取代（內容另見 components/market/index-overview.test.tsx）
+vi.mock('../components/market/load-index-overview', async () => {
+    const { createElement: h } = await import('react');
+    return { loadIndexOverview: async () => ({ IndexPanel: (props: { index: { contract: { code: string } }; showValue: boolean }) => h('div', { 'data-testid': 'index-panel-stub' }, `${props.index.contract.code} ${props.showValue}`) }) };
+});
 // 平倉面板（延遲載入）：以替身取代（內容與送出另見 components/position-close-sheet.test.tsx）
 vi.mock('../components/load-position-close-sheet', async () => {
     const { createElement: h } = await import('react');
@@ -1776,5 +1781,29 @@ describe('TradePage 行情數字（2026-11-13 稽核）', () => {
         const info = text(byId('trade-info'));
         expect(info).not.toContain('漲停');
         expect(info).not.toContain('跌停');
+    });
+});
+
+describe('加權、櫃買的交易頁', () => {
+    const settle = () => act(async () => { for (let i = 0; i < 5; i++) await new Promise(r => setTimeout(r, 0)); });
+    const count = (id: string) => view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === id).length;
+
+    it.each([['IX0001', 'TSE'], ['IX0043', 'OTC']])('%s：五檔、明細、公司換成漲跌家數與成分股；沒有下單鍵', async (code, exchange) => {
+        const index = { ...stock, code, security_type: 'IND', exchange, name: '指數', limit_up: 0, limit_down: 0, day_trade: '' } as ContractInfo;
+        m.useContract.mockReturnValue(index);
+        m.ensureContract.mockResolvedValue(index);
+        await render(code);
+        await settle();
+        expect(text(byId('index-panel-stub'))).toBe(`${code} false`);
+        expect(count('trade-panel-row')).toBe(0);
+        expect(m.tickListProps).toHaveLength(0);
+        expect(count('trade-buy')).toBe(0);
+    });
+
+    it('股票：仍是五檔、明細、公司', async () => {
+        await render();
+        await settle();
+        expect(count('trade-panel-row')).toBe(1);
+        expect(count('index-panel-stub')).toBe(0);
     });
 });

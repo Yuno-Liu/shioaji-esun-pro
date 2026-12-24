@@ -3,7 +3,7 @@ import { DEFAULT_ROUTE, formatRoute, isCanonicalHash, isValidProductCode, MOBILE
 
 describe('parseHash', () => {
     it('defaults to the watchlist for empty or unknown hashes', () => {
-        for (const hash of ['', '#', '#/', '#/nope', '#/orders/extra', '#/sector/extra', '#/sector/signals', '#/market/nope', '#/market/signals/x', 'garbage']) {
+        for (const hash of ['', '#', '#/', '#/nope', '#/orders/extra', '#/sector/extra', '#/sector/signals', '#/market/nope', '#/market/signals/x', '#/market/flow', '#/sector/overview', 'garbage']) {
             expect(parseHash(hash)).toEqual(DEFAULT_ROUTE);
         }
     });
@@ -14,6 +14,7 @@ describe('parseHash', () => {
         expect(parseHash('#/positions')).toEqual({ name: 'positions' });
         expect(parseHash('#/account')).toEqual({ name: 'account' });
         expect(parseHash('#/market')).toEqual({ name: 'market', segment: 'flow' });
+        expect(parseHash('#/market/overview')).toEqual({ name: 'market', segment: 'overview' });
         expect(parseHash('/market/signals/')).toEqual({ name: 'market', segment: 'signals' });
         expect(parseHash('#/market/signals?x=1')).toEqual({ name: 'market', segment: 'signals' });
     });
@@ -57,7 +58,7 @@ describe('parseHash', () => {
 
 describe('formatRoute', () => {
     it('round-trips every route', () => {
-        for (const hash of ['#/watchlist', '#/trade/2330', '#/trade', '#/market', '#/market/signals', '#/orders', '#/positions', '#/account']) {
+        for (const hash of ['#/watchlist', '#/trade/2330', '#/trade', '#/market', '#/market/overview', '#/market/signals', '#/orders', '#/positions', '#/account']) {
             expect(formatRoute(parseHash(hash))).toBe(hash);
         }
     });

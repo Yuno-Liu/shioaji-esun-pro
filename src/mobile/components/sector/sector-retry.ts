@@ -47,10 +47,10 @@ export function watchSectorBootstrapErrors(): void {
     });
 }
 
-/** 冷卻結束的時間（所有仍在 error 的指數中最晚的）；沒有冷卻中的指數時 null */
-export function sectorCooldownEnd(now = Date.now()): number | null {
+/** 冷卻結束的時間（codes 中仍在 error 的指數裡最晚的）；沒有冷卻中的指數時 null。大盤只看自己顯示的那個指數 */
+export function sectorCooldownEnd(now = Date.now(), codes: readonly IcIndexCode[] = INDEX_CODES): number | null {
     let end: number | null = null;
-    for (const code of INDEX_CODES) {
+    for (const code of codes) {
         const at = lastErrorAt.get(code);
         if (at === undefined || getIcBootstrapStatus(code).status !== 'error') continue;
         const until = at + SECTOR_BOOTSTRAP_ERROR_COOLDOWN_MS;
