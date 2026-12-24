@@ -135,15 +135,25 @@ it('covers a 2,000-share short as ONE whole-lot Buy with ShortSelling (no odd le
     mocks.stock.mockResolvedValue([]);
     await mount(shortRow); await click('平');
     expect(mocks.stock).toHaveBeenCalledTimes(1);
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Buy', 2000, stockOwner, { beforeSend: expect.any(Function), serverMode: expect.any(Function), orderCond: 'ShortSelling', voiceLabel: '平倉' }]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Buy', 2000, stockOwner, { afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function), orderCond: 'ShortSelling', voiceLabel: '平倉' }]);
     expect(mocks.place).not.toHaveBeenCalled();
     expect(operationNotice(mocks.notify, '⏹ 平倉單已送出').body).toContain('融券市價買');
 });
 it('closes a margin long with Sell + MarginTrading', async () => {
     mocks.stock.mockResolvedValue([]);
     await mount({ ...shortRow, direction: 'Buy', quantity: 3000, yd_quantity: 3000, cond: 'MarginTrading', pnl: 0 }); await click('平');
-    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 3000, stockOwner, { beforeSend: expect.any(Function), serverMode: expect.any(Function), orderCond: 'MarginTrading', voiceLabel: '平倉' }]);
+    expect(mocks.stock.mock.calls[0]!.slice(1)).toEqual(['Sell', 3000, stockOwner, { afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function), orderCond: 'MarginTrading', voiceLabel: '平倉' }]);
     expect(operationNotice(mocks.notify, '⏹ 平倉單已送出').body).toContain('融資市價賣');
+});
+it('credit closes are not tracked as cash ones: a second close of the row gets no 前一筆 warning', async () => {
+    mocks.stock.mockImplementation(async (...args: unknown[]) => {
+        const o = args[4] as { afterConfirm: () => Promise<void>; beforeSend: () => void };
+        await o.afterConfirm(); o.beforeSend();
+        return [{ order: { id: 'credit-1' } }];
+    });
+    await mount(shortRow); await click('平'); await click('平');
+    expect(mocks.stock).toHaveBeenCalledTimes(2);
+    for (const [notice] of mocks.notify.mock.calls) expect(JSON.stringify(notice)).not.toMatch(/前一筆|可能已由/);
 });
 it.each([
     ['reverse of a credit row', shortRow, '反', '反手未成立（未送出）', '不支援一鍵反手'],
@@ -180,7 +190,7 @@ it('batch close counts pre-send refusals as not sent and does not reconcile for 
     await act(async () => { view!.root.findAll(n => n.type === 'input' && n.props.title === '全選（批次平倉）')[0]!.props.onChange(); });
     await act(async () => { view!.root.findByType(ConfirmButton).props.onConfirm(); });
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect(mocks.stock.mock.calls.map(c => c.slice(1))).toEqual([['Sell', 1000, stockOwner, { beforeSend: expect.any(Function), serverMode: expect.any(Function), voiceLabel: '平倉' }]]);
+    expect(mocks.stock.mock.calls.map(c => c.slice(1))).toEqual([['Sell', 1000, stockOwner, { afterConfirm: expect.any(Function), beforeSend: expect.any(Function), serverMode: expect.any(Function), voiceLabel: '平倉' }]]);
     const body = operationNotice(mocks.notify, '批次平倉請核對委託').body;
     expect(body).toContain('已送出 1 筆 / 未成立 1 筆 / 未完整確認 0 筆');
     expect(body).not.toContain('勿直接重送');

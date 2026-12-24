@@ -338,7 +338,10 @@ export function PositionsPane({
         const code = contract.target_code || contract.code;
         // 平倉照送（超過可平的部分券商會拒絕）；反手要等前一筆平倉、反手與停損停利的出場單有結果
         const blocked = mode2 === 'reverse' ? await reverseBlock(account, code, exit) : null;
-        const tracked = trackClose(account, code, exit, mode2 === 'reverse' ? p.quantity * 2 : p.quantity, mode2 === 'reverse' ? '反手' : '平倉');
+        // close-guard 對照持倉時只認得現股：融資、融券平倉不登記，否則券商拒絕時會把還在的部位說成「可能已處理」。鎖定照用
+        const credit = !!stockExit?.orderCond;
+        const tracked = credit ? { sending: () => undefined, sent: () => undefined }
+            : trackClose(account, code, exit, mode2 === 'reverse' ? p.quantity * 2 : p.quantity, mode2 === 'reverse' ? '反手' : '平倉');
         let stopped: Error | null = null;
         let earlier = false;
         // 確認之後才鎖住這個帳戶＋商品（跨視窗），到委託有回應為止：開著的確認視窗不擋別的視窗平倉
@@ -346,7 +349,7 @@ export function PositionsPane({
         const afterConfirm = async () => {
             unlock = await lockClose(account, code);
             if (!unlock) throw (stopped = notSentError(CLOSE_BUSY));
-            earlier = closeIsOut(account, code);
+            earlier = !credit && closeIsOut(account, code);
         };
         const beforeSend = () => {
             blockIfReconciling(p);
