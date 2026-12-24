@@ -2,7 +2,7 @@
 import { globalStyle, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../../theme.css';
 import * as material from './material.css';
-import { INPUT_FONT_SIZE, REDUCED_MOTION, SAFE_BOTTOM, SAFE_LEFT, SAFE_RIGHT, TOUCH_MIN, Z } from './metrics';
+import { INPUT_FONT_SIZE, REDUCED_MOTION, SAFE_BOTTOM, SAFE_LEFT, SAFE_RIGHT, SAFE_TOP, TOUCH_MIN, Z } from './metrics';
 import { fill, focusRing, hairlineTop } from './primitives.css';
 import { RADIUS, SHELL_VAR, SHELL_VAR_DEFAULTS } from './tokens';
 import { TEXT } from './typography.css';
@@ -265,6 +265,30 @@ export const moduleError = style({
 
 export const moduleErrorText = style({
     margin: 0,
+    color: vars.color.foreground,
+});
+
+/** 錯誤內容（已遮過個資）：讓使用者截圖或照著唸 */
+export const moduleErrorDetail = style({
+    margin: 0,
+    maxWidth: '100%',
+    color: vars.color.mutedForeground,
+    fontSize: TEXT.footnote.fontSize,
+    overflowWrap: 'anywhere',
+});
+
+/** 根層錯誤畫面（components/root-error-boundary.tsx）：殼層已卸載，自己佔滿全頁並可捲動 */
+export const rootError = style({
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: vars.space.md,
+    height: '100%',
+    overflowY: 'auto',
+    padding: `calc(${SAFE_TOP} + 16px) calc(${SAFE_RIGHT} + 24px) calc(${SAFE_BOTTOM} + 16px) calc(${SAFE_LEFT} + 24px)`,
+    textAlign: 'center',
+    background: vars.color.background,
     color: vars.color.foreground,
 });
 

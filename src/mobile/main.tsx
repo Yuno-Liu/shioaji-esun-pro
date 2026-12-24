@@ -7,6 +7,7 @@ import { StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import '../index.css';
 import { MobileApp } from './app';
+import { RootErrorBoundary } from './components/root-error-boundary';
 import { installGestureGuard } from './lib/gesture-guard';
 import { isMobileSecure, readSecureContextDiagnostics } from './lib/secure-context';
 import { startMobile } from './start';
@@ -43,6 +44,8 @@ const root = rootHost.__shioajiMobileRoot ?? createRoot(rootHost);
 rootHost.__shioajiMobileRoot = root;
 root.render(
     <StrictMode>
-        <MobileApp secure={secure} diagnostics={diagnostics} />
+        <RootErrorBoundary>
+            <MobileApp secure={secure} diagnostics={diagnostics} />
+        </RootErrorBoundary>
     </StrictMode>,
 );
