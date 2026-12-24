@@ -138,8 +138,19 @@ describe('sortCodes', () => {
             // 台指 2,300,000 × 200 = 4.6 億；股期 3,000,000 × 100 = 3 億：沒乘的話順序相反
             expect(sortCodes(mixed, { key: 'amount', dir: 'desc' }, data)).toEqual(['2330', '2317', 'TXFR1', 'QFFR1', 'IX0001', 'US:AAPL', '9999']);
             expect(sortValuesOf(data.get('TXFR1'), 200).amount).toBe(4.6e8);
-            // 平均每口超出當日高低：總額已經是金額，不重複乘
+            // 平均每口落在高低 × 乘數之間：總額已經是金額，不重複乘
             expect(sortValuesOf(full(23000, 0, 23230, 22770, 100, 4.6e8), 200).amount).toBe(4.6e8);
+        });
+
+        it('成交值：期權的平均每口不符當日高低、也不符高低 × 乘數時當沒有資料，不猜倍數', () => {
+            const outside = full(23000, 0, 23230, 22770, 100, 100 * 22700); // 總額與高低涵蓋的時段不同
+            expect(sortValuesOf(outside, 200).amount).toBeUndefined();
+            for (const dir of ['asc', 'desc'] as const) {
+                expect(sortCodes([typed('TXFR1', 'FUT', { multiplier: 200 }), typed('QFFR1', 'FUT', { multiplier: 100 })], { key: 'amount', dir },
+                    new Map([['TXFR1', outside], ['QFFR1', data.get('QFFR1')!]]))).toEqual(['QFFR1', 'TXFR1']);
+            }
+            // 高低同價：平均每口的浮點誤差不算不符
+            expect(sortValuesOf(full(22.65, 0, 22.65, 22.65, 3, 22.65 * 3), 50).amount).toBeCloseTo(3397.5);
         });
 
         it('成交值：不知道乘數的期權當沒有資料', () => {

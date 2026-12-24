@@ -164,13 +164,18 @@ export function sortValuesOf(s: Snapshot | undefined, multiplier?: number): Sort
 
 /**
  * 成交值；0（美股快照一律 0、還沒成交）視為沒有資料。
- * 期權快照的總額是「價格 × 口數」、沒有乘上契約乘數：平均每口落在當日高低之間時才乘，已經是金額的不重複乘。
+ * 期權快照的總額是「價格 × 口數」、沒有乘上契約乘數：平均每口落在當日高低之間時才乘；
+ * 落在高低 × 乘數之間時已經是金額，不重複乘。兩者都不符（例如總額與高低涵蓋的時段不同）就不猜，視為沒有資料。
  */
 function turnover(s: Snapshot, multiplier: number | undefined): number | undefined {
     const amount = finite(s.total_amount);
     if (!amount || amount < 0) return undefined;
     const perLot = amount / s.total_volume;
-    return multiplier && perLot >= s.low && perLot <= s.high ? amount * multiplier : amount;
+    if (!multiplier) return amount;
+    // 容許浮點誤差：高低同價時，平均每口可能差最後一位
+    const within = (unit: number) => perLot >= s.low * unit * (1 - 1e-9) && perLot <= s.high * unit * (1 + 1e-9);
+    if (within(1)) return amount * multiplier;
+    return within(multiplier) ? amount : undefined;
 }
 
 const isDerivative = (c: ContractBase) => c.security_type === 'FUT' || c.security_type === 'OPT';
