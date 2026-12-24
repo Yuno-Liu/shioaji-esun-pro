@@ -55,6 +55,14 @@ export const fieldLabel = style({
     color: vars.color.foreground,
 });
 
+/** 買一／賣一／成交：三欄等寬，兩行高（標籤＋價格） */
+export const priceKeys = style({
+    display: 'grid',
+    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+    gap: SPACE.s2,
+    minWidth: 0,
+});
+
 /** 檢查結果（新價格問題、減量說明） */
 export const note = style({
     margin: 0,

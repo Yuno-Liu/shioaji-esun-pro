@@ -9,6 +9,7 @@ const m = vi.hoisted(() => ({ locked: true, pause: { phase: 'idle' } as unknown,
 vi.mock('../../cond/client/risk-lease', async original => ({ ...await original<typeof import('../../cond/client/risk-lease')>(), useLockPause: () => m.pause }));
 vi.mock('../../cond/client/engine-link', async original => ({ ...await original<typeof import('../../cond/client/engine-link')>(), engineSeen: () => m.seen }));
 vi.mock('../../lib/risk', () => ({ setRiskSettings: m.set, useRiskSettings: () => ({ locked: m.locked, enabled: false, maxQty: 0, maxDailyLoss: 0 }) }));
+vi.mock('./account/risk-loss-now', () => ({ RiskLossNow: () => null }));
 vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false, usePrivacyMoney: () => false }));
 vi.mock('../../lib/account-store', () => ({ useAccounts: () => ({ loaded: true, selectedStock: null, selectedFutures: null }) }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => undefined }));

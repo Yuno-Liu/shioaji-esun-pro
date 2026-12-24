@@ -37,7 +37,7 @@ vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 
 import { abortBatchExit, armBatchExit, BATCH_STOPPED, batchExitAbortReason, setBatchExit, type ExpectedConfirm } from '../lib/batch-exit-auth';
 import { getResumeGate, setResumeGateForTest } from '../lib/resume-gate-runtime';
-import { CONFIRM_TEXT, confirmActionText, confirmPriceText, OrderConfirmSheet } from './order-confirm-sheet';
+import { CONFIRM_TEXT, confirmActionText, confirmPriceText, confirmQtyText, OrderConfirmSheet } from './order-confirm-sheet';
 import type { ReactElement } from 'react';
 import { setMotionClockForTest } from '../motion/spring';
 import { SlideToConfirm } from './slide-to-confirm';
@@ -142,6 +142,7 @@ describe('OrderConfirmSheet — 內容', () => {
         // 同 lib placeStockExitByShares：整張＋零股
         await emit({ ...base, action: 'Sell', price: null, quantity: 3500, unit: '股', note: '拆為 3 張市價＋500 股盤中零股限價' });
         expect(text(one('confirm-price'))).toBe('市價（盤中零股以跌停價限價 ROD 送出）');
+        expect(text(one('confirm-qty'))).toBe('3,500 股（3張+500股）');
         // 只有零股：全部以限價送出，不寫市價
         await emit({ ...base, action: 'Sell', price: null, quantity: 500, unit: '股', note: undefined });
         expect(text(one('confirm-price'))).toBe('盤中零股以跌停價限價 ROD 送出');
@@ -150,6 +151,14 @@ describe('OrderConfirmSheet — 內容', () => {
         expect(text(one('confirm-price'))).toBe('市價（盤中零股以漲停價限價 ROD 送出）');
         await emit({ ...base, action: 'Buy', price: null, quantity: 300, unit: '股', note: undefined });
         expect(text(one('confirm-price'))).toBe('盤中零股以漲停價限價 ROD 送出');
+    });
+
+    it('confirmQtyText：股數平倉滿一張時同時寫張數；零股、張、口與限價零股不變', () => {
+        expect(confirmQtyText({ price: null, quantity: 1000, unit: '股' })).toBe('1,000 股（1張）');
+        expect(confirmQtyText({ price: null, quantity: 500, unit: '股' })).toBe('500 股');
+        expect(confirmQtyText({ price: null, quantity: 1500, unit: '口' })).toBe('1,500 口');
+        expect(confirmQtyText({ price: 963, quantity: 2, unit: '張' })).toBe('2 張');
+        expect(confirmQtyText({ price: 963, quantity: 500, unit: '股' })).toBe('500 股');
     });
 
     it('confirmPriceText：整張股數平倉、張、口仍是市價；限價與 priceLabel 不變', () => {

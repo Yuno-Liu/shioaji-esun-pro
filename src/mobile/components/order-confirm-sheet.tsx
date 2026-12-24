@@ -41,6 +41,7 @@ import { notify } from '../../lib/trade';
 import { SHARES_PER_LOT } from '../../lib/odd-lot';
 import { fmtPrice } from '../../lib/utils/format';
 import { decideBatchConfirm, isBatchExitActive, subscribeBatchExit } from '../lib/batch-exit-auth';
+import { fmtStockLots } from '../lib/num-format';
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { getResumeGate, subscribeResumeGate } from '../lib/resume-gate-runtime';
 import * as styles from '../styles/order-confirm.css';
@@ -80,6 +81,14 @@ export function confirmPriceText(request: Pick<OrderConfirmRequest, 'action' | '
     return request.quantity > SHARES_PER_LOT
         ? `市價（盤中零股以${limit}價限價 ROD 送出）`
         : `盤中零股以${limit}價限價 ROD 送出`;
+}
+
+/**
+ * 數量欄文字。持倉股數平倉（見 confirmPriceText）lib 一律以股送來：滿一張時同時寫出張數，和平倉面板上選的張或股對得起來。
+ */
+export function confirmQtyText(request: Pick<OrderConfirmRequest, 'price' | 'quantity' | 'unit'>): string {
+    const text = `${request.quantity.toLocaleString()} ${request.unit}`;
+    return request.price === null && request.unit === '股' && request.quantity >= SHARES_PER_LOT ? `${text}（${fmtStockLots(request.quantity)}）` : text;
 }
 
 /** 環境大字：true＝模擬、false＝正式、null＝未確認 */
@@ -297,7 +306,7 @@ export function OrderConfirmSheet() {
                         <ValueRow label='價格' value={priceText} testId='confirm-price' />
                         {/* 手機沒有觸價單即時價來源（見檔頭）：一律顯示行情中斷 */}
                         {request.livePriceCode && <ValueRow label='最新成交價' value={CONFIRM_TEXT.liveDown} tone='warn' testId='confirm-live-price' />}
-                        <ValueRow label='數量' value={`${request.quantity.toLocaleString()} ${request.unit}`} testId='confirm-qty' />
+                        <ValueRow label='數量' value={confirmQtyText(request)} testId='confirm-qty' />
                         {request.accountLabel && <ValueRow label='帳戶' value={privacyAccountLabel(request.accountLabel, priv)} testId='confirm-account' />}
                     </div>
                     {request.note && <p className={styles.note} data-testid='confirm-note'>{request.note}</p>}

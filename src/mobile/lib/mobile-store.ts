@@ -5,7 +5,7 @@
 // 也不放送單用的帳戶——送單帳戶一律在送出時由 src/lib 擷取與重驗（規格 §7.1）。
 
 import { useSyncExternalStore } from 'react';
-import type { Action, StockOrderCond } from '../../lib/types/order';
+import type { Action, FuturesOCType, FuturesPriceType, OrderType, StockOrderCond } from '../../lib/types/order';
 import type { MobileTab } from './hash-router';
 import { isUsKey, normalizeProductKey } from './product-key';
 
@@ -39,6 +39,26 @@ export interface TicketRequest {
     lot?: TicketLot;
     cond?: TicketCond;
     daytradeShort?: boolean;
+    /** 只在開啟時帶入一次（「再下一筆」用）；缺省＝面板自己的預設（1、限價、ROD、自動） */
+    quantity?: number;
+    priceType?: FuturesPriceType;
+    orderType?: OrderType;
+    octype?: FuturesOCType;
+    /** 「再下一筆」的前一筆委託：只當說明顯示，不帶進任何欄位 */
+    previous?: PreviousOrder;
+}
+
+export interface PreviousOrder {
+    /** 例：「委託價 580、成交均價 579.5」 */
+    price: string;
+    /** 帶入的數量；比 original 小＝減量後的委託量 */
+    quantity: number;
+    original: number;
+    filled: number;
+    /** 減量或刪單取消的量 */
+    cancelled: number;
+    unit: string;
+    account: { broker_id: string; account_id: string; account_type?: string } | null;
 }
 
 /** 委託操作面板（order-action-sheet.tsx，T6）要開啟的動作 */
@@ -144,30 +164,27 @@ export function notifyUnsupportedProduct(): void {
  * 面板內仍需「預覽 → 確認面板滑動確認」才會送出。
  * 美股總閘（手機規格 S1）：code 是美股鍵時不開面板，只發通知（所有下單入口都經過這裡）。
  */
-export function openTicket(req: {
-    code: string;
-    action?: Action | null;
-    price?: number | null;
-    source?: TicketRequest['source'];
-    lot?: TicketLot;
-    cond?: TicketCond;
-    daytradeShort?: boolean;
-}): void {
-    if (isUsKey(req.code)) {
+export function openTicket({ code, action, price, source, ...preset }: Pick<TicketRequest, 'code'> & Partial<Omit<TicketRequest, 'seq' | 'openedAt'>>): void {
+    if (isUsKey(code)) {
         notifyInfo('不提供美股下單', US_NO_TRADE_TEXT);
         return;
     }
     const ticket: TicketRequest = {
-        code: req.code,
-        action: req.action ?? null,
-        price: req.price ?? null,
-        source: req.source ?? 'other',
+        code,
+        action: action ?? null,
+        price: price ?? null,
+        source: source ?? 'other',
         seq: ++seq,
         openedAt: Date.now(),
     };
-    if (req.lot) ticket.lot = req.lot;
-    if (req.cond) ticket.cond = req.cond;
-    if (req.daytradeShort) ticket.daytradeShort = true;
+    if (preset.lot) ticket.lot = preset.lot;
+    if (preset.cond) ticket.cond = preset.cond;
+    if (preset.daytradeShort) ticket.daytradeShort = true;
+    if (preset.quantity) ticket.quantity = preset.quantity;
+    if (preset.priceType) ticket.priceType = preset.priceType;
+    if (preset.orderType) ticket.orderType = preset.orderType;
+    if (preset.octype) ticket.octype = preset.octype;
+    if (preset.previous) ticket.previous = preset.previous;
     set({ ticket });
 }
 

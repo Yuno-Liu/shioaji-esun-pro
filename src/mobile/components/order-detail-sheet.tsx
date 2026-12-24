@@ -11,6 +11,7 @@
 // - 改價／減量／刪單：只關閉本面板並以 openOrderAction(id, kind) 開啟既有的委託操作面板，
 //   顯示規則（orderActionAvailability）、閘門與滑動確認全部沿用 order-action-sheet.tsx，這裡不呼叫任何 lib 交易函式。
 //   其他通路的委託（isSharedOrder）不提供動作，顯示 SHARED_ORDER_REASON。
+// - 「再下一筆」（reorder-action.tsx）：只開一般的下單面板並帶入欄位。委託已從清單消失（只剩最後看到的內容）時不提供。
 // - 遮蔽金額：所有數量與券商訊息裡的數量以 ••••• 顯示；改價、減量、刪單在委託操作面板確認，那裡照實顯示。
 //   可以釋放的委託（結果未確認）例外，照實顯示：使用者要拿數量到券商核對是哪一筆。
 // - 「我已核對，釋放股數」（買單「不再計入」）：canReleaseOrder(trade) 時才在欄位上方出現（與 footer 的刪單隔開）；
@@ -51,6 +52,7 @@ import {
     TradeInstrument,
     useTradeName,
 } from './order-action-sheet';
+import { ReorderAction } from './reorder-action';
 import { routeBadgeText, useRowRoute } from './route-badge';
 
 export const ORDER_DETAIL_TEXT = {
@@ -103,7 +105,7 @@ function ReleaseOrder({ trade }: { trade: AccountedTrade }) {
 }
 
 export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
-    const { trades } = useTradingState();
+    const { trades, queries } = useTradingState();
     const found = tradeId ? findTradeRow(trades, tradeId) : null;
     const lastSeen = useRef<Trade | null>(null);
     if (found) lastSeen.current = found;
@@ -113,17 +115,21 @@ export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
     return (
         <BottomSheet open={tradeId !== null} onClose={onClose} title={title} detent='large' testId='order-detail-sheet'>
             {tradeId !== null && (trade
-                ? <DetailBody trade={trade} working={!!found && isWorkingTrade(found)} releasable={found && canReleaseOrder(found) ? found : null} onClose={onClose} />
+                ? <DetailBody trade={trade} listed={found !== null} working={!!found && isWorkingTrade(found)} releasable={found && canReleaseOrder(found) ? found : null} ordersError={queries?.orders?.error} onClose={onClose} />
                 : <InlineNote tone='warn' role='status'>{ORDER_DETAIL_TEXT.notFound}</InlineNote>)}
         </BottomSheet>
     );
 }
 
-function DetailBody({ trade, working, releasable, onClose }: {
+function DetailBody({ trade, listed, working, releasable, ordersError, onClose }: {
     trade: Trade;
+    /** 還在清單中（不是最後看到的舊內容） */
+    listed: boolean;
     working: boolean;
     /** 清單中目前可釋放的委託列；null＝不提供 */
     releasable: AccountedTrade | null;
+    /** 委託頁目前的待對帳訊息 */
+    ordersError?: string | null;
     onClose: () => void;
 }) {
     const meta = useEsunOrderMeta(trade);
@@ -234,21 +240,24 @@ function DetailBody({ trade, working, releasable, onClose }: {
 
             {/* 改價／減量／刪單：只關閉本面板並開委託操作面板（滑動確認在該面板內），這裡不呼叫任何 lib 交易函式 */}
             <SheetFooter>
-                {working && isSharedOrder(trade) ? (
-                    <InlineNote tone='warn' role='status' testId='detail-locked'>{SHARED_ORDER_REASON}</InlineNote>
-                ) : working ? (
-                    <div className={styles.detailActions} role='group' aria-label='委託操作'>
-                        {avail.price && (
-                            <button type='button' className={styles.detailAction.neutral} data-testid='detail-price-button' onClick={() => act('price')}>改價</button>
-                        )}
-                        {avail.qty && (
-                            <button type='button' className={styles.detailAction.neutral} data-testid='detail-qty-button' onClick={() => act('qty')}>減量</button>
-                        )}
-                        <button type='button' className={styles.detailAction.danger} data-testid='detail-cancel-button' onClick={() => act('cancel')}>刪單</button>
-                    </div>
-                ) : (
-                    <p className={styles.sheetNote} data-testid='detail-gone'>{ORDER_DETAIL_TEXT.gone}</p>
-                )}
+                <div className={styles.footerStack}>
+                    {working && isSharedOrder(trade) ? (
+                        <InlineNote tone='warn' role='status' testId='detail-locked'>{SHARED_ORDER_REASON}</InlineNote>
+                    ) : working ? (
+                        <div className={styles.detailActions} role='group' aria-label='委託操作'>
+                            {avail.price && (
+                                <button type='button' className={styles.detailAction.neutral} data-testid='detail-price-button' onClick={() => act('price')}>改價</button>
+                            )}
+                            {avail.qty && (
+                                <button type='button' className={styles.detailAction.neutral} data-testid='detail-qty-button' onClick={() => act('qty')}>減量</button>
+                            )}
+                            <button type='button' className={styles.detailAction.danger} data-testid='detail-cancel-button' onClick={() => act('cancel')}>刪單</button>
+                        </div>
+                    ) : (
+                        <p className={styles.sheetNote} data-testid='detail-gone'>{ORDER_DETAIL_TEXT.gone}</p>
+                    )}
+                    {listed && <ReorderAction trade={trade} ordersError={ordersError} onClose={onClose} />}
+                </div>
             </SheetFooter>
         </div>
     );

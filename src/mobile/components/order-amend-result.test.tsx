@@ -28,6 +28,8 @@ vi.mock('../../lib/stream', async original => ({
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
 vi.mock('../../lib/shioaji', () => ({ cancelOrder: m.cancelOrder, updateOrderPrice: m.updatePrice, updateOrderQty: m.updateQty }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
+// 現價不開真的行情連線（規則見 hooks/use-live-prices.test.ts）
+vi.mock('../hooks/use-live-prices', () => ({ useLivePrices: () => ({ last: null, bid1: null, ask1: null }) }));
 vi.mock('../../lib/contracts-cache', () => ({ useContract: () => undefined, ensureContract: () => Promise.resolve(undefined) }));
 vi.mock('../../lib/esun/account-details', () => ({ useEsunOrderMeta: () => null }));
 vi.mock('./route-badge', () => ({ useRowRoute: () => null, useOrderRoute: () => null, routeBadgeText: () => '' }));

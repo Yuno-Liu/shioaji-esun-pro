@@ -25,6 +25,8 @@
 //   現股當沖先賣只限「賣出＋整股＋現股＋contract.day_trade === 'Yes'」。規則比照桌面 src/components/order-ticket.tsx：
 //   切換買賣不改信用條件；openTicket 帶入的 lot／cond／daytradeShort 只在開啟時帶入一次，不合規則時保留並顯示原因。
 //   驗證用「使用者的意圖」（含現股與勾選的當沖）；實際送出只在非現股時送 order_cond、只在可送時送 daytrade_short。
+// - 上次用零股委託的股票，沒有指定內容的開啟直接是盤中零股（lib/ticket-lot-memory），面板會寫明；改成賣出（了結）而且
+//   還沒動過數量時回到整股。送出成功才記單位，了結的委託（賣出、有空單時買進）不記。
 
 import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useOrderContext } from '../../hooks/use-order-context';
@@ -47,6 +49,7 @@ import { orderStatusWithNumber } from '../../lib/order-status-label';
 import { secretMoney } from '../../lib/privacy';
 import { checkOrderAllowed, dailyLossLimitReached, useRiskSettings } from '../../lib/risk';
 import { notify, OrderConfirmCancelled } from '../../lib/trade';
+import { getTradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
 import type { Action, FuturesOCType, FuturesPriceType, OrderType, StockOrderReq } from '../../lib/types/order';
@@ -60,6 +63,7 @@ import type { MobileOrderInput } from '../lib/mobile-order-types';
 import { closeTicket, getMobileUi, type TicketCond, type TicketLot, type TicketRequest } from '../lib/mobile-store';
 import { sessionMarket } from '../lib/session-market';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
+import { opensInOddLot, rememberTicketLot } from '../lib/ticket-lot-memory';
 import { useTradingActivity } from '../lib/trading-activity';
 import { holdUntilOrdersRead } from '../lib/unsettled';
 import { SheetPresenceContext } from '../ui/sheet-context';
@@ -399,12 +403,13 @@ function ticketExit(contract: ContractInfo, account: Account | undefined, fields
     });
 }
 
-/** 日虧上限已到、而這筆是平倉而可以送出時的說明；其他情況回 null */
+/** 日虧上限已到、而這筆是平倉、不被上限擋下時的說明；其他情況回 null。
+ * 不寫可平數量、不說可以送出：上限的檢查不看今天才成交的與多空並存，那些由持有與可賣那一行寫（lib/ticket-holding） */
 export function ticketExitNote(contract: ContractInfo, account: Account | undefined, fields: TicketFields): string | null {
     if (!dailyLossLimitReached() || !Number.isSafeInteger(fields.quantity) || fields.quantity < 1) return null;
     const exit = ticketExit(contract, account, fields);
     if (exit?.role !== 'exit') return null;
-    return `當日虧損已達上限，新倉封鎖中；這筆是平倉，可以送出（可平 ${fmtNumber(exit.room ?? fields.quantity)} ${exit.unit}）`;
+    return '當日虧損已達上限，新倉封鎖中；這筆是平倉，不受虧損上限限制';
 }
 
 /** 即時驗證（規格 §6.3 的 1～7 順序）；回傳第一個原因，全部通過回 null */
@@ -528,23 +533,29 @@ function initialPriceText(contract: ContractInfo, price: number | null): string 
 }
 
 /**
- * 開啟時的欄位：openTicket 帶入的 lot／cond／daytradeShort 只在這裡帶入一次（股票）。
+ * 開啟時的欄位：openTicket 帶入的 lot／cond／daytradeShort（股票）與數量、價別、效期、倉別（「再下一筆」）只在這裡帶入一次。
  * 帶入值不合規則（例如零股＋融資）時照樣保留，由 ticketProblem 顯示原因並停用預覽，絕不自動換成別的條件。
  * 零股單位只接受限價＋ROD，這兩個本來就是預設值。
  */
-export function initialTicketFields(ticket: Pick<TicketRequest, 'action' | 'lot' | 'cond' | 'daytradeShort'>, contract: ContractInfo, price: number | null): TicketFields {
+export function initialTicketFields(ticket: Pick<TicketRequest, 'action' | 'lot' | 'cond' | 'daytradeShort' | 'quantity' | 'priceType' | 'orderType' | 'octype'>, contract: ContractInfo, price: number | null): TicketFields {
     const stock = !isFuturesContract(contract);
     return {
         action: ticket.action,
-        priceType: 'LMT',
-        orderType: 'ROD',
+        priceType: ticket.priceType ?? 'LMT',
+        orderType: ticket.orderType ?? 'ROD',
         orderLot: stock ? ticket.lot ?? 'Common' : 'Common',
         orderCond: stock ? ticket.cond ?? 'Cash' : 'Cash',
         daytradeShort: stock && ticket.daytradeShort === true,
-        octype: 'Auto',
+        octype: stock ? 'Auto' : ticket.octype ?? 'Auto',
         priceText: initialPriceText(contract, price),
-        quantity: 1,
+        quantity: ticket.quantity ?? 1,
     };
+}
+
+/** 這個方向的股票委託是了結：賣出，或帳戶這檔有空單（融券、現沖先賣）時買進 */
+function closesStock(contract: ContractInfo, account: Account | undefined, action: Action | null): boolean {
+    if (action !== 'Buy') return action === 'Sell';
+    return getTradingState().positions.some(p => p.code === contract.code && p.direction === 'Sell' && accountMatches(p.account, account));
 }
 
 // ---- React hook ----
@@ -586,10 +597,14 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     // 上一個時段的價、又還不知道這個時段開了沒（行情可能還沒到）：先不帶入，等 SESSION_PROOF_WAIT_MS 再決定
     const lotUnproven = usePendingProof(lot.unproven, opened);
     const lotPending = lotUnproven || snapshotLoading;
+    // 上次這檔用零股：當成帶入盤中零股開啟（價格一樣不帶整股價）；改了單位就不再是
+    const [lotFromMemory, setLotFromMemory] = useState(() => opensInOddLot(ticket, contract) && !closesStock(contract, account, ticket.action ?? 'Buy'));
+    const [opening] = useState<TicketRequest>(() => (lotFromMemory ? { ...ticket, lot: 'IntradayOdd' } : ticket));
+    const quantityTouched = useRef(false);
     // 價格欄空著、等整股價帶入（使用者動過價格、或帶入之後就不再是）。盤中零股不帶整股價（#204），切回整股時才帶
-    const [awaiting, setAwaiting] = useState(() => positivePrice(ticket.price) === null && (lotPending || (!isFutures && ticket.lot === 'IntradayOdd')));
-    const [initialPrice] = useState(() => (awaiting ? null : openingTicketPrice(ticket, isFutures, commonTrade, lot.snapshot, contract)));
-    const [fields, setFields] = useState<TicketFields>(() => initialTicketFields(ticket, contract, initialPrice?.price ?? null));
+    const [awaiting, setAwaiting] = useState(() => positivePrice(ticket.price) === null && (lotPending || (!isFutures && opening.lot === 'IntradayOdd')));
+    const [initialPrice] = useState(() => (awaiting ? null : openingTicketPrice(opening, isFutures, commonTrade, lot.snapshot, contract)));
+    const [fields, setFields] = useState<TicketFields>(() => initialTicketFields(opening, contract, initialPrice?.price ?? null));
     /** 價格欄自動帶入的來源；使用者動過價格後為 null */
     const [priceSource, setPriceSource] = useState<PriceSource | null>(() => initialPrice?.source ?? null);
     const odd = !isFutures && isOddLot(fields.orderLot);
@@ -687,7 +702,11 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     };
 
     /** 切換買賣不改信用條件與當沖勾選（比照桌面；不合規則時由驗證顯示原因） */
-    const setAction = (action: Action) => edit({ action });
+    const setAction = (action: Action) => {
+        // 記住的零股不用在了結：還沒動過數量就回到整股（動過的是使用者自己的股數，換單位會變成張，不改）
+        if (lotFromMemory && !quantityTouched.current && closesStock(contract, account, action)) setOrderLot('Common');
+        edit({ action });
+    };
     const setPriceType = (priceType: FuturesPriceType) => {
         if (priceTypeDisabledReason(priceType, odd)) return;
         if (!isFutures && priceType === 'MKP') return;
@@ -710,6 +729,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
             ? { orderLot, quantity: 1, priceType: 'LMT', orderType: 'ROD', orderCond: 'Cash', daytradeShort: false }
             : { orderLot, quantity: 1 };
         edit(clearAuto ? { ...patch, priceText: '' } : patch);
+        setLotFromMemory(false);
         if (clearAuto) {
             seeded.current = false;
             setAwaiting(true);
@@ -759,12 +779,17 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         if (busyRef.current) return;
         markPriceConfirmed();
     };
+    /** 平倉面板按「繼續」：同 submit，之後不再自動帶入；來源標示與價格過期的判斷都不變（不算使用者確認過） */
+    const stopAutoPrice = () => { seeded.current = true; };
     const qtyMax = isFutures ? Number.MAX_SAFE_INTEGER : odd ? ODD_LOT_MAX_SHARES : COMMON_LOT_INPUT_MAX;
     const setQuantity = (quantity: number) => {
-        if (!Number.isFinite(quantity)) return;
+        if (!Number.isFinite(quantity) || busyRef.current) return;
+        quantityTouched.current = true;
         edit({ quantity: Math.min(qtyMax, Math.max(0, Math.trunc(quantity))) });
     };
     const stepQuantity = (delta: number) => {
+        if (busyRef.current) return;
+        quantityTouched.current = true;
         const base = Number.isSafeInteger(fields.quantity) ? fields.quantity : 1;
         edit({ quantity: Math.min(qtyMax, Math.max(1, base + delta)) });
     };
@@ -787,6 +812,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
                 isContextCurrent,
             });
             const unit = orderQtyUnit(isFutures, isFutures ? undefined : fields.orderLot);
+            if (!isFutures && !closesStock(contract, account, fields.action)) rememberTicketLot(contract, odd);
             notify({
                 kind: 'ok',
                 title: '委託已送出',
@@ -855,6 +881,10 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         exitNote: problem ? null : ticketExitNote(contract, account, fields),
         busy,
         feedback,
+        /** 單位是依「上次用零股」帶入的 */
+        lotFromMemory,
+        /** 連線、同步與環境都確認過，帳戶的持倉與委託可以拿來算可賣量 */
+        accountDataReady: tradingLive && gate.state === 'ready' && route?.simulation !== undefined && activity.envSwitch === null,
         estimate: estimateAmount(contract, fields, lastPrice),
         setAction,
         setPriceType,
@@ -870,6 +900,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         stepPriceBy,
         pickPrice,
         confirmPrice,
+        stopAutoPrice,
         setQuantity,
         stepQuantity,
         acknowledgeStale: acknowledgeStaleData,

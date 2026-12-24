@@ -6,6 +6,7 @@
 // - 商品一律「名稱為主、代碼為次」（TradeInstrument／TradeName；名稱來源與查詢次數見 lib/contract-names.ts）。
 // - 委託列（OrderLines）：類別徽章、成交均價、成交進度條、已取消／原始委託量、券商訊息；點列開啟委託明細面板
 //   （order-detail-sheet.tsx：完整欄位、成交時間軸、玉山中繼資料；改價／減量／刪單一樣經由委託操作面板）。
+// - 未成交的列多一行「現價 582・差 4 檔」（order-row-quote.tsx）：只有看得見的列訂閱、只訂成交，只有那一行跟著行情重繪。
 // - 列的識別一律用 orderRowId(trade)：同一期貨帳戶的其他通路委託共用 order.id（非共用委託就是 order.id）。
 //   這類委託無法刪改：刪單鍵與勾選停用並附原因、不列入全選與批次目標。呼叫 lib 仍傳 trade.order.id。
 // - 對帳 banner：queries.orders.needsReconcile／reasons 以 RECONCILE_REASON_LABELS 顯示，附「對帳」鍵（＝更新）。
@@ -57,6 +58,8 @@ import {
     type TradeAccount,
 } from '../components/order-action-sheet';
 import { OrderDetailSheet } from '../components/order-detail-sheet';
+import { hasRowQuote, OrderRowQuote } from '../components/order-row-quote';
+import { FALLBACK_VISIBLE_ROWS, useVisibilityTracker, type VisibilityTracker } from '../components/quote-row';
 import { routeBadgeText, useRowRoute } from '../components/route-badge';
 import { useCondLink, useCondVisible } from '../components/cond/cond-link';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy } from '../components/route-error-boundary';
@@ -214,6 +217,7 @@ function OrdersList({ switcher }: { switcher: ReactNode }) {
     const [batchOpen, setBatchOpen] = useState(false);
     const [batchBusy, setBatchBusy] = useState(false);
     const { left, refresh } = useRefreshCooldown();
+    const tracker = useVisibilityTracker();
 
     // 帳戶選項：依委託出現的帳戶
     const accounts = useMemo(() => {
@@ -399,6 +403,8 @@ function OrdersList({ switcher }: { switcher: ReactNode }) {
                             disabled={batchBusy}
                             onToggle={toggle}
                             onOpen={setDetailId}
+                            tracker={tracker}
+                            fallbackVisible={i < FALLBACK_VISIBLE_ROWS}
                         />
                     ))}
                 </ul>
@@ -468,11 +474,14 @@ interface OrderRowProps {
     disabled: boolean;
     onToggle: (id: string) => void;
     onOpen: (id: string) => void;
+    /** 現價只在列看得見時訂閱 */
+    tracker: VisibilityTracker | null;
+    fallbackVisible: boolean;
 }
 
 // memo：OrdersPage 隨交易狀態每次發布重繪；trade 物件、布林值與回呼（toggle 為 useCallback、onOpen 為 setState）都穩定，
 // 沒變的列不重繪。
-const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, onToggle, onOpen }: OrderRowProps) {
+const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, onToggle, onOpen, tracker, fallbackVisible }: OrderRowProps) {
     const meta = useEsunOrderMeta(trade);
     const privMoney = usePrivacyMoney();
     const releasable = canReleaseOrder(trade);
@@ -496,6 +505,7 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
         >
             {/* 等使用者到券商核對的委託照實顯示數量 */}
             <OrderLines trade={trade} meta={meta} mask={privMoney && !releasable} />
+            {working && hasRowQuote(trade) && <OrderRowQuote trade={trade} tracker={tracker} fallbackVisible={fallbackVisible} />}
             {/* 更新委託後仍沒有結果：明細面板提供「我已核對，釋放股數」 */}
             {!selecting && releasable && <span className={styles.msg} data-testid='order-unconfirmed'>結果未確認，點開處理</span>}
         </button>

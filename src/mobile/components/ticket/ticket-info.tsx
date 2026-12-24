@@ -10,6 +10,7 @@
 //   永豐正式環境時段外（hook 不送查詢）或券商回時段錯誤／服務未開放（useTradingLimits 的 notice）→「—」＋中性說明，
 //   不列快取中的上一份（下單當下不能把非即時的額度當剩餘）；模式未知時顯示讀取中。
 // - 預估價金：沿用 use-mobile-ticket 的 estimateAmount（股票不含手續費與稅；期權為名目價值、不估保證金）。
+// - 期權另有可用保證金（下單帳戶、附資料時間）與到期日（lib/ticket-futures）；每口所需保證金沒有可靠來源，不顯示。
 // - 交易成本：股票限價單才估（比照桌面 CostEstimate），重用 src/components/trade-cost-summary.tsx 的 tradeCostText
 //   與 src/lib/trading-cost-settings.ts 的使用者設定（手續費折數、退佣、融資利率、借券費率），一律標示「估」；
 //   折數與退佣方式依下單帳戶的券商（mobile/lib/broker-cost-settings：永豐、玉山分開）。
@@ -27,6 +28,7 @@ import { useEsunLimitEstimate } from '../../hooks/use-esun-limit-estimate';
 import { availableLimitFor, LIMITS_NOTICE_TEXT, limitsAreCapsOnly, limitsLookEmpty, useTradingLimits } from '../../hooks/use-trading-limits';
 import { brokerOfAccount, useBrokerCostSettings } from '../../lib/broker-cost-settings';
 import { ESUN_ESTIMATE_TEXT, esunBreakdownText, esunEstimateFlags } from '../../lib/esun-limit-estimate';
+import { useExpiryText, type AvailableMargin } from '../../lib/ticket-futures';
 import * as styles from '../../styles/order-ticket.css';
 
 export const LIMIT_TEXT = {
@@ -84,9 +86,12 @@ export interface TicketInfoProps {
     fields: TicketFields;
     isFutures: boolean;
     estimate: { value: number | null; byLastPrice: boolean };
+    /** 期權：下單帳戶的可用保證金 */
+    margin?: AvailableMargin;
 }
 
-export function TicketInfo({ contract, account, fields, isFutures, estimate }: TicketInfoProps) {
+export function TicketInfo({ contract, account, fields, isFutures, estimate, margin }: TicketInfoProps) {
+    const expiry = useExpiryText(contract, isFutures);
     const privMoney = usePrivacyMoney();
     const limits = useTradingLimits(isFutures ? null : account);
     const esunEstimate = useEsunLimitEstimate(isFutures ? null : account, limits.data);
@@ -156,6 +161,16 @@ export function TicketInfo({ contract, account, fields, isFutures, estimate }: T
                     {estimate.byLastPrice ? '・市價以成交價估' : ''}
                 </span>
             </div>
+            {isFutures && margin && (
+                <div className={styles.infoCell} data-testid='ticket-margin'>
+                    <span className={styles.infoLabel}>可用保證金</span>
+                    <span className={styles.infoValue}>{margin.value === null ? '—' : maskMoney(margin.value, privMoney)}</span>
+                    <span className={styles.muted}>{margin.note}。每口所需保證金請看券商公告</span>
+                </div>
+            )}
+            {expiry && (
+                <p className={styles.costRow} data-testid='ticket-expiry'>到期日 {expiry}</p>
+            )}
             {cost && (
                 <p className={styles.costRow} data-testid='ticket-cost' title='依「交易成本」設定的手續費折數、退佣方式、融資年利率與借券費率估算'>
                     交易成本（估）：{maskMoney(cost, privMoney)}

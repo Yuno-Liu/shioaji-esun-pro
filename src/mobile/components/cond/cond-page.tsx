@@ -23,7 +23,7 @@ import { ActionNoteView, useCondAction, type ActionNote } from './cond-action';
 import { CondDetailSheet } from './cond-detail-sheet';
 import { openCondWizard } from './cond-link';
 import { resumeAllNote } from './cond-outcome';
-import { actionText, groupPlans, nameOf, planStatusText, reasonText, rulesText, validityText, whenText, type PlanGroup } from './cond-text';
+import { actionText, groupPlans, isEnded, nameOf, planNowLines, planStatusText, reasonText, rulesText, validityText, whenText, type PlanGroup } from './cond-text';
 import * as s from './cond.css';
 import { createProblem, engineHeadline, engineNotes, engineReady, envLabel, isUnknown, NOT_READY_TITLE, unprotectedText } from './engine-view';
 
@@ -75,7 +75,7 @@ function ResumeAllSheet({ open, snapshot, onClose, onNote }: { open: boolean; sn
     );
 }
 
-function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; onOpen: (id: string) => void }) {
+function PlanRow({ view, now, past, ready, current, pausedAll, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; current: boolean; pausedAll: boolean; onOpen: (id: string) => void }) {
     const { plan } = view;
     const privMoney = usePrivacyMoney();
     const conflict = plan.reason === 'browserConflict';
@@ -87,6 +87,7 @@ function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: numb
                     <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)}</span>
                 </span>
                 <span className={s.strong}>{rulesText(plan.rule.all)}</span>
+                {!isEnded(plan.status) && planNowLines(view, current, pausedAll, now).map((line, i) => <span key={i} className={s.sub} data-testid='cond-plan-now'>{line}</span>)}
                 <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action, privMoney)}</span>
                 {plan.reason && <span className={s.strong} data-testid='cond-plan-reason'>{reasonText(plan.reason)}{conflict ? '。點開處理' : ''}</span>}
                 {plan.alert && <span className={s.strong} data-testid='cond-plan-alert'>{reasonText(plan.alert)}</span>}
@@ -123,6 +124,7 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
     const groups = snapshot.plans ? groupPlans(snapshot.plans) : null;
     // 不是現況時照上次的內容列出，由「上次」標示
     const ready = isUnknown(snapshot) || engineReady(snapshot.status);
+    const current = !isUnknown(snapshot) && engineReady(snapshot.status);
     const header = (id: PlanGroup, title: string): string => {
         const list = groups![id];
         if (failed && id === 'watching') return `上次是監看中${list.length > 0 ? `（${list.length}）` : ''}`;
@@ -203,7 +205,7 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
                             <GroupedSection key={g.id} header={header(g.id, g.title)} testId={`cond-group-${g.id}`}>
                                 {groups[g.id].length === 0
                                     ? <p className={`${s.item} ${s.sub}`}>{g.empty}</p>
-                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} ready={ready} onOpen={setDetail} />)}</ul>}
+                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} ready={ready} current={current} pausedAll={paused} onOpen={setDetail} />)}</ul>}
                             </GroupedSection>
                         ))}
                     </>

@@ -9,7 +9,7 @@
 // ├ 五檔／明細／公司 Segmented（tabs）＋同列右側［整股｜盤中零股］（股票；明細、公司分頁時隱藏但保留狀態、窄螢幕換行）
 // │   （五檔買賣同列：委買量｜買價｜賣價｜委賣量、量條、五檔總量、買賣比與內外盤比）
 // │   （公司：components/company/company-tab，切到該分頁才延遲載入並讀 shioaji-data；只導覽與開外部連結，不下單）
-// ├ 持倉摘要・未成交 N 筆 ›（#/orders；GroupedSection）
+// ├ 持倉摘要（每筆持倉一個［平倉］，開與持倉頁相同的平倉面板，延遲載入）・未成交 N 筆 ›（#/orders；GroupedSection）
 // └［買 進］［賣 出］→ openTicket()（只開下單面板，送單一律經確認面板）；以 ShellSlot bottom 放進底部 chrome
 //
 // 主價列下緣的哨兵離開 main 頂端時，ShellSlot top 顯示精簡標頭（trade-compact；實心 panel，沒有 IntersectionObserver 時不顯示）。
@@ -35,7 +35,7 @@ import { sessionWindowFor } from '../../lib/intraday-session';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
 import { confirmEmpty, isQuotaUsedText, noRows, onQuotaReset } from '../../lib/quote-quota';
 import { fetchSnapshots } from '../../lib/shioaji';
-import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
+import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
 import { notify } from '../../lib/trade';
 import { useTradingState } from '../../lib/trading-state';
 import type { ContractInfo, DayTrade, Exchange, SecurityType } from '../../lib/types/contract';
@@ -43,7 +43,9 @@ import type { AccountedTrade } from '../../lib/types/order';
 import type { AccountedPosition } from '../../lib/types/portfolio';
 import { nowWallClockUtc } from '../../lib/utils/kbars';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
+import { mobileAccountLabel } from '../components/account-switch-sheet';
 import { loadCompanyTab } from '../components/company/load-company-tab';
+import { loadPositionCloseSheet } from '../components/load-position-close-sheet';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
 import { ChartPeriodRow } from '../components/chart-period-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
@@ -66,6 +68,8 @@ import { changeAbsText } from '../lib/chart-readout';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
 import { headerQuote, headerStats, toneVsReference, volumeUnit, type HeaderStats, type HeaderTick } from '../lib/quote-display';
+import { positionKey } from '../lib/position-close';
+import { positionQtyText } from '../lib/position-text';
 import { recordRecentCode } from '../lib/recent-codes';
 import { usePunishedCodes, usePunishedListLoaded } from '../lib/regulatory-punish';
 import { orderLists } from '../lib/watch-list-order';
@@ -133,16 +137,19 @@ function stockSummaryLabel(cond: string | undefined, direction: string): string 
     return STOCK_COND_TEXT[c] ?? (direction === 'Sell' ? '空' : '多');
 }
 
+const summaryLabelOf = (p: AccountedPosition, isStock: boolean): string => (isStock
+    ? stockSummaryLabel('cond' in p && typeof p.cond === 'string' ? p.cond : undefined, p.direction)
+    : p.direction === 'Sell' ? '空單' : '多單');
+
+const isSummaryPosition = (p: AccountedPosition, orderableCode: string, displayCode: string): boolean =>
+    (p.code === orderableCode || p.code === displayCode) && p.quantity > 0;
+
 /** 目前商品的持倉摘要（股票依信用條件＋多空、期權依多空分列；數量加總、均價以數量加權） */
 export function positionSummaries(orderableCode: string, displayCode: string, positions: readonly AccountedPosition[], isStock: boolean): PositionSummary[] {
     const groups = new Map<string, { qty: number; cost: number; pnl: number }>();
     for (const p of positions) {
-        if (p.code !== orderableCode && p.code !== displayCode) continue;
-        if (!(p.quantity > 0)) continue;
-        const cond = 'cond' in p && typeof p.cond === 'string' ? p.cond : undefined;
-        const label = isStock
-            ? stockSummaryLabel(cond, p.direction)
-            : p.direction === 'Sell' ? '空單' : '多單';
+        if (!isSummaryPosition(p, orderableCode, displayCode)) continue;
+        const label = summaryLabelOf(p, isStock);
         const g = groups.get(label) ?? { qty: 0, cost: 0, pnl: 0 };
         g.qty += p.quantity;
         g.cost += p.quantity * p.price;
@@ -204,6 +211,10 @@ const resetCompanyTab = () => { CompanyTab.reset(); };
 // 「籌碼與當沖」說明面板（唯讀）：第一次點當沖資訊列才 import，不閒置預載；融資融券與券源的讀取也在面板模組內。
 const TradeChipsSheet = retryableLazy(() => loadTradeChipsSheet().then(m => m.TradeChipsSheet), 'TradeChipsSheet');
 const resetChipsSheet = () => { TradeChipsSheet.reset(); };
+
+// 平倉面板：第一次按持倉列的「平倉」才 import；按鈕只開面板，面板內選數量、再滑動確認才送出。
+const PositionCloseSheet = retryableLazy(() => loadPositionCloseSheet().then(m => m.PositionCloseSheet), 'PositionCloseSheet');
+const resetCloseSheet = () => { PositionCloseSheet.reset(); };
 
 // ☆「加入自選」清單選擇面板：第一次按 ☆ 才 import，不閒置預載；第一次開啟後保持掛載（開關動畫正常）。
 // 載入失敗以底部面板「載入失敗」＋［重試］顯示（SheetLoadError），可關閉。
@@ -585,6 +596,29 @@ function TradePositionSummary({ orderable, sym, isStock }: { orderable: string; 
     const privMoney = usePrivacyMoney();
     const summaries = useMemo(() => positionSummaries(orderable, sym, positions, isStock), [orderable, sym, positions, isStock]);
     const working = useMemo(() => workingOrderCount(orderable, trades), [orderable, trades]);
+    const priv = usePrivacyMode();
+    const [closeKey, setCloseKey] = useState<string | null>(null);
+    const closeSheet = () => setCloseKey(null);
+    /** 這一列底下的持倉：多筆（不同帳戶或分成多列）時按鈕寫出帳戶與數量 */
+    const closeActions = (label: string) => {
+        const rows = positions.filter(p => isSummaryPosition(p, orderable, sym) && summaryLabelOf(p, isStock) === label);
+        const buttons = rows.map(p => {
+            const which = rows.length > 1 ? ` ${p.account ? mobileAccountLabel(p.account, priv) : '帳戶不明'} ${maskMoney(positionQtyText(p), privMoney)}` : '';
+            return (
+                <button
+                    key={positionKey(p)}
+                    type='button'
+                    className={controls.button.neutral}
+                    aria-label={`平倉 ${label}${which}`}
+                    onClick={() => setCloseKey(positionKey(p))}
+                    data-testid='trade-position-close'
+                >
+                    <span className={styles.summaryActionWord}>平倉</span>{which}
+                </button>
+            );
+        });
+        return <span className={rows.length > 1 ? styles.summaryActions : styles.summaryActionsOne}>{buttons}</span>;
+    };
     return (
         <div className={styles.summaryWrap}>
             <GroupedSection testId='trade-summary'>
@@ -592,12 +626,13 @@ function TradePositionSummary({ orderable, sym, isStock }: { orderable: string; 
                     ? <span className={`${styles.summaryRow} ${styles.summaryMuted}`}>持倉：無</span>
                     : summaries.map(s => (
                         <span key={s.label} className={styles.summaryRow}>
-                            <span>
+                            <span className={styles.summaryText}>
                                 持倉：{s.label} {maskMoney(s.quantity, privMoney)} · 均價 {formatLinePrice(s.avg)} ·{' '}
                                 <span className={styles.dirText[s.pnl > 0 ? 'up' : s.pnl < 0 ? 'down' : 'flat']}>
                                     {maskMoney(`${s.pnl > 0 ? '+' : ''}${fmtInt(Math.round(s.pnl))}`, privMoney)}
                                 </span>
                             </span>
+                            {closeActions(s.label)}
                         </span>
                     ))}
                 {/* 外層承接卡片髮絲線，連結的 ::after 只當按壓層（見 trade.css.ts workingLinkRow） */}
@@ -607,6 +642,16 @@ function TradePositionSummary({ orderable, sym, isStock }: { orderable: string; 
                     </a>
                 </div>
             </GroupedSection>
+            {closeKey !== null && (
+                <ModuleErrorBoundary
+                    onRetry={resetCloseSheet}
+                    fallback={props => <SheetLoadError {...props} open onClose={closeSheet} testId='trade-close-load-error' />}
+                >
+                    <Suspense fallback={null}>
+                        <PositionCloseSheet key={closeKey} position={positions.find(p => positionKey(p) === closeKey)} onClose={closeSheet} />
+                    </Suspense>
+                </ModuleErrorBoundary>
+            )}
         </div>
     );
 }

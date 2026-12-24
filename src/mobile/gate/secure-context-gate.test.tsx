@@ -33,6 +33,7 @@ vi.mock('../../lib/trading-state', () => ({ useTradingState: m.useTradingState, 
 // 交易殼層的元件各自連到 src/lib：這裡以空元件隔離，只驗證殼層是否被掛載
 vi.mock('../components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('../components/toast-host', () => ({ ToastHost: () => null }));
+vi.mock('../components/away-summary-host', () => ({ AwaySummaryHost: () => null }));
 vi.mock('../components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => null }));
 vi.mock('../components/order-ticket-sheet', () => ({ OrderTicketSheet: () => null }));
 vi.mock('../components/order-action-sheet', () => ({ OrderActionSheet: () => null }));
