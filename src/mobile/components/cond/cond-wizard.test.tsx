@@ -44,7 +44,9 @@ import { setPrivacyMoney } from '../../../lib/privacy';
 import { closeCondWizard, getCondWizardRequest, openCondWizard, resetCondLinkForTest, useCondWizardRequest, type CondWizardRequest } from './cond-link';
 import { anyUnsettled } from '../../lib/unsettled';
 import { fail, NOW, ok, plan, preview, REF, rejected, status, unknownOutcome, unreachable, view } from './cond-test-data';
+import { SheetPresenceContext } from '../../ui/sheet-context';
 import { CondWizardSheet } from './cond-wizard-sheet';
+import { WizardPreview } from './wizard-preview';
 
 let tree: ReactTestRenderer | undefined;
 let engine: { status: EngineStatus; plans: PlanView[] };
@@ -400,6 +402,63 @@ describe('啟用', () => {
         expect(m.notify).toHaveBeenCalledWith({ kind, title, body: expect.stringContaining('台積電 2330') });
         expect(api.arm).toHaveBeenCalledTimes(1);
         expect(anyUnsettled()).toBe(false);
+    });
+
+    // 真的瀏覽器會播退場動畫，這段時間內容還掛著（上面的測試關掉就立即卸載）
+    describe('面板正在退場、內容還掛著', () => {
+        const PLAN: PlanInput = { accountKey: 'key-sim', contract: REF, rule: plan().rule, onFire: 'send', action: plan().action, validity: { kind: 'today' }, protect: null, note: '' };
+        const onArmed = vi.fn();
+        let exiting = false;
+        const mount = async () => {
+            onArmed.mockReset();
+            exiting = false;
+            const presence = { phase: 'open', settled: true, shownAt: 0, isExiting: () => exiting } as const;
+            await act(async () => {
+                tree = create(createElement(SheetPresenceContext.Provider, { value: presence }, createElement(WizardPreview, {
+                    input: PLAN, replaces: null, shadow: false, idle: null, entryGuardPct: null, blocked: null, onBack: () => undefined, onArmed, onBusy: () => undefined,
+                })));
+            });
+            await flush();
+        };
+        const told = (kind: string, title: string) => {
+            expect(m.notify.mock.calls).toEqual([[{ kind, title, body: expect.stringContaining('台積電 2330') }]]);
+            expect(onArmed).not.toHaveBeenCalled();
+            expect(all('cond-preview-note')).toHaveLength(0);
+            expect(api.arm).toHaveBeenCalledTimes(1);
+            expect(api.createDraft).toHaveBeenCalledTimes(1);
+            expect(anyUnsettled()).toBe(false);
+        };
+
+        it.each([
+            ['成功', () => ok({ rev: 8, planIds: ['new'] }), 'ok', '條件單已啟用'],
+            ['被拒絕', () => fail(rejected('FORBIDDEN', '伺服器拒絕')), 'err', '條件單沒有啟用'],
+            ['預覽過期', () => fail(rejected('DRAFT_EXPIRED', '預覽已過期')), 'err', '條件單沒有啟用'],
+            ['結果不明', () => fail(unknownOutcome), 'err', '不確定條件單有沒有啟用'],
+        ] as const)('啟用%s：用通知告知一次', async (_name, result, kind, title) => {
+            let done!: (v: unknown) => void;
+            api.arm.mockReturnValue(new Promise(r => { done = r; }));
+            await mount();
+            await slide();
+            exiting = true;
+            await act(async () => { done(result()); });
+            await flush();
+            told(kind, title);
+        });
+
+        it('結果不明、重新讀取期間開始退場：用通知告知一次', async () => {
+            api.arm.mockResolvedValue(fail(unknownOutcome));
+            await mount();
+            let read!: () => void;
+            api.status.mockImplementation(() => new Promise(r => { read = () => r(ok(engine.status)); }));
+            await slide();
+            expect(m.notify).not.toHaveBeenCalled();
+            exiting = true;
+            await act(async () => { read(); });
+            await flush();
+            expect(m.notify.mock.calls).toEqual([[{ kind: 'err', title: '不確定條件單有沒有啟用', body: expect.stringContaining('台積電 2330') }]]);
+            expect(onArmed).not.toHaveBeenCalled();
+            expect(api.arm).toHaveBeenCalledTimes(1);
+        });
     });
 
     it('結果不明、重新讀取狀態時面板被關掉：用通知告知', async () => {

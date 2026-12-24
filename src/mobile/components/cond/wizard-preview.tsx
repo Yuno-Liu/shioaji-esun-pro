@@ -4,9 +4,10 @@
 // - 這是啟用前的最後確認：遮蔽金額時，數量、最多花費與可賣張數仍照實顯示。
 // - 網路失敗的草稿請求用同一個 requestId 再試（伺服器回同一份）；過期或內容不符則換新的 requestId，並清掉已勾選的提醒。
 // - 啟用送出後面板被關掉（換商品、離開交易頁）：結果改用通知告知，不可默默沒有啟用。
+//   面板退場動畫期間內容還掛著，也算已經關掉。
 // - 啟用結果不明：鎖住滑動，先重新讀取清單。清單裡有這個條件就算成功；讀到了但沒有，才能由使用者再滑一次。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { condApi, condFailureText, type CondFailure } from '../../../cond/client/api';
 import { pinPlanQuotes } from '../../../cond/client/pin-quotes';
 import { condNow, refreshCond } from '../../../cond/client/store';
@@ -17,6 +18,7 @@ import { taipeiClock } from '../../lib/taipei-clock';
 import { trackUnsettled } from '../../lib/unsettled';
 import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
+import { SheetPresenceContext } from '../../ui/sheet-context';
 import { Skeleton } from '../../ui/skeleton';
 import { SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm } from '../slide-to-confirm';
@@ -59,8 +61,13 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
     const [round, setRound] = useState(0);
     const requestId = useRef<string | null>(null);
     const sending = useRef(false);
-    const alive = useRef(true);
-    useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+    const mounted = useRef(true);
+    useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    // 同下單面板（use-mobile-ticket.ts）：退場動畫期間視同卸載，結果不寫進即將消失的面板
+    const presence = useContext(SheetPresenceContext);
+    const presenceRef = useRef(presence);
+    presenceRef.current = presence;
+    const alive = () => mounted.current && !presenceRef.current.isExiting();
     const busy = phase === 'sending' || phase === 'checking';
     useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
     const unsure = phase === 'unsure';
@@ -108,7 +115,7 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
         if (!planId) return;
         setPhase('checking');
         const snap = await refreshCond();
-        if (!alive.current) {
+        if (!alive()) {
             tell('err', UNSURE_TITLE, SEE_LIST_TEXT);
             return;
         }
@@ -133,7 +140,7 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
             // 啟用之前先釘住行情，離開頁面也不會退訂
             pinPlanQuotes(input.contract);
             const r = await condApi.arm(draft.draftId, draft.digest, [...acks]);
-            if (!alive.current) {
+            if (!alive()) {
                 void refreshCond();
                 if (r.ok) tell('ok', '條件單已啟用', SEE_LIST_TEXT);
                 else if (r.failure.kind === 'unknownOutcome') tell('err', UNSURE_TITLE, SEE_LIST_TEXT);
