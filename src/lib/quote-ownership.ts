@@ -1,7 +1,7 @@
 import { setQuoteFeed } from './book-continuity';
 import { getApiBase } from './runtime';
 import { subscribeQuote, unsubscribeQuote } from './shioaji';
-import { getStreamStatus, isStreamOwner, subscribeStatusStore, subscribeStreamOwner } from './stream';
+import { getStreamStatus, isStreamOwner, subscribeStatusStore, subscribeStreamOwner, withStreamTimeout } from './stream';
 import type { ContractBase } from './types/contract';
 import type { QuoteTypeName } from './types/market';
 
@@ -103,19 +103,27 @@ function desiredNow() {
 function noteFeed({ contract, type, odd }: Desired, state: Parameters<typeof setQuoteFeed>[3]) {
     if (type !== 'Quote') setQuoteFeed(contract, type, odd === true, state);
 }
-async function subscribeKey(key: string, value: Desired, failed: Set<string>) {
+/** Fork：訂閱失敗或逾時、所以不在 active 的；可能其實成功了，還有人看時收到的照用，沒人看了就記成退訂 */
+const unsure = new Map<string, Desired>();
+function closeUnsure() {
+    const desired = desiredNow();
+    for (const [key, value] of [...unsure]) if (!desired.has(key)) { unsure.delete(key); noteFeed(value, 'closed'); }
+}
+async function subscribeKey(key: string, value: Desired, failed: Set<string>, wait = <T>(request: Promise<T>) => request) {
     // 先記再送：請求送出後頁面才卸載，訂閱也不會漏記
     remember(key, value);
     channel?.postMessage({ kind: 'held', keys: [key] }); // 別的分頁正準備清理時也要看得到
     noteFeed(value, 'opening');
-    try { await subscribeQuote(value.contract, value.type, ...oddOpts(value)); active.set(key, value); } catch { failed.add(key); /* reconnect registry/manual re-acquire retries */ }
+    try { await wait(subscribeQuote(value.contract, value.type, ...oddOpts(value))); active.set(key, value); unsure.delete(key); } catch { failed.add(key); unsure.set(key, value); /* reconnect registry/manual re-acquire retries */ }
     noteFeed(value, 'open');
 }
 function sync(immediate = false) {
     if (!canOwn()) { channel?.postMessage({ kind: 'desired', client, locked, desired: [...local.values()].map(v => v.desired) }); return; }
     clients.set(client, new Map([...local].map(([k, v]) => [k, v.desired])));
+    closeUnsure();
     queue = queue.catch(() => undefined).then(async () => {
         if (!canOwn()) return;
+        closeUnsure(); // 離開時請求還在送、之後才失敗的
         const desired = desiredNow();
         const failed = new Set<string>();
         for (const [key, value] of desired) if (!active.has(key) && desiredNow().has(key)) {
@@ -285,15 +293,16 @@ export function retainContractQuotes(contract: ContractBase, options?: RetainOpt
     const releases = (contract.security_type === 'IND' ? ['Quote'] as const : ['Tick', 'BidAsk'] as const).map(t => retainQuote(contract, t, options));
     return () => releases.forEach(release => release());
 }
-/** Fork（src/mobile/lib/quiet-book.ts）：再送一次還在用的成交與五檔訂閱（別的裝置可能退掉了），排在同一個佇列；失敗過的重新訂閱 */
+/** Fork（src/mobile/lib/quiet-book.ts）：再送一次還在用的成交與五檔訂閱（別的裝置可能退掉了），排在同一個佇列；失敗過的重新訂閱。
+ * 沒有回應時最多等 10 秒，不擋住後面的訂閱 */
 export function resendContractQuotes(contract: ContractBase, options?: RetainOptions): Promise<void> {
     const keys = (['Tick', 'BidAsk'] as const).map(type => keyOf(options?.oddLot ? { contract, type, odd: true } : { contract, type }));
     return queue = queue.catch(() => undefined).then(async () => {
         for (const key of keys) {
             const value = desiredNow().get(key);
             if (!value || !canOwn()) continue;
-            if (active.has(key)) await subscribeQuote(value.contract, value.type, ...oddOpts(value)).catch(() => undefined);
-            else await subscribeKey(key, value, new Set());
+            if (active.has(key)) await withStreamTimeout(subscribeQuote(value.contract, value.type, ...oddOpts(value))).catch(() => undefined);
+            else await subscribeKey(key, value, new Set(), withStreamTimeout);
         }
     });
 }

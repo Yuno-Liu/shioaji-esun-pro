@@ -9,7 +9,8 @@
 //   面板標示價格來源。開啟時只有參考價（或沒有價格）時，第一筆真實成交或快照到達時補帶一次
 //   （使用者已動過價格就不帶）；之後不再跟價。
 // - 訂閱中斷過的成交不當即時價（離開後再回來、斷線；lib/book-continuity），快取的快照也不用：重讀一次快照（use-live-snapshot），
-//   在它或新的成交到達前「成交」停用，價格欄算還沒帶入，由第一個到達的補帶。盤中零股沒有快照，只等新的零股行情。
+//   在它或新的成交到達前「成交」停用，價格欄留空（不能預覽，可以自己輸入或點快捷價），由第一個到達的帶入；
+//   讀不到或等太久（SNAPSHOT_WAIT_MS）才改帶參考價並標示，之後到達的再補帶。盤中零股沒有快照，只等新的零股行情。
 //   一直訂閱著、只是很久沒成交的，成交價照用。
 // - 上一個時段的價不當現價（上游 #674；lib/session-market）：這個時段已開盤但還沒有成交時沒有即時價（等待成交），
 //   帶入價退回參考價；還沒開盤、國定假日照舊用最近一個時段的。
@@ -584,8 +585,10 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     const commonTrade = realTradePrice(lot.trade);
     // 上一個時段的價、又還不知道這個時段開了沒（行情可能還沒到）：先不帶入，等 SESSION_PROOF_WAIT_MS 再決定
     const lotUnproven = usePendingProof(lot.unproven, opened);
-    const lotPending = lotUnproven || (snapshotLoading && !lot.trade);
-    const [initialPrice] = useState(() => (lotPending
+    const lotPending = lotUnproven || snapshotLoading;
+    // 價格欄留空等最新價（使用者動過價格、或帶入之後就不再是）；帶價開啟、盤中零股不等
+    const [awaiting, setAwaiting] = useState(() => snapshotLoading && positivePrice(ticket.price) === null && (isFutures || ticket.lot !== 'IntradayOdd'));
+    const [initialPrice] = useState(() => (awaiting ? null : lotPending
         ? openingTicketPrice(ticket, isFutures, null, null, contract)
         : openingTicketPrice(ticket, isFutures, commonTrade, lot.snapshot, contract)));
     const [fields, setFields] = useState<TicketFields>(() => initialTicketFields(ticket, contract, initialPrice?.price ?? null));
@@ -624,7 +627,9 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     const notTradedYet = lot.waiting;
     useEffect(() => {
         if (intradayOdd || seeded.current || busyRef.current) return;
+        if (snapshotLoading) return;
         const fill = (price: number | null, source: PriceSource | null) => {
+            setAwaiting(false);
             setFields(f => ({ ...f, priceText: initialPriceText(contract, price) }));
             setPriceSource(source);
             setPriceSeq(seededPriceSeq(getResumeGate()));
@@ -633,12 +638,12 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
             if (betterSource === 'previous' && priceSource === 'previous') return; // 只帶一次，不跟價
             seeded.current = betterSource !== 'previous';
             fill(betterPrice, betterSource);
-        } else if (notTradedYet && priceSource === 'previous') {
-            // 確認這個時段已開盤、還沒有成交：退回本時段的參考價（選擇權夜盤沒有，清空）
+        } else if (awaiting || (notTradedYet && priceSource === 'previous')) {
+            // 等不到最新價，或確認這個時段已開盤、還沒有成交：退回本時段的參考價（選擇權夜盤沒有，清空）
             const reference = positivePrice(sessionReference(contract));
             fill(reference, reference === null ? null : 'reference');
         }
-    }, [betterPrice, betterSource, notTradedYet, priceSource, contract, intradayOdd]);
+    }, [betterPrice, betterSource, notTradedYet, priceSource, contract, intradayOdd, snapshotLoading, awaiting]);
 
     const priceStale = fields.priceType === 'LMT' && fields.priceText !== '' && priceSeq !== gate.resumeSeq;
 
@@ -679,6 +684,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
 
     const markPriceConfirmed = () => {
         seeded.current = true;
+        setAwaiting(false);
         setPriceSource(null);
         setPriceSeq(confirmedPriceSeq(getResumeGate()));
     };
@@ -736,7 +742,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         let next: number;
         if (current > 0) next = stepPrice(contract, isOnTick(contract, current) ? current : roundToTick(contract, current), steps);
         else {
-            const base = lastPrice ?? positivePrice(sessionReference(contract));
+            const base = lastPrice ?? (awaiting ? null : positivePrice(sessionReference(contract))); // 還在等最新價：不用參考價起算
             if (base === null) return;
             next = roundToTick(contract, base);
         }
@@ -840,6 +846,10 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         /** 開啟時的帶入（lot／cond／daytradeShort）：面板可預設展開條件列 */
         presetConditions: ticket.lot !== undefined || ticket.cond !== undefined || ticket.daytradeShort === true,
         priceSource,
+        /** 價格欄空著，正在取得最新價 */
+        priceAwaiting: awaiting && !intradayOdd,
+        /** 正在重讀快照（參考價的說明用） */
+        snapshotLoading,
         priceStale,
         canConfirmPrice: canConfirmPrice(gate),
         problem,

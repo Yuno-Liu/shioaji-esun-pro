@@ -3,6 +3,7 @@
 // 快取裡的快照（自選清單、其他頁面讀的）可能是幾分鐘前的，不能當現在的價。這裡的快照一定是「這一段成交訂閱開始之後」才讀的：
 // 之後有新的成交就會收到，沒收到就表示快照還是現在的價。訂閱中斷過（lib/book-continuity 的 tradeFeedEpoch 換值）就重讀一次，
 // 沒中斷就不重讀，再開面板也直接用。讀不到就沒有快照：等新的成交，或由使用者自己輸入價格；重新開啟面板或重新連線會再讀。
+// 最多當作「還在等」SNAPSHOT_WAIT_MS（訂閱或請求卡住時不能一直擋著）；之後才到的照樣給。
 
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { subscribeFeeds, tradeFeedEpoch } from '../../lib/book-continuity';
@@ -15,9 +16,11 @@ import type { Snapshot } from '../../lib/types/market';
 /** 每檔只留最近一份；key 不同（訂閱中斷過、又開盤了）就不能再用 */
 const answers = new Map<string, { key: string; snapshot: Snapshot }>();
 
+export const SNAPSHOT_WAIT_MS = 5_000;
+
 /**
  * needed：手上沒有可用的成交。since：這個時刻（開盤）過後要重讀。
- * loading：還在等訂閱或快照（讀不到時是 false）
+ * loading：還在等訂閱或快照（讀不到、或等超過 SNAPSHOT_WAIT_MS 時是 false）
  */
 export function useLiveSnapshot(contract: ContractInfo | undefined, needed: boolean, since = 0): { snapshot: Snapshot | undefined; loading: boolean } {
     const code = contract ? contract.target_code || contract.code : '';
@@ -40,5 +43,13 @@ export function useLiveSnapshot(contract: ContractInfo | undefined, needed: bool
         }).catch(() => { if (active) setFailed(`${code}|${key}`); });
         return () => { active = false; };
     }, [fetching, key, code]); // eslint-disable-line react-hooks/exhaustive-deps
-    return { snapshot, loading: needed && !snapshot && failed !== `${code}|${key}` };
+    const waiting = needed && !snapshot && failed !== `${code}|${key}`;
+    const [late, setLate] = useState(false);
+    useEffect(() => {
+        setLate(false);
+        if (!waiting) return;
+        const timer = setTimeout(() => setLate(true), SNAPSHOT_WAIT_MS);
+        return () => clearTimeout(timer);
+    }, [waiting, code]);
+    return { snapshot, loading: waiting && !late };
 }

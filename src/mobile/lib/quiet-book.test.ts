@@ -130,12 +130,24 @@ it('盤中零股：送的是零股訂閱', async () => {
     expect(m.subscribe.mock.calls).toEqual([[STOCK, 'Tick', { oddLot: true }], [STOCK, 'BidAsk', { oddLot: true }]]);
 });
 
+it('重送一直沒有回應：10 秒後放手，不擋住別的商品的訂閱', async () => {
+    await look();
+    m.subscribe.mockImplementation((c: ContractBase) => (c.code === '2330' ? new Promise(() => undefined) : Promise.resolve({ success: true })));
+    await pass(30);
+    const other = { ...STOCK, code: '2317' } as ContractBase;
+    offs.push(own.retainQuote(other, 'Tick'));
+    await pass(15);
+    expect(m.subscribe).not.toHaveBeenCalledWith(other, 'Tick'); // 成交、五檔各等 10 秒
+    await pass(5);
+    expect(m.subscribe).toHaveBeenCalledWith(other, 'Tick');
+});
+
 it('離開後不再送；前一次還沒結束也不再送', async () => {
     const leave = await look();
     let done!: () => void;
     m.subscribe.mockImplementation(() => new Promise<void>(resolve => { done = resolve; }));
-    await pass(120);
-    expect(again()).toEqual(['Tick']); // 卡在佇列裡：不會越堆越多
+    await pass(35);
+    expect(again()).toEqual(['Tick']);
     leave();
     done();
     await pass(60);

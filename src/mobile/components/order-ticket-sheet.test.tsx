@@ -21,6 +21,7 @@ const h = vi.hoisted(() => {
         quote: undefined as unknown,
         oddQuote: undefined as unknown,
         snapshot: undefined as unknown,
+        snapshotLoading: false,
         live: true,
         route: { esun: false, broker: '永豐', simulation: true } as { esun: boolean; broker: string; simulation: boolean | undefined } | null,
         privMoney: false,
@@ -62,7 +63,7 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
     return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
 });
 // 面板重讀的市場快照：測試直接決定內容，不讀 API（何時重讀見 hooks/use-ticket-continuity.test.ts）
-vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: h.snapshot, loading: false }) }));
+vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: h.snapshot, loading: h.snapshotLoading }) }));
 vi.mock('../../lib/account-store', () => ({
     useAccounts: () => ({ accounts: [], selectedStock: h.selected.S, selectedFutures: h.selected.F, loaded: true, loadError: false }),
 }));
@@ -219,6 +220,7 @@ beforeEach(() => {
     h.quote = { tick: { close: '100' }, bidask: { bid_price: ['99.5'], ask_price: ['100.5'] } };
     h.oddQuote = { tick: { close: '100.5' }, bidask: { bid_price: ['100'], ask_price: ['101'] } };
     h.snapshot = undefined;
+    h.snapshotLoading = false;
     h.live = true;
     h.route = { esun: false, broker: '永豐', simulation: true };
     h.privMoney = false;
@@ -444,6 +446,40 @@ describe('OrderTicketSheet — 價格來源（B1）與試撮（B2）', () => {
         // 使用者動過價格：不再標示自動帶入的來源
         await typePrice('99');
         expect(byTestId('ticket-price-source')).toHaveLength(0);
+    });
+
+    it('正在取得最新價：價格欄留空並說明、不能預覽；點平盤就能預覽；讀不到時才帶參考價', async () => {
+        h.quote = undefined;
+        h.snapshotLoading = true;
+        await open({ code: '2330', action: 'Buy' });
+        expect(priceInput().props.value).toBe('');
+        expect(text(one('ticket-price-awaiting'))).toContain('正在取得最新價…');
+        expect(byTestId('ticket-price-source')).toHaveLength(0);
+        expect(preview().props.disabled).toBe(true);
+        h.snapshotLoading = false;
+        await rerender();
+        expect(priceInput().props.value).toBe('100');
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+        expect(text(one('ticket-price-source'))).toContain('沒有可用的成交與快照');
+        expect(preview().props.disabled).toBe(false);
+        h.snapshotLoading = true; // 重新連線後又在讀
+        await rerender();
+        expect(text(one('ticket-price-source'))).toContain('正在取得最新價');
+        expect(text(one('ticket-price-source'))).not.toContain('沒有可用的');
+    });
+
+    it('正在取得最新價時點平盤：可以預覽，之後不改掉', async () => {
+        h.quote = undefined;
+        h.snapshotLoading = true;
+        await open({ code: '2330', action: 'Buy' });
+        await click('平盤');
+        expect(priceInput().props.value).toBe('100');
+        expect(byTestId('ticket-price-awaiting')).toHaveLength(0);
+        expect(preview().props.disabled).toBe(false);
+        h.snapshotLoading = false;
+        h.snapshot = { code: '2330', close: 98 };
+        await rerender();
+        expect(priceInput().props.value).toBe('100');
     });
 
     it('does not upgrade the reference price after the user changed the price', async () => {

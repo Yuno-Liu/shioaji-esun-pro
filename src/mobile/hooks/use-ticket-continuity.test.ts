@@ -33,12 +33,15 @@ vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchT
 vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: vi.fn() }));
 vi.mock('../components/route-badge', () => ({ useOrderRoute: () => ({ esun: false, broker: '永豐', simulation: true }) }));
 
+import { isFeedHeld } from '../../lib/book-continuity';
 import { observeMarketSnapshots } from '../../lib/market-snapshot-store';
+import { subscribeQuote } from '../../lib/shioaji';
 import { RELEASE_GRACE_MS, retainContractQuotes } from '../../lib/quote-ownership';
 import { apiPost } from '../../lib/api';
 import { ensureStream, registerSubscription, unregisterSubscription } from '../../lib/stream';
 import type { TicketLot, TicketRequest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { SNAPSHOT_WAIT_MS } from './use-live-snapshot';
 import { useMobileTicket, type MobileTicket } from './use-mobile-ticket';
 
 function stock(code: string) {
@@ -125,10 +128,13 @@ it('離開 19 分鐘後回來：舊成交不當即時價，重讀快照後才帶
     await open();
     await wait(200);
     expect(m.snapshots).toHaveBeenCalledOnce();
-    expect(shown()).toEqual({ last: null, source: null, field: '98' }); // 還沒帶入：欄位是參考價，並標示
-    expect(t.priceSource).toBe('reference');
+    expect(shown()).toEqual({ last: null, source: null, field: '' }); // 不帶參考價：等快照時不能預覽
+    expect(t.priceAwaiting).toBe(true);
+    await act(async () => { t.stepPriceBy(1); }); // 步進也不拿參考價起算
+    expect(t.fields.priceText).toBe('');
     await act(async () => { answer([snap(105)]); });
     expect(shown()).toEqual({ last: 105, source: 'snapshot', field: '105' });
+    expect(t.priceAwaiting).toBe(false);
     tick('106');
     await wait(200);
     expect(shown()).toEqual({ last: 106, source: 'trade', field: '105' });
@@ -147,7 +153,8 @@ it('快照讀不到：成交停用，照樣可以自己輸入或用平盤；之�
     m.snapshots.mockRejectedValue(new Error('503'));
     await open();
     await wait(200);
-    expect(t.quote.last).toBeNull();
+    expect(shown()).toEqual({ last: null, source: null, field: '98' }); // 讀不到：改帶參考價並標示
+    expect([t.priceSource, t.priceAwaiting, t.snapshotLoading]).toEqual(['reference', false, false]);
     await act(async () => { t.pickPrice(98); });
     expect(t.priceStale).toBe(false);
     await act(async () => { t.setPriceText('97.5'); });
@@ -164,6 +171,7 @@ it('等快照時使用者已經輸入價格：快照到了也不蓋掉', async (
     await open();
     await wait(0);
     await act(async () => { t.setPriceText('97'); });
+    expect(t.priceAwaiting).toBe(false);
     await act(async () => { answer([snap(105)]); });
     expect(shown()).toEqual({ last: 105, source: 'snapshot', field: '97' });
 });
@@ -233,7 +241,100 @@ it('退訂後才晚到的成交也是舊的', async () => {
     tick('100');
     await wait(200);
     await open(); // 直接開面板：重新訂閱之前就不能帶入
-    expect(shown()).toEqual({ last: null, source: null, field: '98' });
+    expect(shown()).toEqual({ last: null, source: null, field: '' });
+});
+
+it('這個頁面從沒訂閱過的商品（別的裝置或上一次載入留下的訂閱）收到成交：不能帶入；自己訂閱後收到的才算', async () => {
+    tick('100');
+    await wait(200);
+    await open();
+    expect(shown()).toEqual({ last: null, source: null, field: '' });
+    await wait(200);
+    expect(shown()).toEqual({ last: null, source: null, field: '' });
+    tick('104');
+    await wait(200);
+    expect(shown()).toEqual({ last: 104, source: 'trade', field: '104' });
+});
+
+it('訂閱請求還在送時收到的成交算現在的', async () => {
+    let done!: (r: { success: boolean; message: string }) => void;
+    vi.mocked(subscribeQuote).mockImplementationOnce(() => new Promise(resolve => { done = resolve as typeof done; }));
+    offs.push(retainContractQuotes(stock(code)));
+    await wait(0);
+    tick('100');
+    await act(async () => { done({ success: true, message: '' }); });
+    await wait(200);
+    await open();
+    expect(shown()).toEqual({ last: 100, source: 'trade', field: '100' });
+});
+
+it('訂閱失敗的：離開後再回來，上次的快照不能帶入；看著時收到的成交照用', async () => {
+    vi.mocked(subscribeQuote).mockRejectedValue(new Error('429'));
+    try {
+        m.snapshots.mockImplementation(async () => [snap(100)]);
+        await open();
+        await wait(200);
+        expect(shown()).toEqual({ last: 100, source: 'snapshot', field: '100' });
+        await act(async () => { root!.unmount(); });
+        await pass(19);
+        m.snapshots.mockImplementation(() => new Promise(() => undefined));
+        await open(); // 重新訂閱之前的第一次畫面就不能用
+        expect(shown()).toEqual({ last: null, source: null, field: '' });
+        tick('101'); // 請求報錯但其實訂到了
+        await wait(200);
+        expect(shown()).toEqual({ last: 101, source: 'trade', field: '101' });
+    } finally {
+        vi.mocked(subscribeQuote).mockReset().mockResolvedValue({ success: true, message: '' } as never);
+    }
+});
+
+it('離開時訂閱請求還在送、之後才失敗：一樣記成退訂', async () => {
+    let fail!: (e: Error) => void;
+    vi.mocked(subscribeQuote).mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+    const off = retainContractQuotes(stock(code));
+    await wait(0);
+    off();
+    fail(new Error('503'));
+    await wait(RELEASE_GRACE_MS * 2);
+    expect(isFeedHeld(code, 'Tick', false)).toBe(false);
+});
+
+it('快照一直沒有回應：最多等 5 秒就改帶參考價並標示；之後才到的照樣補帶', async () => {
+    await comeBack();
+    let answer!: (list: Snapshot[]) => void;
+    m.snapshots.mockImplementation(() => new Promise(resolve => { answer = resolve; }));
+    await open();
+    await wait(SNAPSHOT_WAIT_MS - 1);
+    expect([t.fields.priceText, t.priceAwaiting]).toEqual(['', true]);
+    await wait(1);
+    expect([t.fields.priceText, t.priceSource, t.priceAwaiting]).toEqual(['98', 'reference', false]);
+    await act(async () => { answer([snap(105)]); });
+    expect(shown()).toEqual({ last: 105, source: 'snapshot', field: '105' });
+});
+
+it('重新連線後別的商品一直訂不到、每 5 秒重試：這檔已經接上，快照不再作廢', async () => {
+    await page();
+    const body = { security_type: 'STK', exchange: 'TSE', target_code: null, quote_type: 'Tick', intraday_odd: false };
+    registerSubscription({ ...body, code });
+    registerSubscription({ ...body, code: 'BAD' });
+    vi.mocked(apiPost).mockImplementation(async (_path, b) => ({ success: (b as { code?: string }).code !== 'BAD' }));
+    try {
+        await open();
+        FakeEventSource.last.onerror!();
+        await wait(5_000);
+        m.snapshots.mockReset().mockImplementation(async () => [snap(103)]);
+        await act(async () => { FakeEventSource.last.onopen!(); });
+        await wait(200);
+        const reads = m.snapshots.mock.calls.length;
+        const posts = vi.mocked(apiPost).mock.calls.length;
+        await wait(16_000);
+        expect(vi.mocked(apiPost).mock.calls.length).toBeGreaterThan(posts); // 重試還在跑
+        expect(m.snapshots).toHaveBeenCalledTimes(reads);
+        expect(t.quote.last).toBe(103);
+    } finally {
+        vi.mocked(apiPost).mockReset().mockResolvedValue({ success: true });
+        for (const c of [code, 'BAD']) unregisterSubscription(c, 'Tick', false);
+    }
 });
 
 it('盤中零股：離開後再回來，舊的零股成交不當零股價；新的到了才有', async () => {

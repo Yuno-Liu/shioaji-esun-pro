@@ -8,7 +8,7 @@ import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
 import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
-import { isFeedClosed, isOldFrame, markOldFrame, noteAllFeedsBroken, onFeedBreak } from './book-continuity';
+import { isFeedHeld, isOldFrame, markOldFrame, noteAllFeedsBroken, noteFeedReplayed, onFeedBreak } from './book-continuity';
 import { isTrialFrame } from './trial-frame';
 import {
     normalizeOrderEvent,
@@ -175,8 +175,11 @@ function breakFrames(code: string, type: 'Tick' | 'BidAsk', oddLot: boolean) {
     for (const f of fresh) markOldFrame(f!);
     emitQuote(code, oddLot);
 }
+/** 中斷後還沒重新訂閱成功的（registry key）；重試時已經成功過的不再換 epoch */
+let unreplayed = new Set<string>();
 function breakAllFrames() {
     noteAllFeedsBroken();
+    unreplayed = new Set(subscriptionRegistry.keys());
     for (const type of ['Tick', 'BidAsk'] as const) {
         for (const code of quotes.keys()) breakFrames(code, type, false);
         for (const code of oddQuotes.keys()) breakFrames(code, type, true);
@@ -222,8 +225,8 @@ function setStatus(s: StreamStatus) {
 
 function handleTick(raw: string) {
     const tick = JSON.parse(raw) as SseTick;
-    // Fork：退訂後才晚到的，之後不會再更新
-    const late = isFeedClosed(tick.code, 'Tick', !!tick.intraday_odd);
+    // Fork：這個頁面沒有在訂閱的（退訂後才晚到、別處的訂閱），之後不保證會更新
+    const late = !isFeedHeld(tick.code, 'Tick', !!tick.intraday_odd);
     if (late) markOldFrame(tick);
     if (tick.intraday_odd) {
         // 零股：獨立 store、不進 onAnyTick（成交明細／整股觸價只看整股）
@@ -424,8 +427,8 @@ function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): Quote
 
 function handleBidAsk(raw: string) {
     const bidask = JSON.parse(raw) as SseBidAsk;
-    // Fork：退訂後才晚到的，之後不會再更新
-    const late = isFeedClosed(bidask.code, 'BidAsk', !!bidask.intraday_odd);
+    // Fork：同 handleTick
+    const late = !isFeedHeld(bidask.code, 'BidAsk', !!bidask.intraday_odd);
     if (late) markOldFrame(bidask);
     if (bidask.intraday_odd) {
         oddQuotes.set(bidask.code, nextBidAskState(oddQuotes.get(bidask.code), bidask));
@@ -877,8 +880,7 @@ function replay(onlyCapabilities: boolean): Promise<void> {
     });
     return replaying;
 }
-// Fork：送完才算接上，這之前讀的快照可能漏掉成交（lib/book-continuity）
-function resubscribeAll(): Promise<void> { return replay(false).finally(noteAllFeedsBroken); }
+function resubscribeAll(): Promise<void> { return replay(false); }
 /** 測試用：直接跑一次重播（不經 SSE 重連） */
 export function replayRegisteredSubscriptionsForTest(): Promise<void> { return replay(false); }
 function resubscribeCapabilities(): Promise<void> {
@@ -897,6 +899,7 @@ async function replayOnce(onlyCapabilities = false) {
                 if (usTickLocks.has(key)) { failed = true; continue; }
                 await replayUsTick(key, post);
             } else await post('subscribe', body);
+            if (unreplayed.delete(key)) noteFeedReplayed(body); // Fork：重新訂閱成功才算接上（lib/book-continuity）
         } catch {
             failed = true;
         }
