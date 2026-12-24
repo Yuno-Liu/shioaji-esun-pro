@@ -827,6 +827,18 @@ export const summaryRow = style({
     color: vars.color.foreground,
 });
 
+export const summaryText = style({ flex: '1 1 auto', minWidth: 0 });
+
+/** 持倉列右側的平倉鍵；多筆時換行 */
+export const summaryActions = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: SPACE.s2,
+    marginLeft: SPACE.s2,
+    minWidth: 0,
+});
+
 export const summaryMuted = style({
     color: vars.color.mutedForeground,
 });
