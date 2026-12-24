@@ -10,6 +10,7 @@ import type { AppNotice } from '../../lib/trade';
 const h = vi.hoisted(() => ({
     notice: null as ((n: AppNotice) => void) | null,
     reveal: (s: string): string => s,
+    navigate: vi.fn(),
 }));
 
 vi.mock('../../lib/trade', () => ({
@@ -18,11 +19,13 @@ vi.mock('../../lib/trade', () => ({
         return () => { h.notice = null; };
     },
 }));
+vi.mock('../lib/hash-router', () => ({ navigate: h.navigate }));
 vi.mock('../../lib/stream', () => ({ onOrderEvent: () => () => undefined }));
 vi.mock('../../lib/order-report', () => ({ describeOrderReport: () => ({ kind: 'info', title: '', lines: [] }) }));
 vi.mock('../lib/reveal-compat', () => ({ useRevealTextCompat: () => (s: string) => h.reveal(s) }));
 
 import { closeAwayView, getAwayView } from '../lib/away-notice';
+import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
 import { registerSheet, resetSheetStackForTest } from '../lib/sheet-stack';
 import { setMotionClockForTest } from '../motion/spring';
 import * as styles from '../styles/toast.css';
@@ -481,5 +484,45 @@ describe('材質：同畫面模糊層 ≤ 3（§0.2 第 13 項、§4.6）', () =
         await notify('err', UNKNOWN);
         await notify('info', 'B');
         expect(toasts().map(t => t.props['data-front'])).toEqual(['false', 'true', 'false']);
+    });
+});
+
+describe('到價提醒', () => {
+    const item = (code: string) => ({ code, name: `名稱 ${code}`, text: '漲到 600 以上，成交 601' });
+    const send = async (...codes: string[]) => {
+        await act(async () => { h.notice!({ kind: 'info', title: '到價提醒', body: '第一行\n第二行', alerts: codes.map(item) } as AppNotice); });
+    };
+    const button = () => view!.root.findAll(n => n.props['data-testid'] === 'toast-view-alerts' && typeof n.type === 'string');
+    beforeEach(() => h.navigate.mockClear());
+    afterEach(() => closePriceAlerts());
+
+    it('一檔：點通知或「看行情」只開那一檔的交易頁', async () => {
+        await mount();
+        await send('2330', '2330');
+        expect(text(button()[0]!)).toBe('看行情');
+        await act(async () => { button()[0]!.props.onClick({ stopPropagation() {} }); });
+        expect(h.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2330' });
+        expect(toasts()).toHaveLength(0);
+        await send('2317');
+        await act(async () => { toasts()[0]!.props.onClick({ stopPropagation() {}, preventDefault() {} }); });
+        expect(h.navigate).toHaveBeenLastCalledWith({ name: 'trade', code: '2317' });
+        expect(getAlertSheetView()).toBeNull();
+    });
+    it('好幾檔：打開提醒清單', async () => {
+        await mount();
+        await send('2330', '2317');
+        await act(async () => { button()[0]!.props.onClick({ stopPropagation() {} }); });
+        expect(getAlertSheetView()).toEqual({ code: null });
+        expect(h.navigate).not.toHaveBeenCalled();
+    });
+    it('有面板開著（可能正在填單）：點了只展開，不換頁', async () => {
+        registerSheet({ layer: 'sheet', getPanel: () => null, isDismissible: () => true, requestClose: () => undefined });
+        await mount();
+        await send('2330');
+        expect(host().props['data-anchor']).toBe('top');
+        expect(button()).toHaveLength(0);
+        await act(async () => { toasts()[0]!.props.onClick({ stopPropagation() {}, preventDefault() {} }); });
+        expect(host().props['data-expanded']).toBe('true');
+        expect(h.navigate).not.toHaveBeenCalled();
     });
 });

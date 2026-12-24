@@ -3,6 +3,7 @@
 // 對外介面固定：無 props 的 DeviceSettingsSection（由 routes/account-page.tsx 掛在「顯示」之後）。
 // - 成交音效：開關沿用 src/lib/sounds.ts 的 soundEnabled／setSoundEnabled（'sj-pro-sound'，與桌面同一瀏覽器共用）；
 //   打開開關（使用者手勢內）時順便解鎖 iOS 的 AudioContext；「試聽」播放同音色的成交提示音。
+// - 到價提醒音效：lib/mobile-device-settings 的 alertSound（預設開），和成交音效分開；同樣在點擊內解鎖。
 // - 語音播報：hooks/use-voice-broadcast（桌面同一套設定的「成交／委託」）；lib/voice 在本區塊掛載時下載，
 //   點開關與試聽才能在同一次手勢內解鎖 iOS 的語音。
 // - 震動：選配（lib/mobile-device-settings）；瀏覽器沒有 navigator.vibrate（iOS Safari）時停用並說明。
@@ -15,7 +16,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { setSoundEnabled, soundEnabled } from '../../../lib/sounds';
 import { loadVoice, setVoiceEnabled, useVoiceEnabled } from '../../hooks/use-voice-broadcast';
-import { playFillSound, unlockFillAudio } from '../../lib/fill-audio';
+import { playAlertSound, playFillSound, unlockFillAudio } from '../../lib/fill-audio';
 import { setMobileDeviceSettings, useMobileDeviceSettings, vibrationSupported, wakeLockSupported } from '../../lib/mobile-device-settings';
 import { isIOSWebKit, setMobileUiSettings, useMobileUiSettings } from '../../lib/ui-settings';
 import { useWakeLockStatus, type WakeLockStatus } from '../../lib/wake-lock';
@@ -135,6 +136,31 @@ export function DeviceSettingsSection() {
                     試聽
                 </button>
                 <Switch checked={sound} onChange={toggleSound} label='成交音效' testId='device-sound' />
+            </SettingRow>
+            <SettingRow
+                label='到價提醒音效'
+                hint='到價時連續三聲短音，和成交音效不同。只在 App 開著並停留在畫面上時有效；iPhone 需先觸控畫面一次，靜音模式下不響。'
+                testId='device-alert-sound-row'
+            >
+                <button
+                    type='button'
+                    className={styles.smallButton}
+                    disabled={!device.alertSound}
+                    onClick={() => { unlockFillAudio(true); playAlertSound(); }}
+                    aria-label='試聽到價提醒音效'
+                    data-testid='device-alert-sound-preview'
+                >
+                    試聽
+                </button>
+                <Switch
+                    checked={device.alertSound}
+                    onChange={(next) => {
+                        setMobileDeviceSettings({ alertSound: next });
+                        if (next) unlockFillAudio(true);
+                    }}
+                    label='到價提醒音效'
+                    testId='device-alert-sound'
+                />
             </SettingRow>
             <VoiceRow />
             <SettingRow

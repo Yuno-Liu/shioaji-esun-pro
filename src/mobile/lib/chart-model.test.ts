@@ -24,6 +24,7 @@ import {
     priceLinesKey,
     referenceLines,
     workingOrderLines,
+    alertLines,
 } from './chart-model';
 
 interface TradeOpts {
@@ -143,6 +144,14 @@ describe('workingOrderLines', () => {
 
     it('零股委託的數量標「股」', () => {
         expect(workingOrderLines('2330', [trade({ lot: 'IntradayOdd', qty: 300 })])[0]!.label).toBe('買 300股 @1,080');
+    });
+});
+
+describe('alertLines', () => {
+    it('只畫這一檔還在等的價格提醒；沒有 tradeId，不能點', () => {
+        const a = (id: string, over = {}) => ({ id, code: '2330', kind: 'above' as const, level: 600, state: 'active' as const, ...over });
+        expect(alertLines('2330', [a('1'), a('2', { code: '2317' }), a('3', { state: 'fired' }), a('4', { kind: 'change', level: 3 })]))
+            .toEqual([{ key: 'alert:1', price: 600, kind: 'alert', label: '提醒 600' }]);
     });
 });
 

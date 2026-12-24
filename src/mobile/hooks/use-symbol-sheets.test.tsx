@@ -10,6 +10,7 @@ vi.mock('../lib/batch-exit-auth', () => ({ isBatchExitActive: () => m.batch }));
 import { getCondWizardRequest, openCondWizard, resetCondLinkForTest } from '../components/cond/cond-link';
 import type { MobileRoute } from '../lib/hash-router';
 import { getMobileUi, openOrderAction, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
+import { closePriceAlerts, getAlertSheetView, openPriceAlerts } from '../lib/price-alert-link';
 import { useCloseSheetsOnSymbolChange } from './use-symbol-sheets';
 
 function Host({ route }: { route: MobileRoute }) {
@@ -26,9 +27,10 @@ const openAll = () => {
     openTicket({ code: '2330' });
     openOrderAction('t1');
     openCondWizard({ problem: null });
+    openPriceAlerts('2330');
     m.resolve.mockClear();
 };
-const opened = () => [getMobileUi().ticket, getMobileUi().orderAction, getCondWizardRequest()].filter(Boolean).length;
+const opened = () => [getMobileUi().ticket, getMobileUi().orderAction, getCondWizardRequest(), getAlertSheetView()].filter(Boolean).length;
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -36,6 +38,7 @@ beforeEach(() => {
     m.batch = false;
     resetMobileUiForTest();
     resetCondLinkForTest();
+    closePriceAlerts();
 });
 afterEach(async () => {
     await act(async () => view?.unmount());
@@ -51,7 +54,7 @@ describe('屬於某一檔商品的面板', () => {
     ] as [string, MobileRoute, MobileRoute][])('%s：全部關掉，待確認的委託只會取消', async (_name, from, to) => {
         await go(from);
         openAll();
-        expect(opened()).toBe(3);
+        expect(opened()).toBe(4);
         await go(to);
         expect(opened()).toBe(0);
         expect(m.resolve).toHaveBeenCalled();
@@ -62,11 +65,11 @@ describe('屬於某一檔商品的面板', () => {
         await go(trade('2330'));
         openAll();
         await go(trade('2330'));
-        expect(opened()).toBe(3);
+        expect(opened()).toBe(4);
         await go({ name: 'orders' });
         openAll();
         await go({ name: 'positions' });
-        expect(opened()).toBe(3);
+        expect(opened()).toBe(4);
         expect(m.resolve).not.toHaveBeenCalled();
     });
 

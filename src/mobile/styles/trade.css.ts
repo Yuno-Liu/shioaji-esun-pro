@@ -68,6 +68,11 @@ export const watchStar = style({
     marginRight: `calc(-1 * ${SPACE.s4})`,
 });
 
+/** 標頭右欄：☆ 在上、到價提醒的鈴在下（疊成一欄，不多佔寬度，360px 寬的名稱與價格不受影響） */
+export const headSide = style({ display: 'flex', flexDirection: 'column' });
+/** 鈴的外框：同 ☆ 往右伸進內距；往下伸進標頭的間距，少佔高度 */
+export const alertBell = style({ display: 'flex', marginRight: `calc(-1 * ${SPACE.s4})`, marginBottom: `calc(-1 * ${SPACE.s2})` });
+
 globalStyle(`${watchStar} [aria-pressed="true"] svg`, { fill: 'currentColor' });
 
 export const titleRow = style({

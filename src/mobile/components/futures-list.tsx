@@ -29,6 +29,7 @@ import type { Snapshot } from '../../lib/types/market';
 import { FUTURES_LISTS, loadFuturesLists, msToTaipeiMidnight, peekFuturesLists, taipeiDate, type FuturesListId, type FuturesLists, type FuturesRow } from '../lib/futures-lists';
 import { openTicket } from '../lib/mobile-store';
 import { rememberSymbolList } from '../lib/symbol-list';
+import { openPriceAlerts } from '../lib/price-alert-link';
 import { fill, focusRing, pressable } from '../styles/primitives.css';
 import * as sortStyles from '../styles/watch-sort.css';
 import * as styles from '../styles/watchlist.css';
@@ -184,6 +185,7 @@ function FuturesActionsSheet({ row, onClose, onOpen, onTicket }: {
                 <div className={styles.actionSheet}>
                     <GroupedSection>
                         <ListRow title='開啟交易頁' chevron onClick={() => { onClose(); onOpen(code); }} testId='futures-action-open' />
+                        <ListRow title='到價提醒…' onClick={() => { onClose(); openPriceAlerts(code); }} testId='futures-action-alert' />
                         <ListRow
                             title='買進…'
                             leading={<span className={`${styles.sideBadge} ${fill.up.strong}`}>買</span>}

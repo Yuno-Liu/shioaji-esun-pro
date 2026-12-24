@@ -40,6 +40,7 @@ vi.mock('../lib/working-order-quantity', () => ({ remainingWorkingOrderQuantity:
 vi.mock('./components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => createElement('div', { 'data-testid': 'mock-toast-host' }) }));
 vi.mock('./components/away-summary-host', () => ({ AwaySummaryHost: () => createElement('div', { 'data-testid': 'mock-away-host' }) }));
+vi.mock('./components/price-alert-host', () => ({ PriceAlertHost: () => null }));
 vi.mock('./components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => createElement('div', { 'data-testid': 'mock-confirm-sheet' }) }));
 // 根層玉山環境切換面板（EnvSwitchOverlay）以標記節點呈現開啟狀態與可否關閉；其他面板不渲染
 vi.mock('./components/bottom-sheet', async () => {

@@ -26,8 +26,8 @@
 // 不改寫路由。切換商品面板與 ☆ 共用。
 // 交易狀態（委託、持倉）只由葉節點訂閱：圖上的線、五檔的委託標記、持倉摘要（稽核 P2）；持倉市價重估不重繪標頭、五檔與圖表。
 
-import { ChevronDown, Star } from 'lucide-react';
 import { memo, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
+import { BellPlus, BellRing, ChevronDown, Star } from 'lucide-react';
 import { flushSync } from 'react-dom';
 import { useSessionValues } from '../../hooks/use-session-values';
 import { contractMarket } from '../../lib/contract-market';
@@ -51,6 +51,7 @@ import { loadIndexOverview } from '../components/market/load-index-overview';
 import { loadPositionCloseSheet } from '../components/load-position-close-sheet';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
 import { ChartPeriodRow } from '../components/chart-period-row';
+import { tradableContract } from '../components/quote-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
 import { CondTradeEntry } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
@@ -72,12 +73,14 @@ import { TradeSwitchSheet } from '../components/trade-switch-sheet';
 import { WATCH_INDICES } from '../components/watch-index-strip';
 import { sameTrade, usePacedQuote } from '../hooks/use-paced-quote';
 import { useSymbolNav, WatchlistFallback } from '../hooks/use-symbol-nav';
-import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
+import { alertLines, chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
 import { DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
 import { formatRoute, navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket, setCurrentCode } from '../lib/mobile-store';
 import { displayCode, isUsKey, isValidProductKey } from '../lib/product-key';
+import { openPriceAlerts } from '../lib/price-alert-link';
+import { useAlerts } from '../lib/price-alerts';
 import { changeAbsText } from '../lib/chart-readout';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
@@ -428,6 +431,24 @@ function WatchStar({ contract }: { contract: ContractInfo | undefined }) {
     );
 }
 
+/** 標頭的鈴：設定到價提醒（只通知，不下單）。這一檔有提醒時換成響鈴圖示；指數與組合商品沒有 */
+function AlertBell({ contract }: { contract: ContractInfo | undefined }) {
+    const alerts = useAlerts();
+    if (contract && !tradableContract(contract)) return null;
+    const count = contract ? alerts.filter(a => a.state === 'active' && a.code === contract.code).length : 0;
+    return (
+        <span className={styles.alertBell}>
+            <IconButton
+                ariaLabel={`到價提醒${count > 0 ? `，${count} 則提醒中` : ''}`}
+                icon={count > 0 ? BellRing : BellPlus}
+                disabled={!contract}
+                onClick={() => { if (contract) openPriceAlerts(contract.code); }}
+                testId='trade-alert-bell'
+            />
+        </span>
+    );
+}
+
 /** 商品資料還沒到：沒有參考價與漲跌停 */
 const NO_CONTRACT: Parameters<typeof useSessionValues>[0] = { security_type: 'IND', update_date: '', limit_up: 0, limit_down: 0, reference: 0 };
 
@@ -525,7 +546,10 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
                         )}
                     </div>
                 </div>
-                <WatchStar contract={contract} />
+                <div className={styles.headSide}>
+                    <WatchStar contract={contract} />
+                    <AlertBell contract={contract} />
+                </div>
             </div>
             <div ref={sentinelRef} className={styles.sentinel} aria-hidden='true' />
             {compact.available && (
@@ -597,7 +621,8 @@ const MemoDepthLadder = memo(DepthLadder);
 /** 圖上的水平線（委託、成本、漲跌停、參考價）：線的內容（priceLinesKey）沒變時沿用同一個陣列 */
 function TradeChartWithLines({ code, contract, period, onPeriodChange }: { code: string; contract: ContractInfo; period: ChartPeriod; onPeriodChange: (p: ChartPeriod) => void }) {
     const { trades, positions } = useTradingState();
-    const lines = useMemo(() => chartPriceLines({ contract, trades, positions }), [contract, trades, positions]);
+    const alerts = useAlerts();
+    const lines = useMemo(() => [...chartPriceLines({ contract, trades, positions }), ...alertLines(contract.code, alerts)], [contract, trades, positions, alerts]);
     const linesKey = priceLinesKey(lines);
     // 只依內容 key 換陣列：持倉市價重估時成本線不變，圖表不必重繪
     const stableLines = useMemo(() => lines, [linesKey]); // eslint-disable-line react-hooks/exhaustive-deps

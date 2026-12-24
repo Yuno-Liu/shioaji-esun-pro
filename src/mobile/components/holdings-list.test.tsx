@@ -264,7 +264,7 @@ describe('HoldingsList', () => {
         expect(sheet().props.open).toBe(true);
         expect(sheet().props.title).toBe('2330 台積電');
         const rows = sheet().findAll(n => typeof n.type === 'string' && String(n.props['data-testid'] ?? '').startsWith('holding-action-'));
-        expect(rows.map(r => r.props['data-testid'])).toEqual(['holding-action-open', 'holding-action-buy', 'holding-action-sell']);
+        expect(rows.map(r => r.props['data-testid'])).toEqual(['holding-action-open', 'holding-action-alert', 'holding-action-buy', 'holding-action-sell']);
         expect(textOf(sheet())).not.toMatch(/移除|上移|下移|移到最上/);
         const btnIn = (id: string) => all(id)[0]!.findAll(n => n.type === 'button')[0]!;
         await act(async () => { btnIn('holding-action-buy').props.onClick(); });

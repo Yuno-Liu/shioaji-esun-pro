@@ -141,6 +141,7 @@ import * as segmentedStyles from '../ui/segmented.css';
 import * as tradeInfoStyles from '../styles/trade-info.css';
 import { card as groupedCard } from '../ui/grouped.css';
 import { ShellSlot, ShellSlotsContext } from '../ui/shell-slots';
+import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
 import { dayTradeText, deliveryMonthText, listsWithContract, positionSummaries, watchStarBlocked, watchStarLabel, scrolledPast, sessionText, statKeys, summaryUsesStockUnits, TradePage, workingOrderCount } from './trade-page';
 
 const stock = {
@@ -1507,6 +1508,9 @@ describe('TradePage 自選 ☆', () => {
         expect(cell.props.className).toBe(tradeStyles.watchStar);
         let top = cell.parent!;
         while (typeof top.type !== 'string') top = top.parent!;
+        // ☆ 與鈴疊成一欄，在標頭上半的右側
+        expect(top.props.className).toBe(tradeStyles.headSide);
+        top = top.parent!;
         expect(top.props.className).toBe(tradeStyles.headTop);
         const main = top.findAll(n => n.props.className === tradeStyles.headMain);
         expect(main).toHaveLength(1);
@@ -1806,5 +1810,22 @@ describe('加權、櫃買的交易頁', () => {
         await settle();
         expect(count('trade-panel-row')).toBe(1);
         expect(count('index-panel-stub')).toBe(0);
+    });
+});
+
+describe('標頭的到價提醒鈴', () => {
+    it('打開這一檔的提醒面板，不開下單面板；指數沒有鈴', async () => {
+        m.useContract.mockReturnValue(stock);
+        await render();
+        const bell = () => view!.root.findAll(n => n.props['data-testid'] === 'trade-alert-bell' && typeof n.type === 'string');
+        expect(bell()[0]!.props['aria-label']).toBe('到價提醒');
+        await act(async () => { bell()[0]!.props.onClick(); });
+        expect(getAlertSheetView()).toEqual({ code: '2330' });
+        expect(m.openTicket).not.toHaveBeenCalled();
+        closePriceAlerts();
+        m.useContract.mockReturnValue({ ...stock, security_type: 'IND' });
+        await act(async () => { view!.unmount(); });
+        await render();
+        expect(bell()).toHaveLength(0);
     });
 });

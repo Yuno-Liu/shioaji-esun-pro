@@ -45,6 +45,10 @@ export const loadNoticeCenterSheet = () => import('../components/notice-center-s
 export const loadWatchIndexPanel = () => import('../components/watch-index-panel');
 /** 離開期間的委託清單與明細（點離開期間的通知才載入） */
 export const loadAwaySheet = () => import('../components/away-summary-sheet');
+/** 到價提醒的監看：有還沒通知的提醒才載入 */
+export const loadPriceAlertWatch = () => import('./price-alert-watch');
+/** 到價提醒面板（交易頁的鈴、清單長按、通知中心打開時才載入） */
+export const loadPriceAlertSheet = () => import('../components/price-alert-sheet');
 /** 條件單的背景讀取（待處理數字）：這個瀏覽器連上過條件單伺服器才載入並啟動 */
 export const loadCondWatch = () => import('../components/cond/cond-watch');
 /** 設定條件單面板（交易頁、持倉頁、條件單清單開啟時才載入） */

@@ -112,6 +112,7 @@ import { loadFuturesList, loadHoldingsList, loadRankingList, loadSearchSheet, lo
 import type { FuturesListId } from '../lib/futures-lists';
 import { navigate } from '../lib/hash-router';
 import { notifyUnsupportedProduct, openTicket } from '../lib/mobile-store';
+import { openPriceAlerts } from '../lib/price-alert-link';
 import { displayCode, isValidProductKey, rowKeyOf, suggestionKey } from '../lib/product-key';
 import { usePunishedCodes } from '../lib/regulatory-punish';
 import { dropSourceSymbolList, noteWatchOrder, rememberSymbolList, type SymbolEntry } from '../lib/symbol-list';
@@ -398,6 +399,7 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
                             {expired && <InlineNote tone='info' testId='watch-action-expired'>查無這個商品（已到期或下市），只能移除或調整順序。</InlineNote>}
                             {!expired && <GroupedSection>
                                 <ListRow title='開啟交易頁' chevron onClick={() => { onOpen(code); onClose(); }} testId='watch-action-open' />
+                                {tradable && <ListRow title='到價提醒…' disabled={busy} onClick={() => { onClose(); openPriceAlerts(code); }} testId='watch-action-alert' />}
                                 {tradable && (
                                     <ListRow
                                         title='買進…'

@@ -211,6 +211,7 @@ const LINE_STYLE: Record<PriceLineSpec['kind'], { lineStyle: LineStyle; lineWidt
     'limit-up': { lineStyle: LineStyle.Dashed, lineWidth: 1 },
     'limit-down': { lineStyle: LineStyle.Dashed, lineWidth: 1 },
     reference: { lineStyle: LineStyle.Solid, lineWidth: 1 },
+    alert: { lineStyle: LineStyle.SparseDotted, lineWidth: 1 },
 };
 
 function lineColor(kind: PriceLineSpec['kind'], c: ChartColors): string {
@@ -224,6 +225,7 @@ function lineColor(kind: PriceLineSpec['kind'], c: ChartColors): string {
         case 'cost':
             return c.crosshair;
         case 'reference':
+        case 'alert':
             return c.text;
     }
 }

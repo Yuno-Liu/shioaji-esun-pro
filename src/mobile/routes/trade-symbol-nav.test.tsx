@@ -51,6 +51,7 @@ vi.mock('./load-us-trade-view', async () => {
 });
 
 import { closeCondWizard, openCondWizard, resetCondLinkForTest } from '../components/cond/cond-link';
+import { closePriceAlerts, openPriceAlerts } from '../lib/price-alert-link';
 import { SYMBOL_STEP_MS } from '../hooks/use-symbol-nav';
 import { navigate, useHashRoute } from '../lib/hash-router';
 import { closeTicket, getMobileUi, openOrderAction, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
@@ -190,6 +191,9 @@ describe('上一檔／下一檔', () => {
         openCondWizard({ problem: null });
         await still();
         closeCondWizard();
+        openPriceAlerts('2330');
+        await still();
+        closePriceAlerts();
         m.confirm = {};
         await still();
         m.confirm = null;
