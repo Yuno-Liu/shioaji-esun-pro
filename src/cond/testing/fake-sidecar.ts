@@ -66,6 +66,8 @@ export class FakeSidecar {
     /** 在回應前同步執行，用來製造競態 */
     onRequest: (path: string, body: Json) => void = () => undefined;
     held = 0;
+    /** 回應前再等一下（用測試時鐘製造回得慢的端點） */
+    delay: (path: string) => Promise<void> | undefined = () => undefined;
 
     private readonly holds = new Map<string, { promise: Promise<void>; release: () => void }>();
     private readonly streams = new Set<ServerResponse>();
@@ -203,6 +205,7 @@ export class FakeSidecar {
             await hold.promise;
             this.held -= 1;
         }
+        await this.delay(path);
         const json = (value: unknown, status = 200) => {
             const out = JSON.stringify(value);
             res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(out) });

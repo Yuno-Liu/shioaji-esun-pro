@@ -49,6 +49,8 @@ const REPORT_SETTLE_MS = 300;
 const FILL_SETTLE_MS = 1_300;
 /** 庫存查詢的最短間隔；出場送單前的讀取除外 */
 const POSITIONS_GAP_MS = 1_500;
+/** 庫存讀取超過這麼久算慢：不再擋住下一次讀取，期間有成交的內容也不採用 */
+const POSITIONS_SLOW_MS = 2_000;
 /** 出場送單前最多等庫存這麼久；之後用當天最近一次的，不耽擱停損 */
 const EXIT_POSITIONS_WAIT_MS = 3_000;
 /** 建立條件與查詢可賣數量時最多等這麼久（頁面的讀取逾時是 8 秒） */
@@ -81,11 +83,16 @@ export const positionOf = ({ env, account, contract, action }: Pick<Plan, 'env' 
 class SharedRead<T> {
     private running: Promise<T> | null = null;
     private next: Promise<T> | null = null;
-    constructor(private readonly read: () => Promise<T>) {}
+    private startedAt = -Infinity;
+    /** stuck：進行中的那次超過這麼久還沒回來，就不再等它，另開一次 */
+    constructor(private readonly read: () => Promise<T>, private readonly stuck?: { clock: Clock; ms: number }) {}
 
     request(): Promise<T> {
         if (!this.running) return this.begin();
-        this.next ??= this.running.then(() => undefined, () => undefined).then(() => {
+        const ended = this.running.then(() => undefined, () => undefined);
+        const { stuck } = this;
+        const free = stuck ? Promise.race([ended, sleep(stuck.clock, this.startedAt + stuck.ms - stuck.clock.now())]) : ended;
+        this.next ??= free.then(() => {
             this.next = null;
             return this.begin();
         });
@@ -93,6 +100,7 @@ class SharedRead<T> {
     }
 
     private begin(): Promise<T> {
+        this.startedAt = this.stuck?.clock.now() ?? -Infinity;
         const current = this.read();
         this.running = current;
         const clear = () => { if (this.running === current) this.running = null; };
@@ -151,7 +159,7 @@ export class Engine {
     /** 還沒反映在庫存裡的成交回報：`帳戶|商品|買賣` 與時間 */
     private readonly dealtAt = new Map<string, number>();
     private readonly orderReads = new SharedRead(() => this.readOrders(false));
-    private readonly positionReads = new SharedRead(() => this.readPositions());
+    private readonly positionReads: SharedRead<PositionSnapshot[]>;
     private infoReading: Promise<void> | null = null;
 
     constructor(private readonly options: EngineOptions) {
@@ -160,6 +168,7 @@ export class Engine {
         this.clock = options.clock;
         this.log = options.log;
         this.http = new HttpClient(options.clock);
+        this.positionReads = new SharedRead(() => this.readPositions(), { clock: options.clock, ms: POSITIONS_SLOW_MS });
         this.client = new SidecarClient(this.http, options.config.sidecarUrl, options.config.send, options.clock);
         this.facts = new FactsStore(this.client, options.clock);
     }
@@ -237,8 +246,8 @@ export class Engine {
                 await this.refreshInfo();
                 if (!this.info) throw new Error('info');
                 await this.refreshAccounts();
-                // 庫存讀不到時核心會改為先問，不必因此停止監看
-                await Promise.all([this.orderReads.request(), this.positionReads.request().catch(() => undefined)]);
+                // 庫存讀不到或很慢時不必因此停止監看；晚到的照樣併入
+                await Promise.all([this.orderReads.request(), this.within(POSITIONS_SLOW_MS, this.positionReads.request()).catch(() => undefined)]);
                 break;
             } catch {
                 this.log.warn('sidecarNotReady', { retryMs: delay });
@@ -458,22 +467,32 @@ export class Engine {
         if (keys.length) this.positionsAt = startedAt;
         const lists = await Promise.all(keys.map(key => this.client.positions(this.accounts.get(key)!)));
         if (this.stopped || this.env !== env) throw new Error('env');
+        const last = this.lastPositions;
+        // 較晚開始的那次已經先回來
+        if (last?.env === env && last.startedAt > startedAt && keys.every(key => last.rows.has(key))) return this.applyPositions(env, last.startedAt, last.rows);
+        const slow = this.clock.now() - startedAt > POSITIONS_SLOW_MS;
         const rows = new Map(keys.map((key, i) => [key, lists[i]!]));
         this.lastPositions = { env, startedAt, rows };
-        return this.applyPositions(env, startedAt, rows);
+        return this.applyPositions(env, startedAt, rows, slow);
     }
 
-    private applyPositions(env: Env, startedAt: number, rows: Map<string, StockPosition[]>): PositionSnapshot[] {
+    private applyPositions(env: Env, startedAt: number, rows: Map<string, StockPosition[]>, slow = false): PositionSnapshot[] {
         const now = this.clock.now();
         const interested = this.interestedPositions();
         const snapshots = [...rows].flatMap(([key, list]) => {
             const mapped = mapPositions(list, key, env, interested, startedAt, now);
             if (mapped.unreadable.length && this.every(`unreadable|${key}`, ROTATE_CHECK_MS, now)) this.log.warn('positionUnreadable', { codes: mapped.unreadable.join(',') });
             return mapped.snapshots;
-        }).filter(s => this.believable(s, startedAt));
+        }).filter(s => !(slow && this.dealtSince(s.position, startedAt)) && this.believable(s, startedAt));
         for (const [id, at] of this.dealtAt) if (at + ZERO_RECHECK_MS < startedAt) this.dealtAt.delete(id);
         if (snapshots.length) this.host.step({ type: 'positions', now, snapshots });
         return snapshots;
+    }
+
+    /** 讀了很久而且途中有成交：不知道內容是成交前還是成交後，沿用上一份並扣除成交，等下一次讀取 */
+    private dealtSince({ accountKey, code, env, cond, exitSide }: PositionKey, startedAt: number): boolean {
+        return this.held.has(keyOf({ env, accountKey, code, cond, exitSide }))
+            && (['Buy', 'Sell'] as const).some(side => (this.dealtAt.get(`${accountKey}|${code}|${side}`) ?? -Infinity) >= startedAt);
     }
 
     /** 上一份大於 0、這次突然是 0 而且沒有成交回報：可能只是短暫漏列，再讀一次仍是 0 才相信 */
@@ -536,6 +555,7 @@ export class Engine {
      */
     async portfolioFor(positions: PositionKey[], { exact = false, holdings = true } = {}): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
         const added = positions.map(p => { const id = randomUUID(); this.requested.set(id, p); return id; });
+        let listedAt = Infinity;
         try {
             const read = async () => {
                 const first = await (exact ? this.positionReads.request() : this.recentPositions());
@@ -544,9 +564,11 @@ export class Engine {
                 return this.positionReads.request();
             };
             const wait = exact ? EXIT_POSITIONS_WAIT_MS : QUERY_POSITIONS_WAIT_MS;
-            const [orders, held] = await Promise.allSettled([this.orderReads.request(), holdings ? this.within(wait, read()) : []]);
+            const [orders, held] = await Promise.allSettled([this.orderReads.request().then(rows => { listedAt = this.clock.now(); return rows; }), holdings ? this.within(wait, read()) : []]);
+            // 等庫存的期間可能有新的委託：重讀清單，不可拿較舊的蓋掉。重讀失敗時核心用手上最新的一份
+            const late = exact && this.clock.now() - listedAt > REPORT_SETTLE_MS;
             return {
-                orders: orders.status === 'fulfilled' ? orders.value : null,
+                orders: late ? await this.orderReads.request().catch(() => null) : orders.status === 'fulfilled' ? orders.value : null,
                 positions: held.status === 'fulfilled' ? held.value : null,
             };
         } finally {
@@ -642,6 +664,7 @@ export class Engine {
             const facts: PrepareFacts = {
                 now: this.clock.now(), gates: this.gates(), limits: this.config.limits, contract,
                 orders: portfolio.orders, positions: portfolio.positions, tags: this.newTags(5),
+                positionDoubtful: this.doubtful.has(keyOf(positionOf(plan))),
                 confirmed: this.offers.get(planId) ?? null,
             };
             this.offers.delete(planId);

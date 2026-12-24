@@ -61,7 +61,7 @@ export const POSITION_WAIT_MS = 15_000;
 const UNACCOUNTED_TEXT = '還不知道先前的委託成交多少，不能再送一次。請到委託頁核對：已全部成交就取消這個條件；沒有的話，取消後重新建立';
 
 /** 出場數量：扣除先前已成交的部分，不超過可送量 */
-function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
+function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null, triggeredAt: number | null = null): Sized {
     const { quantity, intent } = plan.action;
     const prior = intentsOf(tx.engine, plan.id);
     const filled = prior.reduce((s, i) => s + i.progress.filled, 0);
@@ -80,6 +80,8 @@ function sizeOf(tx: Tx, plan: Plan, freshAfter: number | null): Sized {
     const today = taipeiDate(tx.now);
     if (!tx.rt.orders || taipeiDate(tx.rt.orders.at) !== today) return { kind: 'ask', reason: 'ordersUnreadable' };
     if (!snap || taipeiDate(snap.queryStartedAt) !== today || snapshotUnsure(tx.rt, position) || (freshAfter !== null && snap.queryStartedAt <= freshAfter)) return { kind: 'ask', reason: 'positionUnknown' };
+    // 觸發前讀到的 0 可能早於之後的買進：不可因此當成沒有庫存而結束停損
+    if (snap.quantity <= 0 && triggeredAt !== null && snap.queryStartedAt < triggeredAt) return { kind: 'ask', reason: 'positionUnknown' };
     if (snap.quantity <= 0 || (target !== null && target <= filled)) return { kind: 'none' };
     const available = closableOf(tx.engine, tx.rt, position).available ?? 0;
     const max = Math.floor(available / LOT_SHARES);
@@ -163,7 +165,7 @@ function prepareOne(tx: Tx, planId: string, facts: PrepareFacts, pending: Pendin
     if (!exit && tx.engine.entryStopped.on) return ask('entryStopped');
     if (!exit && !facts.orders) return ask('ordersUnreadable');
 
-    const size = sizeOf(tx, plan, pending.freshAfter);
+    const size: Sized = exit && facts.positionDoubtful ? { kind: 'ask', reason: 'positionUnknown' } : sizeOf(tx, plan, pending.freshAfter, pending.at);
     if (size.kind === 'ask') {
         // 當天還沒讀到過，或行情中斷後還沒重讀到：券商回得慢，再等一下，不要馬上丟給使用者
         if (exit && !pending.confirmed && size.reason === 'positionUnknown' && now - pending.at < POSITION_WAIT_MS) {
