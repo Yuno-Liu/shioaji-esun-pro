@@ -267,7 +267,7 @@ export function VolumeProfile({ code, contract, active }: { code: string; contra
                     <>
                         <div className={styles.head} aria-hidden='true'>
                             <span>價格</span>
-                            <span>外盤／內盤</span>
+                            <span>外／內</span>
                             <span className={styles.num}>張</span>
                             <span className={styles.num}>占比</span>
                         </div>
