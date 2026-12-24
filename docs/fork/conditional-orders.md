@@ -446,14 +446,16 @@ journal 寫入失敗 → 不送出，進入安全模式（恢復方法見 §8.4�
 
 **安全模式怎麼恢復**
 
-安全模式在程式執行期間不會自動解除（避免帶著不確定的紀錄送單），容器也不會因此重啟。期間條件單沒有保護作用，請先到券商或用瀏覽器的停損停利處理部位。
+安全模式在程式執行期間不會自動解除（避免帶著不確定的紀錄送單），容器也不會因此重啟。期間條件單沒有保護作用。
 
-1. 看原因：`docker compose logs --tail 200 cond-engine`，找最後一筆 `safeMode` 或 `journalCorrupt`。
-2. `writeFailed`（寫檔失敗，多半是磁碟滿了）：清出磁碟空間，再執行 `docker compose restart cond-engine`。沒寫完的最後一批會被捨棄，它一定還沒有生效。
-3. `superseded`（另一個引擎接手）：執行 `docker ps`，確認只有一個 `cond-engine`，再重新啟動它。
-4. `journalCorrupt`：重新啟動沒有用。`version` 是紀錄的版本比程式新，部署回較新的版本即可；其他原因是檔案損毀。
+1. **先到券商查今天的委託與成交**，找出引擎已經送出的委託：它們可能還有效或已經成交，只是結果沒有記錄到。確認之前不要手動下單，也不要另外設定停損停利，否則同一個部位可能賣兩次。
+   查清楚後，還沒有保護的部位再到券商或用瀏覽器的停損停利處理。
+2. 看原因：`docker compose logs --tail 200 cond-engine`，找最後一筆 `safeMode` 或 `journalCorrupt`。
+3. `writeFailed`（寫檔失敗，多半是磁碟滿了）：清出磁碟空間，再執行 `docker compose restart cond-engine`。沒寫完的最後一批會被捨棄，這只代表引擎沒有採用它；如果那一批是送單的結果，委託已經在券商，重新啟動後會顯示為結果不明，請依步驟 1 查到的結果處理。
+4. `superseded`（另一個引擎接手）：執行 `docker ps`，確認只有一個 `cond-engine`，再重新啟動它。
+5. `journalCorrupt`：重新啟動沒有用。`version` 是紀錄的版本比程式新，部署回較新的版本即可；其他原因是檔案損毀。
    **不要刪除 `cond-state`**：裡面有條件、委託紀錄與暫停狀態。先停掉引擎並備份這個 volume，再決定怎麼處理。
-5. 確認已恢復：`curl -s http://127.0.0.1:8080/cond/healthz` 要是 `"ready":true` 與 `"safeMode":false`，手機「條件單」標題不再是「狀態異常，已停止送單」。
+6. 確認已恢復：`curl -s http://127.0.0.1:8080/cond/healthz` 要是 `"ready":true` 與 `"safeMode":false`，手機「條件單」標題不再是「狀態異常，已停止送單」。
 
 ### 8.5 與瀏覽器並存
 

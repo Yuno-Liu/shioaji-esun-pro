@@ -74,6 +74,8 @@ describe('伺服器回報的狀態', () => {
         const body = engineNotes(snap({ status: status({ safeMode: true }) }), NOW)[0]!.body;
         expect(body).toContain('docker compose restart cond-engine');
         expect(body).toContain('不要刪除');
+        // 已送出的委託可能還有效：沒先查就手動下單會重複賣出
+        expect(body).toContain('手動下單前請先到券商查今天的委託與成交');
         expect(keys(snap({ status: status({ exposure: { bind: 'loopback', basicAuth: false, serverNames: true, writable: true } }) }))).toEqual(['shared']);
     });
 });
