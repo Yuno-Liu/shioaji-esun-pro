@@ -645,6 +645,10 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         let panned = false;
         /** 使用者真的把圖往較舊的方向移到左緣，還沒載入（重抓進行中先記著）；下一次按下就不算 */
         let wantOlder = false;
+        /** 正在換資料：K 棒增減時程式庫會通知範圍改變（多一根時先往左一根再移回來），不是使用者移動的 */
+        let dataChanging = false;
+        /** 設定了可見範圍，程式庫下一格才套用：套用完之前的範圍改變也不算 */
+        let rangeQueued = false;
         /** 使用者點了重試，還沒開始查（重抓進行中先記著，畫面先顯示載入中） */
         let retryPending = false;
         olderStore.set(null);
@@ -1228,6 +1232,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             // 走勢：開盤第一筆有量的成交才建立成交量副圖
             const volCreated = vol === null && syncLineVolume(bars.some((b, i) => i >= from && b.volume > 0));
             if (volCreated) vol?.setData(bars.map(volPoint));
+            dataChanging = true;
             try {
                 for (let i = from; i < bars.length; i++) {
                     const b = bars[i]!;
@@ -1237,6 +1242,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 }
             } catch {
                 // 早於序列尾端的更新會被拒絕：不讓畫面掛掉，下次重新載入時重建
+            } finally {
+                dataChanging = false;
             }
             dirtyFrom = -1;
             barStore.publish(bars);
@@ -1292,19 +1299,32 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             else if (olderStop) olderStore.set({ kind: 'stopped', stop: olderStop });
             else olderStore.set({ kind: 'loaded', time, end: older?.earliest ? 'earliest' : older && olderAtLimit(older, ct.security_type) ? 'limit' : null });
         };
-        /** 接到前面：看到的還是同樣那幾根（程式庫以右端定位，通常不必動；有出入才設，設定會中斷慣性捲動） */
-        const prependDaily = (part: Candle[]) => {
+        /** 設定可見範圍之後呼叫：程式庫的那一格先排，這裡的在它套用完才執行 */
+        const noteRangeQueued = () => {
+            if (typeof requestAnimationFrame !== 'function') return;
+            rangeQueued = true;
+            requestAnimationFrame(() => { rangeQueued = false; });
+        };
+        /** 換上整份資料，看到的位置跟著移 shift 根。程式庫以右端定位，通常不必動；有出入才設：設定會中斷慣性捲動，也會把拖到一半的圖拉回來 */
+        const applyKeepingRange = (range: { from: number; to: number } | null, shift: number) => {
+            dataChanging = true;
+            try { applyAll(); } finally { dataChanging = false; }
+            if (!range) return;
             const ts = chart.timeScale();
-            const range = ts.getVisibleLogicalRange();
+            const now = ts.getVisibleLogicalRange();
+            const from = range.from + shift;
+            if (now && Math.abs(now.from - from) <= 0.01) return;
+            ts.setVisibleLogicalRange({ from, to: range.to + shift });
+            noteRangeQueued();
+        };
+        /** 接到前面：看到的還是同樣那幾根 */
+        const prependDaily = (part: Candle[]) => {
+            const range = chart.timeScale().getVisibleLogicalRange();
             const prevLen = bars.length;
             bars = joinDaily(part, bars);
             const added = bars.length - prevLen;
             dirtyFrom = -1;
-            applyAll();
-            if (!range || added <= 0) return;
-            const now = ts.getVisibleLogicalRange();
-            const from = range.from + added;
-            if (!now || Math.abs(now.from - from) > 0.01) ts.setVisibleLogicalRange({ from, to: range.to + added });
+            applyKeepingRange(added > 0 ? range : null, added);
         };
         const nearLeft = () => {
             const range = chart.timeScale().getVisibleLogicalRange();
@@ -1370,7 +1390,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             const toOlder = range.from < lastFrom && width === lastWidth;
             lastFrom = range.from;
             lastWidth = width;
-            if (!panned || !toOlder || !nearLeft()) return;
+            if (!panned || dataChanging || rangeQueued || !toOlder || !nearLeft()) return;
             wantOlder = true;
             maybeLoadOlder();
         };
@@ -1423,7 +1443,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             loaded = true;
             applySessionAxis();
             syncUsBase();
-            applyAll();
+            const keep = !isLine && range !== null && live.length > 0;
+            applyKeepingRange(keep ? range : null, bars.length - prevLen);
             syncFlowHandle();
             if (!range || bars.length < prevLen) {
                 // 第一次顯示，或較早的資料被丟掉：接下來的範圍改變不是使用者移動的
@@ -1431,11 +1452,11 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 wantOlder = false;
             }
             if (isLine) fitSession();
-            else if (range && live.length > 0) {
-                const shift = bars.length - prevLen;
-                ts.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
-            } else if (bars.length > INITIAL_VISIBLE_BARS) ts.setVisibleLogicalRange({ from: bars.length - INITIAL_VISIBLE_BARS, to: bars.length + 2 });
-            else ts.fitContent();
+            else if (!keep) {
+                if (bars.length > INITIAL_VISIBLE_BARS) ts.setVisibleLogicalRange({ from: bars.length - INITIAL_VISIBLE_BARS, to: bars.length + 2 });
+                else ts.fitContent();
+                noteRangeQueued();
+            }
             shownHistory = true;
             shownReady = bars.length > 0;
             setStatus(shownReady ? 'ready' : 'empty');

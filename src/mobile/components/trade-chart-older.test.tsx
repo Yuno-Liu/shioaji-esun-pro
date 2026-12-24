@@ -11,11 +11,26 @@ const m = vi.hoisted(() => {
     const view = { width: 300, count: 0, fromRight: 80, toRight: -2, sets: [] as { from: number; to: number }[], subs: new Set<(r: unknown) => void>() };
     const range = () => ({ from: view.count - view.fromRight, to: view.count - view.toRight });
     const put = (r: Range) => { view.fromRight = view.count - r.from; view.toRight = view.count - r.to; };
+    const tell = () => { for (const fn of [...view.subs]) fn(range()); };
+    /** 換資料（同程式庫 5.2）：右邊多一根時，最新一根不在畫面上就停在原來那幾根，途中先通知往左一根；左邊少一根也通知往左 */
+    const resize = (count: number, added: number) => {
+        if (view.count > 0 && added > 0 && view.toRight > 1) { view.fromRight += added; view.toRight += added; tell(); }
+        for (const next of added > 0 && count - added < view.count ? [view.count + added, count] : [count]) {
+            const old = view.count;
+            view.count = next;
+            if (old > 0 && next !== old) tell();
+        }
+    };
     const timeScale = {
         subscribeVisibleLogicalRangeChange: (fn: (r: unknown) => void) => { view.subs.add(fn); },
         subscribeSizeChange: () => undefined,
         fitContent: () => { put({ from: 0, to: view.count }); },
-        setVisibleLogicalRange: (r: Range) => { view.sets.push(r); put(r); },
+        // 程式庫下一格才套用（沒有 requestAnimationFrame 的測試馬上套用）
+        setVisibleLogicalRange: (r: Range) => {
+            view.sets.push(r);
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => { put(r); tell(); });
+            else put(r);
+        },
         getVisibleLogicalRange: () => (view.count > 0 ? range() : null),
         coordinateToLogical: (x: number) => x / 20 + range().from,
         logicalToCoordinate: (l: number) => (l - range().from) * 20,
@@ -23,8 +38,14 @@ const m = vi.hoisted(() => {
     };
     const series = (type: unknown) => ({
         type, data: [] as { time: number }[], hist: [] as { time: number }[][],
-        setData(d: { time: number }[]) { this.data = d; this.hist.push(d); if (type === 'Candlestick') view.count = d.length; },
-        update: vi.fn(), applyOptions: () => undefined, createPriceLine: () => ({ applyOptions: () => undefined }), removePriceLine: () => undefined,
+        setData(d: { time: number }[]) {
+            const last = this.data.at(-1)?.time ?? Infinity;
+            this.data = d; this.hist.push(d);
+            if (type === 'Candlestick') resize(d.length, d.filter(b => b.time > last).length);
+        },
+        update: vi.fn(function (this: { data: { time: number }[] }, b: { time: number }) {
+            if (type === 'Candlestick' && b.time > (this.data.at(-1)?.time ?? Infinity)) { this.data = [...this.data, b]; resize(view.count + 1, 1); }
+        }), applyOptions: () => undefined, createPriceLine: () => ({ applyOptions: () => undefined }), removePriceLine: () => undefined,
         attachPrimitive: () => undefined, detachPrimitive: () => undefined, priceToCoordinate: () => 10, coordinateToPrice: () => 1000,
         priceScale: () => ({ applyOptions: () => undefined }), dataByIndex(i: number) { return this.data[i]; },
     });
@@ -116,6 +137,14 @@ function holdRefresh() {
     m.fetchHistory.mockImplementationOnce((_c: unknown, start: string, end: string) => new Promise((ok, no) => { settle = good => (good ? ok(kbars(start, end)) : no(new Error('timeout'))); }));
     return async (good: boolean) => { await act(async () => { settle(good); }); await flush(); };
 }
+/** 自己控制畫面的每一格：回傳跑下一格的函式 */
+function stubFrames() {
+    let queue: (() => void)[] = [];
+    vi.stubGlobal('requestAnimationFrame', (fn: () => void) => queue.push(fn));
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    return async () => { await act(async () => { const now = queue; queue = []; for (const fn of now) fn(); }); await flush(); };
+}
+const tick = async (date: string) => { await act(async () => { for (const fn of [...m.ticks]) fn({ code: '2330', date, time: '09:01:00', close: '1100', volume: 1, total_volume: 1, tick_type: 1 }); }); await flush(40); };
 function stubDocument(visibilityState: 'hidden' | 'visible') {
     const fns = new Set<() => void>();
     const doc = { visibilityState, addEventListener: (t: string, f: () => void) => { if (t === 'visibilitychange') fns.add(f); }, removeEventListener: (_t: string, f: () => void) => { fns.delete(f); } };
@@ -298,6 +327,67 @@ describe('碰到圖表但沒有往較舊的方向移：之後什麼都不會觸�
         await fling({ from: -120, to: -60 });
         await flush();
         expect(m.post).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe('往較新的方向拖的途中換資料：程式造成的範圍改變不算使用者移動的', () => {
+    it('重抓完根數沒變：不重設範圍，圖不會被拉回去，也不載入', async () => {
+        await render();
+        await pan({ from: 7, to: 64 }); // 往較新的方向，左緣還在附近
+        const frame = stubFrames();
+        const settle = holdRefresh();
+        await refresh();
+        m.view.sets.length = 0;
+        await settle(true);
+        await fling({ from: 9, to: 66 }); // 手指繼續移
+        await frame();
+        expect(m.view.sets).toEqual([]);
+        expect(m.range()).toEqual({ from: 9, to: 66 });
+        expect(m.post).not.toHaveBeenCalled();
+    });
+
+    it('重抓完要重設範圍：下一格才套用，那一次不算；之後真的往左移才載入', async () => {
+        await render();
+        await pan({ from: 7, to: 64 });
+        const frame = stubFrames();
+        const settle = holdRefresh();
+        vi.setSystemTime(Date.UTC(2026, 11, 25, 3));
+        await refresh();
+        m.view.sets.length = 0;
+        await settle(true);
+        expect(m.view.sets).toHaveLength(1);
+        const { from } = m.view.sets[0]!;
+        await fling({ from: from + 4, to: from + 61 });
+        await frame();
+        expect(m.range().from).toBe(from); // 套用時往左退了 4 根
+        expect(from).toBeLessThan(15);
+        expect(m.post).not.toHaveBeenCalled();
+        await pan({ from: from - 1, to: from + 56 });
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([['看得到最新一根', 87], ['看不到最新一根', 60]])('隔天重抓，左邊少一根、右邊多一根（%s）：不載入', async (_t, to) => {
+        await render();
+        await pan({ from: 7, to });
+        await lift();
+        vi.setSystemTime(Date.UTC(2026, 11, 25, 3));
+        await refresh();
+        expect(main().data.at(-1)!.time).toBe(Date.UTC(2026, 11, 25) / 1000);
+        expect(m.range().from).toBeLessThan(15);
+        expect(m.post).not.toHaveBeenCalled();
+    });
+
+    it('即時成交開了新的一根：不載入', async () => {
+        await render();
+        await pan({ from: 7, to: 60 });
+        await lift();
+        const count = main().data.length;
+        await tick('2026-12-25');
+        await flush();
+        expect(main().data.length).toBe(count + 1);
+        expect(m.range().from).toBe(7);
+        expect(m.post).not.toHaveBeenCalled();
     });
 });
 

@@ -544,8 +544,8 @@ describe('TradeChart 重抓不重建（B6）與試撮', () => {
         expect(m.createChart).toHaveBeenCalledTimes(1);
         expect(m.chart.remove).not.toHaveBeenCalled();
         expect(view!.root.findAllByProps({ 'data-testid': 'chart-pick' })).toHaveLength(1);
-        // 重抓前後根數相同（歷史＋保留的即時一根）→ 可見範圍原樣保留
-        expect(m.timeScale.setVisibleLogicalRange).toHaveBeenCalledWith({ from: 10, to: 50 });
+        // 重抓前後根數相同（歷史＋保留的即時一根）→ 可見範圍原樣保留；程式庫已經停在原位，不再設一次（會把拖到一半的圖拉回來）
+        expect(m.timeScale.setVisibleLogicalRange).not.toHaveBeenCalled();
     });
 
     it('K 線：累計量沒有漏量的冷門商品不反覆補抓', async () => {
