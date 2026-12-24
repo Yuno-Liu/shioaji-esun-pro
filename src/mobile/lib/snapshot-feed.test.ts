@@ -17,11 +17,12 @@ vi.mock('../../lib/quote-quota', async importOriginal => {
     };
 });
 
-import { BATCH_MAX, createSnapshotFeed, GAP_MS, REQUEST_TIMEOUT_MS, type SnapshotFeed } from './snapshot-feed';
+import { BATCH_MAX, closeSettled, createSnapshotFeed, GAP_MS, REQUEST_TIMEOUT_MS, type SnapshotFeed } from './snapshot-feed';
 
 const at = (t: string) => Date.parse(`2026-12-25T${t}+08:00`);
 const fut = (code: string) => ({ code, security_type: 'FUT', underlying_kind: 'S', underlying_code: '2330', target_code: null, exchange: 'TAIFEX' }) as unknown as ContractInfo;
 const [A, B] = [fut('CDFA7'), fut('CDFB7')];
+const stock = { code: '2330', security_type: 'STK', target_code: null, exchange: 'TSE' } as unknown as ContractInfo;
 const reply = async (list: { code: string }[]) => list.map(c => ({ code: c.code, close: 1 }));
 const sent = () => m.fetch.mock.calls.map(([list]) => (list as { code: string }[]).map(c => c.code));
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -88,6 +89,48 @@ describe('更新', () => {
         expect(feed.getState().askedAt).toBeGreaterThanOrEqual(at('13:46:00'));
         await wait(30 * 60_000);
         expect(sent()).toHaveLength(n);
+    });
+
+    it('暫緩收盤（13:33 才成交）：收盤 1 分鐘後停，13:35 再查最後一次', async () => {
+        m.fetch.mockImplementation(async () => [{ code: '2330', close: Date.now() >= at('13:33:00') ? 2130 : 2120 }]);
+        vi.setSystemTime(at('13:29:55'));
+        feed.want([stock], 10_000);
+        feed.setActive(true);
+        await wait(80_000);
+        const n = sent().length;
+        const asked = feed.getState().askedAt!;
+        expect(asked).toBeGreaterThanOrEqual(at('13:31:00'));
+        expect(closeSettled(stock, asked)).toBe(false);
+        vi.setSystemTime(at('13:34:40'));
+        // 等收盤那一筆時，捲動不會把畫面上的價格拿掉、也不會提早再查
+        feed.want([stock], 10_000);
+        await wait(5_000);
+        expect(sent()).toHaveLength(n);
+        expect(feed.getState().answers.get('2330')!.snapshot).toMatchObject({ close: 2120 });
+        await wait(30_000);
+        expect(sent()).toHaveLength(n + 1);
+        expect(feed.getState().answers.get('2330')!.snapshot).toMatchObject({ close: 2130 });
+        expect(closeSettled(stock, feed.getState().askedAt!)).toBe(true);
+        await wait(60 * 60_000);
+        expect(sent()).toHaveLength(n + 1);
+    });
+
+    it('剛開盤或剛收盤時查的，收盤後很久才回來：舊價先拿掉再查', async () => {
+        for (const first of ['09:00:20', '13:32:00']) {
+            const own = createSnapshotFeed();
+            vi.setSystemTime(at(first));
+            own.want([stock], 10_000);
+            own.setActive(true);
+            await wait(0);
+            own.setActive(false);
+            vi.setSystemTime(at('15:00:00'));
+            m.fetch.mockClear();
+            own.setActive(true);
+            expect(own.getState().answers.has('2330')).toBe(false);
+            await wait(60_000);
+            expect(sent()).toHaveLength(1);
+            own.stop();
+        }
     });
 });
 
@@ -167,6 +210,19 @@ describe('整批查一次（成交量排序）', () => {
         await expect(first).resolves.toBe(false);
         await expect(second).resolves.toBe(true);
         expect(sent()).toEqual([['CDFA7'], ['CDFB7']]);
+    });
+
+    it('等待中取消：不再送出', async () => {
+        let release!: (v: unknown) => void;
+        m.fetch.mockImplementationOnce(() => new Promise(r => { release = r; }));
+        feed.want([A], 10_000);
+        feed.setActive(true);
+        const volumes = feed.loadAll([A, B]);
+        feed.cancelBulk();
+        await expect(volumes).resolves.toBe(false);
+        release([{ code: 'CDFA7', close: 1 }]);
+        await wait(5_000);
+        expect(sent()).toEqual([['CDFA7']]);
     });
 
     it('超過上限或已經停止更新：不送', async () => {
