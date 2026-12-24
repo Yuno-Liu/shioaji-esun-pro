@@ -329,7 +329,19 @@ pnpm run docker:down                      # 或 docker compose down
 `shioaji-server` 與 `cond-engine` 以 `network_mode: service:shioaji-pro-web` 共用 web 的網路命名空間。web 單獨重啟（`docker restart`、
 當掉後依 restart 政策自動重啟）或單獨重建時，兩者仍留在舊的命名空間，nginx 連不到它們，`/api/` 與 `/cond/` 回 502。
 sidecar 的 healthcheck 同時檢查自己的 `/api/v1/info` 與 web 的 `/healthz`（免 Basic Auth），這時會顯示 unhealthy；
-條件單引擎的 healthcheck 也一樣，而且連不到 web 時會自己停止送單。恢復時兩個一起重建：
+條件單引擎的 healthcheck 也一樣，而且連不到 web 時會自己停止送單。
+
+**約 2 分鐘後會自動恢復**：兩個容器各自結束，由 `restart: always` 重新啟動並加入 web 目前的命名空間。
+
+- sidecar 由 healthcheck 判斷：自己的 `/api/v1/info` 正常，而 web 的 `/healthz` 連續 8 次（每 15 秒一次）失敗。
+- 引擎由程式自己判斷（連續 2 分鐘），而且確定沒有委託在等回應才結束。
+- 兩者都要先成功連上過 web 一次才會計算，所以啟動中、或 web 自己一直壞掉時，最多重啟一次，不會一直重複。
+- 紀錄看得到原因：sidecar 是「連不到網頁服務約 2 分鐘」，引擎是 `webLost`。
+- web 停止超過 2 分鐘時（例如 `docker compose stop shioaji-pro-web`），兩者結束後無法啟動，會停在 Exited：把 web 啟動後執行
+  `docker compose up -d --no-build --no-deps shioaji-pro-web shioaji-server cond-engine`。
+- web 是單獨「重建」（容器 ID 改變）時，兩者也會停在 Exited，用下面的指令恢復。
+
+等不及，或 3 分鐘後仍沒有恢復時，兩個一起重建：
 
 ```bash
 docker compose up -d --no-deps --force-recreate shioaji-server cond-engine

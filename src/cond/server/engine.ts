@@ -34,12 +34,16 @@ export interface EngineOptions {
     sendDelayMs?: number;
     /** 取得世代後，等前一個實例可能正在寫的那一筆落盤，再讀日誌 */
     takeoverSettleMs?: number;
+    /** 網頁服務很久連不到，而且沒有委託在等回應：結束程式，由容器的重啟政策重新加入網路 */
+    onWebLost?: () => void;
 }
 
 const TICK_MS = 1_000;
 const SLEEP_JUMP_MS = 15_000;
 const WEB_POLL_MS = 5_000;
 const WEB_FAILURES = 3;
+/** 連續失敗這麼多次（2 分鐘）：網頁服務重啟後，這個容器仍留在舊的網路命名空間，等下去不會恢復 */
+const WEB_LOST_FAILURES = 24;
 const PORTFOLIO_MS = 30_000;
 const INFO_REFRESH_MS = 10_000;
 const ACCOUNTS_MS = 5 * 60_000;
@@ -132,6 +136,8 @@ export class Engine {
     private journal!: Journal;
     private info: InfoView | null = null;
     private webFailures = 0;
+    /** 這次啟動後曾經連得到網頁服務；從未連上時不結束，避免啟動中或網頁服務壞掉時一直重啟 */
+    private webSeen = false;
     private readonly timers: (() => void)[] = [];
     private stopped = false;
     private lastTickAt = 0;
@@ -224,6 +230,9 @@ export class Engine {
             onCancelSettled: () => this.later(REPORT_SETTLE_MS, () => this.refreshOrders()),
         });
         log.info('started', { epoch: this.lock.epoch, seq: this.host.rev, send: config.send, safeMode: !writable });
+        // 還沒就緒或在安全模式時也要查，才知道是不是留在舊的網路命名空間
+        void this.pollWeb();
+        this.timers.push(clock.every(WEB_POLL_MS, () => { void this.pollWeb(); }));
         if (!writable) return;
         this.host.onEffects = effects => this.execute(effects);
         void this.connect(early);
@@ -267,8 +276,6 @@ export class Engine {
         this.execute(early);
         this.feed.setWatched(this.core.watched(this.host.state));
         this.feed.start();
-        void this.pollWeb();
-        this.timers.push(this.clock.every(WEB_POLL_MS, () => { void this.pollWeb(); }));
         this.timers.push(this.clock.every(TICK_MS, () => this.tick()));
         this.log.info('ready', { watched: this.feed.health().length });
     }
@@ -343,12 +350,20 @@ export class Engine {
             ok = reply.status >= 200 && reply.status < 300;
         } catch { /* 連不到就是失敗 */ }
         if (this.stopped) return;
+        this.webSeen ||= ok;
         this.webFailures = ok ? 0 : this.webFailures + 1;
+        // 有委託在等回應時先不結束，下次再看
+        if (this.webSeen && this.webFailures >= WEB_LOST_FAILURES && !this.dispatcher.busy) {
+            this.log.warn('webLost');
+            this.options.onWebLost?.();
+            return;
+        }
         const reachable = this.webFailures < WEB_FAILURES;
         if (reachable === this.webReachable) return;
         this.webReachable = reachable;
         this.log.warn('webReachable', { reachable });
-        this.host.step({ type: 'gates', now: this.clock.now(), gates: this.gates() });
+        // 還沒讀到環境時不通知核心；第一次讀到 /info 時會一併帶入
+        if (this.info) this.host.step({ type: 'gates', now: this.clock.now(), gates: this.gates() });
     }
 
     private bookPrices(code: string): { book: 'bid' | 'ask'; price: number }[] | null {

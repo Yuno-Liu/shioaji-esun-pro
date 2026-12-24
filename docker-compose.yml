@@ -83,13 +83,31 @@ services:
       # 未設定金鑰時只會 sleep，回報 unhealthy 才不會讓人誤以為行情正常。
       # 同時檢查 web 的 /healthz（免 Basic Auth；Host 127.0.0.1 一定在白名單）：兩者共用網路命名空間，
       # web 單獨重啟或重建時 sidecar 會卡在舊的命名空間、nginx 連不到它，這時也回報 unhealthy。
-      # 恢復：docker compose up -d --no-deps --force-recreate shioaji-server（只動 sidecar；說明見 docs/fork/esun.md）
-      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:21322/api/v1/info > /dev/null && curl -sf http://127.0.0.1:${PORT:-8080}/healthz > /dev/null"]
+      # 自動恢復：自己正常、web 曾經連得到、之後連續 8 次（約 2 分鐘）連不到時結束程式，由 restart: always 重新加入 web 的網路。
+      # 從沒連上過就不結束，避免啟動中或 web 壞掉時一直重啟；10 秒內沒有結束就強制結束（與 docker stop 相同）。
+      # 手動恢復：docker compose up -d --no-deps --force-recreate shioaji-server（只動 sidecar；說明見 docs/fork/esun.md）
+      test:
+        - CMD-SHELL
+        - |
+          curl -sf -m 2 http://127.0.0.1:21322/api/v1/info > /dev/null || exit 1
+          f=/tmp/web-failures
+          if curl -sf -m 2 http://127.0.0.1:${PORT:-8080}/healthz > /dev/null; then echo 0 > $$f; exit 0; fi
+          [ -f $$f ] || exit 1
+          n=$$(($$(cat $$f) + 1))
+          echo $$n > $$f
+          if [ $$n -ge 8 ]; then
+            rm -f $$f
+            echo '[shioaji-server] 連不到網頁服務約 2 分鐘，重新啟動以加入新的網路' > /proc/1/fd/1
+            kill -TERM 1
+            (sleep 10; kill -KILL -1) > /dev/null 2>&1 &
+          fi
+          exit 1
       interval: 15s
       timeout: 5s
       retries: 3
     command: >
-      sh -c 'if [ -z "$$SJ_API_KEY" ] || [ -z "$$SJ_SEC_KEY" ]; then
+      sh -c 'rm -f /tmp/web-failures;
+      if [ -z "$$SJ_API_KEY" ] || [ -z "$$SJ_SEC_KEY" ]; then
         echo "[shioaji-server] 尚未設定 SJ_API_KEY / SJ_SEC_KEY，請於專案根目錄 .env 填寫永豐 API 金鑰後執行 docker compose up -d";
          exec sleep infinity;
       fi;
@@ -151,7 +169,9 @@ services:
     mem_limit: 256m
     healthcheck:
       # 同 sidecar：一併檢查 web 的 /healthz，web 單獨重啟而引擎留在舊的網路命名空間時回報 unhealthy。
-      # 恢復：docker compose up -d --no-deps --force-recreate shioaji-server cond-engine
+      # 自動恢復由引擎自己做（src/cond/server/engine.ts 的 onWebLost）：它才知道有沒有委託在等回應。
+      # 安全模式仍是 healthy，重啟不一定會好；部署腳本會另外檢查。
+      # 手動恢復：docker compose up -d --no-deps --force-recreate shioaji-server cond-engine
       test:
         - CMD
         - node

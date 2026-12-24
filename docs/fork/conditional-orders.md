@@ -63,13 +63,13 @@ flowchart LR
 
 ### 2.3 網路命名空間與復原
 
-compose 的 `depends_on.restart: true` 只在 compose 操作（例如 `up` 重建 web）時連帶重啟引擎。**web 自己當掉重啟或被 `docker restart` 時不會自動恢復**：sidecar 與引擎都留在舊的命名空間，只會顯示 unhealthy（同 `docs/fork/esun.md:277-288`）。恢復：
+compose 的 `depends_on.restart: true` 只在 compose 操作（例如 `up` 重建 web）時連帶重啟引擎。web 自己當掉重啟或被 `docker restart` 時，sidecar 與引擎都留在舊的命名空間，nginx 連不到它們。約 2 分鐘後兩者各自結束，由 `restart: always` 重新加入新的命名空間（細節見 [esun.md](esun.md#永豐-sidecar-與條件單引擎卡在舊的網路命名空間)）。引擎由程式自己結束，條件是：這次啟動後曾經連得到 web、連續 24 次（每 5 秒一次）失敗、沒有出場單在排隊、也沒有請求在等回應。等不及時手動恢復：
 
 ```bash
 docker compose up -d --no-deps --force-recreate shioaji-server cond-engine
 ```
 
-此時引擎與 sidecar 仍可能互通、照樣會送單，但使用者打不開畫面、無法暫停。所以引擎每 5 秒查 `127.0.0.1:${PORT}/healthz`，**連續 3 次失敗就停止送單**（`webUnreachable`）；恢復後走缺口規則。
+還沒恢復之前，引擎與 sidecar 仍可能互通、照樣會送單，但使用者打不開畫面、無法暫停。所以引擎每 5 秒查 `127.0.0.1:${PORT}/healthz`，**連續 3 次失敗就停止送單**（`webUnreachable`）；恢復後走缺口規則。
 
 ### 2.4 部署與回滾
 

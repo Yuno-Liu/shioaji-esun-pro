@@ -677,12 +677,51 @@ class ComposeAndDocsTest(unittest.TestCase):
 
     def test_sidecar_healthcheck_also_checks_web(self) -> None:
         block = self.service_block("shioaji-server")
-        test = re.search(r"^      test: (.+)$", block, re.M)
-        self.assertIsNotNone(test)
-        self.assertIn("http://127.0.0.1:21322/api/v1/info", test.group(1))
-        self.assertIn("http://127.0.0.1:${PORT:-8080}/healthz", test.group(1))
+        test = self.sidecar_healthcheck()
+        self.assertIn("http://127.0.0.1:21322/api/v1/info", test)
+        self.assertIn("http://127.0.0.1:${PORT:-8080}/healthz", test)
+        # 啟動時清掉上一次的計數，重啟後不會馬上又結束
+        self.assertIn("sh -c 'rm -f /tmp/web-failures;", block)
         self.assertIn("docker compose up -d --no-deps --force-recreate shioaji-server",
                       _read(os.path.join(REPO_ROOT, "docs", "fork", "esun.md")))
+
+    def sidecar_healthcheck(self) -> str:
+        m = re.search(r"^      test:\n        - CMD-SHELL\n        - \|\n((?:          .*\n)+)", self.service_block("shioaji-server"), re.M)
+        self.assertIsNotNone(m)
+        return re.sub(r"(?m)^ {10}", "", m.group(1))
+
+    @unittest.skipUnless(BASH, "需要 bash")
+    def test_sidecar_leaves_dead_network_namespace(self) -> None:
+        """依序模擬健康檢查：每一步是（自己正常, web 正常）；run 回傳在第幾步結束 PID 1，以及每一步的結束碼。"""
+        # kill 一律換成假的，測試不可真的送出訊號
+        script = self.sidecar_healthcheck().replace("${PORT:-8080}", "8080").replace("$$", "$").replace("kill ", "mock_kill ")
+        self.assertNotRegex(script, r"(?<!mock_)kill ")
+
+        def run(steps: list[tuple[bool, bool]]) -> tuple[list[int], list[int]]:
+            with tempfile.TemporaryDirectory() as tmp:
+                state, killed = (os.path.join(tmp, n).replace("\\", "/") for n in ("count", "killed"))
+                body = script.replace("/tmp/web-failures", state).replace("/proc/1/fd/1", "/dev/null")
+                lines = [f"mock_kill() {{ echo \"$STEP $*\" >> '{killed}'; }}", "sleep() { :; }", f"check() (\n{body})"]
+                for i, (own, web) in enumerate(steps, 1):
+                    ok = "|".join(p for p, up in (("*21322*", own), ("*8080*", web)) if up) or "none"
+                    lines.append(f"STEP={i}; curl() {{ case \"$*\" in {ok}) return 0;; esac; return 7; }}; check; echo $?; wait")
+                script_file = os.path.join(tmp, "steps.sh")
+                _write(script_file, "\n".join(lines) + "\n")
+                res = subprocess.run([BASH, script_file.replace("\\", "/")], capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(res.stderr, "")
+                kills = _read(killed).splitlines() if os.path.exists(killed) else []
+                self.assertTrue(all(k.split(" ", 1)[1] in ("-TERM 1", "-KILL -1") for k in kills), kills)
+                return [int(k.split()[0]) for k in kills if k.endswith("-TERM 1")], [int(x) for x in res.stdout.split()]
+
+        up, lost, own_down = (True, True), (True, False), (False, False)
+        self.assertEqual(run([up] + [lost] * 8), ([9], [0] + [1] * 8))
+        # 結束後要再連上一次才重新計算，不會一直重啟
+        self.assertEqual(run([up] + [lost] * 30)[0], [9])
+        # 中途恢復（部署、web 正常重啟）就重新計算
+        self.assertEqual(run([up] + [lost] * 7 + [up] + [lost] * 7)[0], [])
+        # 啟動後從沒連上過 web、或自己沒有回應（例如沒有設定金鑰）都不結束
+        self.assertEqual(run([lost] * 30)[0], [])
+        self.assertEqual(run([up] + [own_down] * 30)[0], [])
 
     def test_web_build_passes_git_revision(self) -> None:
         self.assertRegex(self.service_block("shioaji-pro-web"),

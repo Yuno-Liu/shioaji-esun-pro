@@ -336,6 +336,61 @@ describe('競態', () => {
     });
 });
 
+describe('網頁服務重啟後自動恢復', () => {
+    let lost = 0;
+    const boot = async (options: { running?: boolean } = {}) => {
+        lost = 0;
+        // 與 main.ts 相同：通知後就停止
+        await rig.boot({ ...options, onWebLost: () => { lost += 1; rig.engine.stop(); } });
+        await rig.settle();
+    };
+
+    it('連不到兩分鐘才要求結束，只要求一次；中途恢復就重新計算', async () => {
+        rig = await Rig.create();
+        await boot();
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(110_000);
+        rig.sidecar.webUp = true;
+        await rig.clock.advance(5_000);
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(110_000);
+        expect(lost).toBe(0);
+        await rig.clock.advance(15_000);
+        expect(lost).toBe(1);
+    });
+
+    it('啟動後從來沒有連上過：不結束，避免一直重啟', async () => {
+        rig = await Rig.create();
+        rig.sidecar.webUp = false;
+        await boot();
+        await rig.clock.advance(300_000);
+        expect(lost).toBe(0);
+    });
+
+    it('有委託在等回應時不結束，等到有結果才結束', async () => {
+        rig = await Rig.create();
+        await boot();
+        let busy = true;
+        Object.defineProperty(rig.engine.dispatcher, 'busy', { get: () => busy });
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(180_000);
+        expect(lost).toBe(0);
+        busy = false;
+        await rig.clock.advance(5_000);
+        expect(lost).toBe(1);
+    });
+
+    it('在安全模式也會結束：重啟後手機才看得到狀態', async () => {
+        rig = await Rig.create();
+        fs.writeFileSync(path.join(rig.stateDir, 'snapshot.json'), '{');
+        await boot({ running: false });
+        expect(rig.engine.host.safeReason).toBe('corrupt');
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(125_000);
+        expect(lost).toBe(1);
+    });
+});
+
 describe('當機與重啟', () => {
     const journalOf = () => (rig.engine.host as unknown as { deps: { journal: { append(epoch: number, at: number, bodies: { t: string }[]): unknown } } }).deps.journal;
     /** 在 journal 寫入某種紀錄的前或後中止 */
