@@ -103,10 +103,12 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 | `WEB_PORT` | `8080` | web 在主機上的埠號。 |
 | `WEB_SERVER_NAMES` | 空 | 額外允許的 Host（空白分隔），同時是 nginx `server_name` 與橋接 `ESUN_ALLOWED_HOSTS`。 |
 | `WEB_BASIC_AUTH` | `off` | nginx Basic Auth 的 realm；`off` 表示停用。 |
+| `WEB_ALLOWED_TAILSCALE_LOGIN` | 空 | 選用：只允許這個 Tailscale 帳號，其他人回 403。空白表示不檢查；用法、測試與限制見 [mobile.md](mobile.md#選用只允許一個-tailscale-帳號)。 |
 | `ESUN_BRIDGE_TOKEN` | 空 | nginx 存取橋接的共享 token；部署腳本會自動產生（不顯示）。瀏覽器不持有 token。 |
 | `COND_ENGINE_SEND` | `off` | 條件單引擎的送單模式：`off` 只記錄；`simulation` 在永豐模擬環境送單。其他值引擎拒絕啟動，沒有正式環境的選項。 |
 | `COND_ENGINE_TOKEN` | 空 | nginx 存取條件單引擎的共享 token；部署腳本會自動產生（不顯示），重複執行不更換。空值時引擎拒絕所有條件單操作，退訂直接走 sidecar，其他功能不受影響。 |
-| `ESUN_CONFIG_HOST_DIR` | `.` | 玉山設定檔所在的主機目錄，唯讀掛載到橋接的 `/app/host-config`。 |
+| `ESUN_CONFIG_HOST_DIR` | `.` | 玉山設定檔所在的主機目錄，唯讀掛載到橋接的 `/app/host-config`。預設會讓橋接也讀得到 `.env`，建議[搬到獨立目錄](#玉山設定檔放在獨立目錄)。 |
+| `ESUN_CERTS_HOST_DIR` | `./certs` | 玉山憑證所在的主機目錄，唯讀掛載到橋接的 `/app/certs`。永豐固定使用 `./certs`。 |
 | `ESUN_BRIDGE_UPSTREAM` | `http://esun-bridge:8090` | nginx 的橋接上游（結尾不要加 `/`）。 |
 | `SHIOAJI_API_UPSTREAM` | `http://127.0.0.1:21322` | nginx 的永豐上游。 |
 
@@ -125,6 +127,19 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 ```bash
 docker compose up -d --build --no-deps esun-bridge
 ```
+
+最後的檢查發現條件單引擎在[安全模式](conditional-orders.md#84-持久化與單一實例)時，腳本會以失敗結束並顯示原因；容器仍在執行，其他功能可以使用。
+這項檢查在容器內讀取引擎狀態，開了 `WEB_BASIC_AUTH` 也有效。
+
+基礎映像（nginx、Node、Python）有安全更新時，加上 `--pull`（PowerShell 是 `-Pull`）先取得最新版本再建置，並直接啟動剛建好的映像；下載或建置失敗時，執行中的容器完全不動。
+預設不取得，因為需要連到 Docker Hub，也可能帶進還沒測過的小版本。執行前先替目前的映像加上[回滾](#回滾)用的 tag。bridge 不在範圍內。
+
+```bash
+./scripts/deploy-docker.sh up --pull
+```
+
+相依套件的已知漏洞由 GitHub Actions 的 `dependency-audit` 每週檢查一次，也可以手動執行。它不在 pull request 執行，不會擋住合併；
+npm 套件有高風險以上、或橋接的 Python 套件有任何已知漏洞時，那次執行顯示失敗。第一次要到 Actions 頁啟用它。
 
 **web 一律盤外部署**：web 重建時，共用它網路命名空間的 sidecar 與條件單引擎都會跟著重建，期間行情中斷、條件不會判斷。
 
@@ -181,7 +196,8 @@ nginx 透過 `host.docker.internal` 代理到宿主機。若容器連不到宿�
   `/cond/` 與 `POST /api/v1/stream/unsubscribe`，不會送到 sidecar 或 bridge。引擎不持有任何券商金鑰，只聽容器內的 127.0.0.1。
 - **安全標頭**：`X-Frame-Options: DENY`、`Content-Security-Policy: frame-ancestors 'none'`、`X-Content-Type-Options: nosniff`、
   `Referrer-Policy: same-origin`；`index.html`／`approval.html` 不快取，只有帶雜湊的資產長期快取。
-- **最小權限**：橋接以 uid 10001 執行、`cap_drop: ALL`、`no-new-privileges`，設定檔目錄唯讀掛載。
+- **最小權限**：橋接以 uid 10001 執行、`cap_drop: ALL`、`no-new-privileges`，設定檔目錄唯讀掛載。web 與永豐 sidecar 也有
+  `no-new-privileges` 與行程數上限（512），但仍以映像預設的使用者執行。
 - **SDK 完整性**：`deploy/install_sdk.py` 以 `deploy/esun_trade.sha256` 驗證 wheel，雜湊不符或沒有相容平台的 wheel 時建置失敗。
   repo 只附 Linux x86_64 與 Windows x64 wheel；ARM 主機（例如 Apple Silicon）需要另外取得對應 wheel。
 
@@ -219,6 +235,48 @@ nginx 透過 `host.docker.internal` 代理到宿主機。若容器連不到宿�
 橋接以 uid 10001 執行。Docker Desktop（Windows／macOS）的綁定掛載對容器內所有使用者可讀，不需調整；
 Linux 主機請確認設定檔與 `certs/esun_cert.p12` 對其他使用者可讀（例如 `chmod o+r`），或在 override 檔中以 `user:` 指定
 與檔案擁有者相同的 uid（此時 `esun-state` volume 的擁有者也要一致）。永豐 sidecar（上游 CLI）目前仍以 root 執行。
+
+## 玉山設定檔放在獨立目錄
+
+預設時橋接掛載整個專案目錄與 `./certs`，所以讀得到 `.env`（內含永豐金鑰與憑證密碼）和永豐憑證；永豐 sidecar 也讀得到玉山憑證。
+把玉山的檔案搬到專案以外的目錄後，兩邊就互相看不到。不搬也照常運作，橋接不會因此重建。
+
+搬移會重建橋接並重新登入玉山，**請在收盤後進行**：
+
+1. 建立獨立目錄，把玉山的檔案**複製**過去（先不要刪原檔）。設定檔的 `[Cert] Path = certs/esun_cert.p12` 以設定檔所在目錄為基準，
+   維持相同的相對位置就不必改：
+
+   ```text
+   C:/Users/<你>/shioaji-private/esun/esun-config.production.ini     # 有測試環境時連 esun-config.simulation.ini 一起
+   C:/Users/<你>/shioaji-private/esun/certs/esun_cert.p12
+   ```
+
+2. `.env` 加上兩行，請用完整路徑、正斜線，後面不要接註解：
+
+   ```dotenv
+   ESUN_CONFIG_HOST_DIR=C:/Users/<你>/shioaji-private/esun
+   ESUN_CERTS_HOST_DIR=C:/Users/<你>/shioaji-private/esun/certs
+   ```
+
+3. 只重建橋接，不動 web 與永豐：
+
+   ```bash
+   docker compose up -d --no-build --no-deps esun-bridge
+   ```
+
+4. 確認登入正常，而且看不到永豐的檔案：
+
+   ```bash
+   curl http://127.0.0.1:8080/esun/health                                  # loggedIn 要是 true，環境要正確
+   docker compose exec esun-bridge ls -A /app/host-config /app/certs       # 只能有玉山的檔案，不能有 .env 或 Sinopac.pfx
+   ```
+
+5. 正常使用一個交易日後，再刪除專案目錄裡玉山的 `esun-config*.ini`（保留 `.example`）與 `certs/esun_cert.p12`。永豐憑證留在 `./certs`，`SJ_CA_PATH` 不用改。
+
+**還原**：把 `.env` 的這兩行刪掉（原檔已刪除時先複製回專案目錄與 `certs/`），再執行步驟 3 的指令，並確認 `/esun/health`。
+
+部署腳本依這兩個設定找檔案；目錄不存在時會停止並提示，不會讓 Docker 建出空目錄。
+`-HostBridge` 只用設定檔目錄底下的 `certs`（如上面的範例）；`ESUN_CERTS_HOST_DIR` 指到其他位置時會停止並提示，不會默默用到專案 `certs/` 裡的舊憑證。
 
 ## 玉山 API 官方限制與橋接防護
 
@@ -317,7 +375,8 @@ pnpm run docker:down                      # 或 docker compose down
 3. 確認引擎健康，並讀得到狀態：
 
    ```bash
-   docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine   # 要是 healthy
+   docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine   # 要是 healthy；安全模式也是 healthy，所以還要看下一行
+   curl -s http://127.0.0.1:8080/cond/healthz                                     # 要是 "ready":true、"safeMode":false
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/cond/v1/status  # 要是 200；403 是 token 不對，502 是引擎不在同一個網路命名空間
    ```
 
@@ -329,7 +388,19 @@ pnpm run docker:down                      # 或 docker compose down
 `shioaji-server` 與 `cond-engine` 以 `network_mode: service:shioaji-pro-web` 共用 web 的網路命名空間。web 單獨重啟（`docker restart`、
 當掉後依 restart 政策自動重啟）或單獨重建時，兩者仍留在舊的命名空間，nginx 連不到它們，`/api/` 與 `/cond/` 回 502。
 sidecar 的 healthcheck 同時檢查自己的 `/api/v1/info` 與 web 的 `/healthz`（免 Basic Auth），這時會顯示 unhealthy；
-條件單引擎的 healthcheck 也一樣，而且連不到 web 時會自己停止送單。恢復時兩個一起重建：
+條件單引擎的 healthcheck 也一樣，而且連不到 web 時會自己停止送單。
+
+**約 2 分鐘後會自動恢復**：兩個容器各自結束，由 `restart: always` 重新啟動並加入 web 目前的命名空間。
+
+- sidecar 由 healthcheck 判斷：自己的 `/api/v1/info` 正常，而 web 的 `/healthz` 連續 8 次（每 15 秒一次）失敗。
+- 引擎由程式自己判斷（連續 2 分鐘），而且確定沒有委託在等回應才結束。
+- 兩者都要先成功連上過 web 一次才會計算，所以啟動中、或 web 自己一直壞掉時，最多重啟一次，不會一直重複。
+- 紀錄看得到原因：sidecar 是「連不到網頁服務約 2 分鐘」，引擎是 `webLost`。
+- web 停止超過 2 分鐘時（例如 `docker compose stop shioaji-pro-web`），兩者結束後無法啟動，會停在 Exited：把 web 啟動後執行
+  `docker compose up -d --no-build --no-deps shioaji-pro-web shioaji-server cond-engine`。
+- web 是單獨「重建」（容器 ID 改變）時，兩者也會停在 Exited，用下面的指令恢復。
+
+等不及，或 3 分鐘後仍沒有恢復時，兩個一起重建：
 
 ```bash
 docker compose up -d --no-deps --force-recreate shioaji-server cond-engine

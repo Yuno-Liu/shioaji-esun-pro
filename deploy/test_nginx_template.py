@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import re
 import unittest
@@ -244,7 +246,7 @@ class CondTokenScopeTest(unittest.TestCase):
 class HostAllowlistTest(unittest.TestCase):
     def test_unknown_hosts_are_dropped_and_origin_must_match_host(self) -> None:
         text = _read(TEMPLATE)
-        self.assertRegex(text, r"listen \$\{PORT\} default_server;\s*\n\s*server_name _;\s*\n\s*server_tokens off;\s*\n\s*return 444;")
+        self.assertRegex(text, r"listen \$\{PORT\} default_server;\s*\n\s*server_name _;\s*\n\s*server_tokens off;\s*\n\s*access_log [^;]+;\s*\n\s*return 444;")
         self.assertIn("server_name localhost 127.0.0.1 ${WEB_SERVER_NAMES};", text)
         self.assertIn('"~*^https?://([^/|]+)\\|\\1$" 0;', text)
 
@@ -254,6 +256,76 @@ def main_server_directives() -> list[str]:
     text = _read(TEMPLATE)
     server = text[text.index("server_name localhost 127.0.0.1"):]
     return directives(server[:server.index("location ")])
+
+
+class AccessLogTest(unittest.TestCase):
+    """紀錄不寫網址參數與 Referer 的參數（可能帶身分證字號），保留排查需要的欄位。"""
+
+    @staticmethod
+    def logged(source: str, target: str, value: str) -> str:
+        """值是具名擷取的變數：以 Python 的語法重算一次。"""
+        (line,) = [ln for ln in directives(map_block(source, target)) if ln.startswith('"~')]
+        pattern, variable = re.fullmatch(r'"~(.+)" \$(\w+);', line).groups()
+        return re.search(pattern.replace("(?<", "(?P<"), value).group(variable)
+
+    def test_query_strings_are_cut(self) -> None:
+        for source, target in (("$request_uri", "$shioaji_pro_log_path"), ("$http_referer", "$shioaji_pro_log_referer")):
+            for prefix in ("", "https://trade.example.ts.net"):
+                self.assertEqual(self.logged(source, target, f"{prefix}/api/v1/ca?person_id=A123456789&x=/y"), f"{prefix}/api/v1/ca")
+                self.assertEqual(self.logged(source, target, f"{prefix}/mobile.html"), f"{prefix}/mobile.html")
+
+    def test_format_has_no_raw_request(self) -> None:
+        text = _read(TEMPLATE)
+        fmt = re.search(r"^log_format shioaji_pro ([^;]+);", text, re.M).group(1)
+        used = set(re.findall(r"\$(\w+)", fmt))
+        self.assertLessEqual({"request_method", "shioaji_pro_log_path", "status", "time_local", "request_time", "upstream_response_time"}, used)
+        self.assertFalse(used & {"request", "request_uri", "uri", "args", "query_string", "http_referer"})
+        # 兩個 server 都要指定，否則沿用映像預設（含參數）的格式
+        self.assertEqual(text.count("access_log /var/log/nginx/access.log shioaji_pro;"), text.count("\nserver {"))
+
+
+class TailscaleLoginTest(unittest.TestCase):
+    """選用：只允許一個 Tailscale 帳號。實際的 nginx 行為見 test_nginx_container.py。"""
+
+    ME = "me@example.com"
+
+    def denied(self, allowed: str, login: str = "", forwarded: str = "", host: str = "127.0.0.1", uri: str = "/mobile.html") -> bool:
+        source = ('"${WEB_ALLOWED_TAILSCALE_LOGIN}|$http_tailscale_user_login|'
+                  '$http_x_forwarded_for$http_x_forwarded_host$http_x_forwarded_proto|$host"')
+        mismatch = map_value(directives(map_block(source, "$shioaji_pro_login_mismatch")), "|".join((allowed, login, forwarded, host)))
+        value = map_value(directives(map_block("$uri", "$shioaji_pro_login_denied")), uri)
+        return (mismatch if value == "$shioaji_pro_login_mismatch" else value) == "1"
+
+    def test_off_by_default(self) -> None:
+        for case in ({}, {"login": "other@example.com", "forwarded": "100.64.0.2", "host": "trade.example.ts.net"}):
+            self.assertFalse(self.denied("", **case))
+        self.assertIn("\nENV WEB_ALLOWED_TAILSCALE_LOGIN=\n", _read(os.path.join(REPO_ROOT, "Dockerfile")))
+        self.assertIn("- WEB_ALLOWED_TAILSCALE_LOGIN=${WEB_ALLOWED_TAILSCALE_LOGIN:-}\n",
+                      _read(os.path.join(REPO_ROOT, "docker-compose.yml")))
+
+    def test_only_the_allowed_login_passes_through_serve(self) -> None:
+        serve = {"forwarded": "100.64.0.2trade.example.ts.nethttps", "host": "trade.example.ts.net"}
+        self.assertFalse(self.denied(self.ME, login=self.ME, **serve))
+        self.assertFalse(self.denied(self.ME, login="Me@Example.com", **serve))
+        # 其他帳號、有標籤的裝置（沒有帳號）、前後多了字、重複的標頭
+        for login in ("other@example.com", "", f"x{self.ME}", f"{self.ME}.tw", f"{self.ME}, {self.ME}", f"|{self.ME}|"):
+            self.assertTrue(self.denied(self.ME, login=login, **serve), login)
+
+    def test_pc_itself_passes_but_forged_host_does_not(self) -> None:
+        for host in ("127.0.0.1", "localhost"):
+            self.assertFalse(self.denied(self.ME, host=host))
+            # 經 serve 進來、自己把 Host 填成本機
+            self.assertTrue(self.denied(self.ME, host=host, forwarded="100.64.0.2"))
+            self.assertTrue(self.denied(self.ME, host=host, login="other@example.com"))
+        self.assertTrue(self.denied(self.ME, host="trade.lan"))
+
+    def test_health_check_is_exempt_and_nothing_else(self) -> None:
+        self.assertFalse(self.denied(self.ME, host="trade.lan", uri="/healthz"))
+        for uri in ("/healthz/", "/api/v1/info", "/esun/health", "/cond/v1/status", "/x|/healthz", "/"):
+            self.assertTrue(self.denied(self.ME, host="trade.lan", uri=uri), uri)
+
+    def test_checked_at_server_level(self) -> None:
+        self.assertIn("if ($shioaji_pro_login_denied) {\nreturn 403;\n}", "\n".join(main_server_directives()))
 
 
 class ServerLevelRedirectAndGzipTest(unittest.TestCase):
@@ -537,6 +609,22 @@ class BuildOutputLongCacheTest(unittest.TestCase):
                     self.assertTrue(os.path.isfile(os.path.join(self.dist, rel)), rel)
                 for rel in hashed:
                     self.assertRegex("/" + rel, self.regex, rel)
+
+    def test_only_mobile_page_has_csp_matching_its_inline_scripts(self) -> None:
+        # vite.fork.config.ts 在建置時寫入；雜湊不符時瀏覽器會擋掉開機錯誤提示
+        for page in self.pages:
+            html = _read(page)
+            policies = re.findall(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', html)
+            with self.subTest(page=os.path.basename(page)):
+                if not page.endswith("mobile.html"):
+                    self.assertEqual(policies, [])
+                    continue
+                self.assertEqual(len(policies), 1)
+                self.assertRegex(html, r'<meta charset="UTF-8" />\s*<meta http-equiv="Content-Security-Policy"')
+                bodies = re.findall(r"<script>(.*?)</script>", html, re.S)
+                self.assertTrue(bodies)
+                hashes = ["'sha256-" + base64.b64encode(hashlib.sha256(b.encode("utf-8")).digest()).decode() + "'" for b in bodies]
+                self.assertIn(f"script-src 'self' {' '.join(hashes)};", policies[0])
 
     def test_unhashed_outputs_are_not_long_cached(self) -> None:
         public = _public_files()

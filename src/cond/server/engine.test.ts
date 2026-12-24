@@ -1,5 +1,7 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createFakeCore } from '../testing/fake-core';
 import type { PlaceMode } from '../testing/fake-sidecar';
 import { ACCOUNT_KEY, priceInput, OPEN_AT, Rig, type RigOptions } from '../testing/rig';
@@ -334,6 +336,61 @@ describe('競態', () => {
     });
 });
 
+describe('網頁服務重啟後自動恢復', () => {
+    let lost = 0;
+    const boot = async (options: { running?: boolean } = {}) => {
+        lost = 0;
+        // 與 main.ts 相同：通知後就停止
+        await rig.boot({ ...options, onWebLost: () => { lost += 1; rig.engine.stop(); } });
+        await rig.settle();
+    };
+
+    it('連不到兩分鐘才要求結束，只要求一次；中途恢復就重新計算', async () => {
+        rig = await Rig.create();
+        await boot();
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(110_000);
+        rig.sidecar.webUp = true;
+        await rig.clock.advance(5_000);
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(110_000);
+        expect(lost).toBe(0);
+        await rig.clock.advance(15_000);
+        expect(lost).toBe(1);
+    });
+
+    it('啟動後從來沒有連上過：不結束，避免一直重啟', async () => {
+        rig = await Rig.create();
+        rig.sidecar.webUp = false;
+        await boot();
+        await rig.clock.advance(300_000);
+        expect(lost).toBe(0);
+    });
+
+    it('有委託在等回應時不結束，等到有結果才結束', async () => {
+        rig = await Rig.create();
+        await boot();
+        let busy = true;
+        Object.defineProperty(rig.engine.dispatcher, 'busy', { get: () => busy });
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(180_000);
+        expect(lost).toBe(0);
+        busy = false;
+        await rig.clock.advance(5_000);
+        expect(lost).toBe(1);
+    });
+
+    it('在安全模式也會結束：重啟後手機才看得到狀態', async () => {
+        rig = await Rig.create();
+        fs.writeFileSync(path.join(rig.stateDir, 'snapshot.json'), '{');
+        await boot({ running: false });
+        expect(rig.engine.host.safeReason).toBe('corrupt');
+        rig.sidecar.webUp = false;
+        await rig.clock.advance(125_000);
+        expect(lost).toBe(1);
+    });
+});
+
 describe('當機與重啟', () => {
     const journalOf = () => (rig.engine.host as unknown as { deps: { journal: { append(epoch: number, at: number, bodies: { t: string }[]): unknown } } }).deps.journal;
     /** 在 journal 寫入某種紀錄的前或後中止 */
@@ -403,6 +460,25 @@ describe('當機與重啟', () => {
         expect(rig.engine.host.safeReason).toBe('writeFailed');
         expect(rig.sidecar.placed).toHaveLength(0);
         expect(rig.plan(plan.id).status).toBe('armed');
+    });
+
+    it('舊封存檔刪不掉：照常監看與寫入，只記一筆警告', async () => {
+        // 14:00 之後每天輪替一次
+        await start({ at: Date.UTC(2026, 11, 23, 5, 59, 30) });
+        const plan = await rig.arm(exit());
+        const old = path.join(rig.stateDir, 'archive', 'journal-000000000001.jsonl');
+        fs.writeFileSync(old, '');
+        fs.utimesSync(old, new Date(0), new Date(0));
+        const rm = vi.spyOn(fs, 'rmSync').mockImplementation(() => { throw new Error('EBUSY'); });
+        try {
+            await rig.clock.advance(100_000);
+        } finally {
+            rm.mockRestore();
+        }
+        expect(rig.logs.join('\n')).toContain('archivePruneFailed');
+        expect(rig.engine.host.safeReason).toBeNull();
+        expect(rig.engine.pauseAll('userPaused')).toBe(true);
+        expect(rig.plan(plan.id).status).toBe('paused');
     });
 
     it('全部暫停在重啟後仍然有效', async () => {

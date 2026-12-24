@@ -3,6 +3,7 @@
 # Shioaji Pro Web — Docker 一鍵部署管理腳本 (Linux / macOS / Git Bash)
 # 首次執行會自動在 .env 產生 ESUN_BRIDGE_TOKEN 與 COND_ENGINE_TOKEN（不會顯示於畫面，之後不更換）。
 # up 只重建 web、永豐 sidecar 與條件單引擎；已存在的 esun-bridge 容器一律不動。
+# up --pull：建置前先向 Docker Hub 取得基礎映像的最新版本（安全更新），預設不取得。
 # ─────────────────────────────────────────────────────────────────────────────
 
 set -eu
@@ -118,31 +119,43 @@ check_docker() {
 
 init_files() {
     info "檢查設定檔與憑證目錄..."
+    # 永豐固定掛載 ./certs；玉山預設也用它
     if [ ! -d "certs" ]; then
         mkdir -p certs
         success "已建立憑證放置目錄: ./certs/ (請將玉山憑證 .p12 放入此目錄)"
     fi
 
+    # 玉山設定檔與憑證可以放在獨立目錄（docs/fork/esun.md）。docker 會把不存在的來源建成空目錄，所以打錯時要先擋下
+    local cfg_dir certs_dir dir
+    cfg_dir="$(effective_setting ESUN_CONFIG_HOST_DIR .)"
+    certs_dir="$(effective_setting ESUN_CERTS_HOST_DIR ./certs)"
+    for dir in "$cfg_dir" "$certs_dir"; do
+        if [ ! -d "$dir" ]; then
+            error "找不到目錄 ${dir}，請檢查 .env 的 ESUN_CONFIG_HOST_DIR 與 ESUN_CERTS_HOST_DIR"
+            exit 1
+        fi
+    done
+
     # Check for dedicated config files
     has_dedicated=0
     for cand in esun-config.simulation.ini esun-config.sim.ini esun-config.test.ini esun-config.production.ini esun-config.prod.ini; do
-        if [ -f "$cand" ]; then
+        if [ -f "$cfg_dir/$cand" ]; then
             has_dedicated=1
             break
         fi
     done
 
     # If dedicated config exists and esun-config.ini is identical to esun-config.ini.example, remove placeholder
-    if [ "$has_dedicated" -eq 1 ] && [ -f "esun-config.ini" ] && [ -f "esun-config.ini.example" ]; then
-        if cmp -s esun-config.ini esun-config.ini.example; then
-            rm -f esun-config.ini
+    if [ "$has_dedicated" -eq 1 ] && [ -f "$cfg_dir/esun-config.ini" ] && [ -f "esun-config.ini.example" ]; then
+        if cmp -s "$cfg_dir/esun-config.ini" esun-config.ini.example; then
+            rm -f "$cfg_dir/esun-config.ini"
             info "已偵測到專用環境設定檔，自動移除未編輯的預設範本 esun-config.ini"
         fi
     fi
 
     has_any=0
     for cand in esun-config.simulation.ini esun-config.sim.ini esun-config.test.ini esun-config.production.ini esun-config.prod.ini esun-config.ini; do
-        if [ -f "$cand" ]; then
+        if [ -f "$cfg_dir/$cand" ]; then
             has_any=1
             break
         fi
@@ -150,7 +163,7 @@ init_files() {
 
     if [ "$has_any" -eq 0 ]; then
         if [ -f "esun-config.ini.example" ]; then
-            cp esun-config.ini.example esun-config.ini
+            cp esun-config.ini.example "$cfg_dir/esun-config.ini"
             success "已從 esun-config.ini.example 自動初始化 esun-config.ini (請編輯填寫您的帳號與 API 金鑰)"
         fi
     fi
@@ -203,6 +216,22 @@ report_cond_settings() {
     fi
 }
 
+# 在容器內讀條件單引擎的狀態，不經過 nginx：開了 WEB_BASIC_AUTH 時從外面讀會是 401，看不到安全模式。
+# 讀得到就印出內容；引擎或同一個網路裡的 web 沒有回應時回報失敗
+cond_health() {
+    docker compose exec -T cond-engine node -e "(async()=>{const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(4000)});if(!r.ok)throw r.status;return r.text()};console.log(await get('http://127.0.0.1:8091/cond/healthz'));await get('http://127.0.0.1:'+process.env.PORT+'/healthz')})().catch(()=>{process.exitCode=1})" < /dev/null 2> /dev/null
+}
+
+# 條件單引擎剛啟動時還沒開始聽；等到有回應，最後的檢查才看得到安全模式
+wait_cond_engine() {
+    local tries
+    for tries in $(seq 1 20); do
+        if cond_health > /dev/null; then return 0; fi
+        sleep 1
+    done
+}
+
+# 參數：--pull 時先取得最新的基礎映像
 action_up() {
     check_docker
     init_files
@@ -211,16 +240,29 @@ action_up() {
 
     report_cond_settings
 
+    local build="--build"
+    if [ "${1:-}" = "--pull" ]; then
+        info "取得最新的基礎映像並建置..."
+        # 先單獨建置：下載或建置失敗時，執行中的容器完全不動
+        if ! docker compose build --pull shioaji-pro-web shioaji-server cond-engine; then
+            error "取得基礎映像或建置失敗，執行中的容器沒有變動。"
+            exit 1
+        fi
+        # 直接啟動剛建好的映像：再建置一次時沒有 --pull，可能用回本機的舊基礎映像
+        build="--no-build"
+    fi
+
     info "以全容器化模式更新 web、永豐 sidecar 與條件單引擎..."
     # 指定服務並加 --no-deps：不連帶重建 esun-bridge
-    if ! docker compose up -d --build --no-deps shioaji-pro-web shioaji-server cond-engine; then
+    if ! docker compose up -d "$build" --no-deps shioaji-pro-web shioaji-server cond-engine; then
         error "docker compose up 失敗，請檢查上方建置訊息（舊容器狀態不代表新版已部署）。"
         exit 1
     fi
     ensure_bridge_container
 
-    info "等待服務就緒 (3 秒)..."
+    info "等待服務就緒..."
     sleep 3
+    wait_cond_engine
 
     action_status
 }
@@ -260,10 +302,14 @@ action_status() {
         warn "玉山 Sidecar (/esun/health): 無法連線或尚未就緒 -> ${HEALTH_URL}"
     fi
 
-    if curl -s -f -m 5 "${WEB_URL}/cond/healthz" > /dev/null 2>&1; then
+    local cond_res cond_ok=1 safe_mode=""
+    cond_res="$(cond_health)" || cond_ok=""
+    if printf '%s' "$cond_res" | grep -Eq '"safeMode"[[:space:]]*:[[:space:]]*true'; then
+        safe_mode=1
+    elif [ -n "$cond_ok" ]; then
         success "條件單引擎 (/cond/healthz): 連線正常"
     else
-        warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> ${WEB_URL}/cond/healthz"
+        warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒，條件單可能沒有在監看 -> docker compose logs --tail 200 cond-engine"
     fi
 
     echo -e "${CYAN}────────────────────────────────────────────────────────────────────────${NC}"
@@ -271,6 +317,12 @@ action_status() {
     echo -e "   - 瀏覽器開啟交易終端: ${GREEN}${WEB_URL}${NC}"
     echo -e "   - 檢視即時容器日誌:   ${CYAN}docker compose logs -f${NC}"
     echo -e "   - 停止所有服務:       ${CYAN}./scripts/deploy-docker.sh down${NC}\n"
+
+    # 放在最後並回報失敗，才不會被其他訊息蓋過
+    if [ -n "$safe_mode" ]; then
+        error "條件單引擎在安全模式：已停止監看與送單，條件單目前沒有保護作用。恢復方法見 docs/fork/conditional-orders.md 的「安全模式怎麼恢復」"
+        return 1
+    fi
 }
 
 action_logs() {
@@ -278,10 +330,13 @@ action_logs() {
 }
 
 main() {
-    local action="${1:-up}"
+    local action="${1:-up}" option="${2:-}"
+    if [ -n "$option" ] && [ "$action $option" != "up --pull" ]; then
+        action=""
+    fi
     case "$action" in
         up)
-            action_up
+            action_up "$option"
             ;;
         down)
             action_down
@@ -297,7 +352,7 @@ main() {
             action_logs
             ;;
         *)
-            echo "使用方式: $0 {up|down|restart|status|logs}"
+            echo "使用方式: $0 {up [--pull]|down|restart|status|logs}"
             exit 1
             ;;
     esac

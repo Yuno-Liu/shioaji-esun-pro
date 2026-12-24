@@ -1645,9 +1645,9 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
     - 玉山庫存明細的融資利息估算沿用桌面元件 `src/components/esun-position-details.tsx` 的 `esunMarginLotEstimates`，仍計到今天，和手機損益明細的 T+2 不一致；玉山明細原有的券商「損益平衡價」與成本推導照舊保留。
 17. 2026-11-06 安全與效能稽核後的殘留項目（需要修改 `src/lib`、部署環境或使用者決定，本輪未處理）：
     - 改價、減量只在呼叫 lib 之前同步檢查一次 ResumeGate 與 LIVE；lib 內 `prepareOrderMutation` 有 await，這段期間切到背景或進入 resyncing 仍會送出（稽核 F6）。要補需讓 `updateOrderPrice`／`updateOrderQty` 支援 `beforeDispatch`（上游 lib）。
-    - Tailscale 方案沒有另外的使用者驗證，能連到主機 443 的 tailnet 裝置都能下單（F1）；目前以文件要求 ACL 只允許自己的裝置、不用 funnel（mobile.md）。可再加 nginx 檢查 `Tailscale-User-Login`，需先實測 serve 是否注入並移除偽造值。
-    - 嚴格 CSP（F2）：手機版可用 `script-src 'self'`、`connect-src 'self' https://sinotrade.github.io`，但要先處理 mobile.html 的 inline 開機錯誤畫面腳本，並先以 Report-Only 在 iOS／Android 實測。
-    - 部署掛載與容器權限（F9）：玉山 bridge 唯讀掛載整個專案根目錄（含 `.env`）、兩個 sidecar 共用 `./certs`、web 與永豐 sidecar 沒有 `no-new-privileges`；需在部署環境實測。
+    - 只允許一個 Tailscale 帳號（F1）：**可以使用，預設關閉**。設定 `WEB_ALLOWED_TAILSCALE_LOGIN` 後由 nginx 檢查 `Tailscale-User-Login`；啟用前要先照 mobile.md 實測標頭無法偽造。沒有啟用時，能連到主機 443 的 tailnet 裝置都能下單，仍靠 ACL 只允許自己的裝置、不用 funnel。
+    - ~~嚴格 CSP（F2）~~：**已完成**。建置時由 `vite.fork.config.ts` 寫進 `mobile.html`，inline 開機檢查以 sha256 雜湊放行（mobile.md「nginx 安全設定」）。
+    - 部署掛載（F9）：**可以使用，預設關閉**。設定 `ESUN_CONFIG_HOST_DIR` 與 `ESUN_CERTS_HOST_DIR` 把玉山的檔案放到獨立目錄（esun.md）；沒有設定時，bridge 仍唯讀掛載整個專案根目錄（含 `.env`），兩個 sidecar 共用 `./certs`。容器權限的部分已完成：web 與永豐 sidecar 都有 `no-new-privileges`。
     - 遮蔽金額是否涵蓋委託數量（F11）：已決定涵蓋（§7.6、§7.8）；圖上委託線標籤仍顯示數量，設定的說明已寫明。
     - 效能：trading-state 每筆 tick 重算全部持倉並發布、每秒以 BroadcastChannel 傳出整份 state；冷啟動合約重複抓 3 次；LCP 等全部合約 info；首屏帶入桌面專用與玉山模組（§13 末）。
     - 實機待確認：iOS 15.4（沒有 `requestIdleCallback`）預載後切分頁不再閃「載入中」；Android 省流量模式只預載必要模組；HSTS 生效後不要再用 `http://<機器>.ts.net:8080` 開啟；精簡列在 360／390 寬三檔字級的換行（期權列最高約 109px）。

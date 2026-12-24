@@ -156,7 +156,9 @@ export class ApiServer {
 
         checkHost(req.headers, engine.config.serverNames);
         if (pathname === '/cond/healthz' && req.method === 'GET') {
-            return send(res, 200, JSON.stringify({ ok: true, ready: engine.ready, safeMode: !engine.host.writable }));
+            // 安全模式照樣回 200：重啟不一定會好，不可讓容器健康檢查當成要重啟；部署腳本另外看 safeMode
+            const { writable } = engine.host;
+            return send(res, 200, JSON.stringify({ ok: true, ready: engine.ready && writable, safeMode: !writable }));
         }
         const unsubscribing = pathname === '/api/v1/stream/unsubscribe' && req.method === 'POST';
         try {

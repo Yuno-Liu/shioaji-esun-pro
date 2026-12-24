@@ -10,6 +10,7 @@ vi.mock('react-dom/client', () => ({ createRoot: () => ({ render: m.render }) })
 vi.mock('./app', () => ({ MobileApp: () => null }));
 vi.mock('./start', () => ({ startMobile: vi.fn() }));
 vi.mock('./lib/gesture-guard', () => ({ installGestureGuard: vi.fn() }));
+vi.mock('./lib/privacy-cover', () => ({ installPrivacyCover: vi.fn() }));
 vi.mock('./lib/secure-context', () => ({ isMobileSecure: () => true, readSecureContextDiagnostics: () => ({}) }));
 
 afterEach(() => { vi.unstubAllGlobals(); });

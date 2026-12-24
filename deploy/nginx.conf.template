@@ -36,11 +36,44 @@ map $host $shioaji_pro_hsts {
     "~*\.ts\.net$" "max-age=31536000";
 }
 
+# 存取紀錄不寫網址參數與 Referer 的參數：可能帶身分證字號（例如憑證查詢的 person_id），紀錄常被貼出來排查問題。
+# $request 與 $uri 都不用：前者含參數，後者是改寫後的路徑。error_log 在上游失敗時仍會寫完整請求，無法用這裡處理。
+map $request_uri $shioaji_pro_log_path {
+    default "";
+    "~^(?<shioaji_pro_path>[^?]*)" $shioaji_pro_path;
+}
+map $http_referer $shioaji_pro_log_referer {
+    default "";
+    "~^(?<shioaji_pro_referer>[^?]*)" $shioaji_pro_referer;
+}
+log_format shioaji_pro '$remote_addr [$time_local] "$request_method $shioaji_pro_log_path $server_protocol" $status $body_bytes_sent '
+                       'rt=$request_time urt=$upstream_response_time "$shioaji_pro_log_referer" "$http_user_agent" "$http_x_forwarded_for"';
+
+# 選用：只允許一個 Tailscale 帳號（WEB_ALLOWED_TAILSCALE_LOGIN，預設空白＝不限制；說明與限制見 docs/fork/mobile.md）。
+# 比對的內容依序是「設定值|登入帳號|轉送標頭|Host」：
+# 1. 沒有設定：放行。
+# 2. 登入帳號與設定值相同：放行。tailscale serve 會先移除用戶端自帶的 Tailscale-User-Login 再填入真正的帳號。
+# 3. 電腦自己開啟：沒有登入帳號、沒有任何轉送標頭，而且 Host 是本機。只看 Host 不夠：經 serve 進來的請求可以自己填 Host，
+#    但 serve 一定會加上 X-Forwarded-*。
+# 其他（包含有標籤的裝置，serve 不會替它們填帳號）一律拒絕。
+map "${WEB_ALLOWED_TAILSCALE_LOGIN}|$http_tailscale_user_login|$http_x_forwarded_for$http_x_forwarded_host$http_x_forwarded_proto|$host" $shioaji_pro_login_mismatch {
+    default 1;
+    "~^\|" 0;
+    "~*^([^|]+)\|\1\|[^|]*\|[^|]*$" 0;
+    "~^[^|]+\|\|\|(localhost|127\.0\.0\.1)$" 0;
+}
+# 健康檢查不受限制。$uri 不放進上面的比對：路徑由對方決定，不可混進同一個字串
+map $uri $shioaji_pro_login_denied {
+    default $shioaji_pro_login_mismatch;
+    "~^/healthz$" 0;
+}
+
 # 預設 server：Host 不在允許清單（例如 DNS rebinding、以 IP 從區網直連）一律斷線
 server {
     listen ${PORT} default_server;
     server_name _;
     server_tokens off;
+    access_log /var/log/nginx/access.log shioaji_pro;
     return 444;
 }
 
@@ -49,6 +82,7 @@ server {
     # 允許的 Host：本機 + WEB_SERVER_NAMES（以空白分隔，例如 "trade.lan 192.168.1.20"）
     server_name localhost 127.0.0.1 ${WEB_SERVER_NAMES};
     server_tokens off;
+    access_log /var/log/nginx/access.log shioaji_pro;
 
     root /usr/share/nginx/html;
     index index.html;
@@ -58,6 +92,11 @@ server {
     absolute_redirect off;
 
     include /etc/nginx/snippets/security-headers.conf;
+
+    # 寫在 server 層，頁面、/api/、/esun/、/cond/ 全部套用
+    if ($shioaji_pro_login_denied) {
+        return 403;
+    }
 
     # 選用的 Basic Auth：WEB_BASIC_AUTH 預設 off；要開放區網時設成任意 realm 名稱，
     # 並把 htpasswd 檔唯讀掛載到 /etc/nginx/auth/htpasswd（見 docs/fork/esun.md）

@@ -24,8 +24,12 @@
 .PARAMETER NoBuild
     若指定，跳過 Docker 映象檔重新建置，直接啟動現有容器。
 
+.PARAMETER Pull
+    只用於 up：建置前先向 Docker Hub 取得基礎映像的最新版本（安全更新）。預設不取得。
+
 .EXAMPLE
     .\scripts\deploy-docker.ps1 -Action up
+    .\scripts\deploy-docker.ps1 -Action up -Pull
     .\scripts\deploy-docker.ps1 -Action status
     .\scripts\deploy-docker.ps1 -Action down
     .\scripts\deploy-docker.ps1 -Action up -HostBridge
@@ -42,7 +46,9 @@ param(
 
     [switch]$HostBridge,
 
-    [switch]$NoBuild
+    [switch]$NoBuild,
+
+    [switch]$Pull
 )
 
 $ErrorActionPreference = "Stop"
@@ -59,7 +65,7 @@ $EnvFile = Join-Path $ProjectRoot ".env"
 # 沿用殘留的上游與舊密碼（compose 以 shell 環境優先於 .env）。
 $ManagedEnvNames = @(
     "ESUN_BRIDGE_UPSTREAM", "WEB_PORT", "ESUN_SERVER_HOST", "ESUN_SERVER_PORT", "ESUN_BRIDGE_TOKEN",
-    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "GIT_REVISION"
+    "ESUN_ACCOUNT_PASSWORD", "ESUN_PASSWORD", "ESUN_CERT_PASSWORD", "ESUN_ALLOWED_HOSTS", "ESUN_CONFIG_DIR", "GIT_REVISION"
 )
 $OriginalEnv = @{}
 foreach ($name in $ManagedEnvNames) {
@@ -208,10 +214,20 @@ function Test-DockerPrerequisites {
 function Initialize-ConfigFiles {
     Write-Info "檢查設定檔與憑證目錄..."
 
+    # 永豐固定掛載 ./certs；玉山預設也用它
     if (-not (Test-Path "certs")) {
         New-Item -ItemType Directory -Path "certs" -Force | Out-Null
         Write-Success "已建立憑證放置目錄: ./certs/ (請將玉山憑證 .p12 放入此目錄)"
     }
+
+    # 玉山設定檔與憑證可以放在獨立目錄（docs/fork/esun.md）。docker 會把不存在的來源建成空目錄，所以打錯時要先擋下
+    $configDir = Get-EffectiveSetting "ESUN_CONFIG_HOST_DIR" "."
+    foreach ($dir in @($configDir, (Get-EffectiveSetting "ESUN_CERTS_HOST_DIR" "./certs"))) {
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+            throw "找不到目錄 ${dir}，請檢查 .env 的 ESUN_CONFIG_HOST_DIR 與 ESUN_CERTS_HOST_DIR"
+        }
+    }
+    $singleConfig = Join-Path $configDir "esun-config.ini"
 
     $dedicatedCandidates = @(
         "esun-config.simulation.ini",
@@ -222,19 +238,19 @@ function Initialize-ConfigFiles {
     )
     $hasDedicatedConfig = $false
     foreach ($cand in $dedicatedCandidates) {
-        if (Test-Path $cand) {
+        if (Test-Path -LiteralPath (Join-Path $configDir $cand)) {
             $hasDedicatedConfig = $true
             break
         }
     }
 
     # If dedicated config exists, check if esun-config.ini is an unedited copy of esun-config.ini.example
-    if ($hasDedicatedConfig -and (Test-Path "esun-config.ini") -and (Test-Path "esun-config.ini.example")) {
+    if ($hasDedicatedConfig -and (Test-Path -LiteralPath $singleConfig) -and (Test-Path "esun-config.ini.example")) {
         try {
             $hashExample = (Get-FileHash "esun-config.ini.example" -Algorithm SHA256).Hash
-            $hashCurrent = (Get-FileHash "esun-config.ini" -Algorithm SHA256).Hash
+            $hashCurrent = (Get-FileHash -LiteralPath $singleConfig -Algorithm SHA256).Hash
             if ($hashExample -eq $hashCurrent) {
-                Remove-Item "esun-config.ini" -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $singleConfig -Force -ErrorAction SilentlyContinue
                 Write-Info "已偵測到專用環境設定檔，自動移除未編輯的預設範本 esun-config.ini"
             }
         } catch {
@@ -252,7 +268,7 @@ function Initialize-ConfigFiles {
     )
     $hasAnyConfig = $false
     foreach ($cand in $allEsunConfigs) {
-        if (Test-Path $cand) {
+        if (Test-Path -LiteralPath (Join-Path $configDir $cand)) {
             $hasAnyConfig = $true
             break
         }
@@ -260,7 +276,7 @@ function Initialize-ConfigFiles {
 
     if (-not $hasAnyConfig) {
         if (Test-Path "esun-config.ini.example") {
-            Copy-Item "esun-config.ini.example" "esun-config.ini"
+            Copy-Item "esun-config.ini.example" $singleConfig
             Write-Success "已從 esun-config.ini.example 自動初始化 esun-config.ini (請編輯填寫您的帳號與 API 金鑰)"
         } else {
             Write-Warn "找不到 esun-config.ini.example，無法初始化 esun-config.ini"
@@ -346,6 +362,21 @@ function Start-HostBridgeProcess {
     if (-not $bridgeEnv["ESUN_ALLOWED_HOSTS"]) {
         $bridgeEnv["ESUN_ALLOWED_HOSTS"] = Get-EffectiveSetting "WEB_SERVER_NAMES" ""
     }
+    # 與容器模式相同：設定檔放在獨立目錄時從那裡讀；自行設定的 ESUN_CONFIG_DIR 優先
+    $bridgeEnv["ESUN_CONFIG_DIR"] = $script:OriginalEnv["ESUN_CONFIG_DIR"]
+    $configDir = Get-EffectiveSetting "ESUN_CONFIG_HOST_DIR" ""
+    if (-not $bridgeEnv["ESUN_CONFIG_DIR"] -and $configDir) {
+        $bridgeEnv["ESUN_CONFIG_DIR"] = (Resolve-Path -LiteralPath $configDir).Path
+    }
+    # 宿主機橋接只找設定檔目錄底下的憑證。設定指到別處時先停止，不可默默用到專案 certs 裡的舊憑證
+    $certsDir = Get-EffectiveSetting "ESUN_CERTS_HOST_DIR" ""
+    if ($certsDir) {
+        $base = if ($bridgeEnv["ESUN_CONFIG_DIR"]) { $bridgeEnv["ESUN_CONFIG_DIR"] } else { "." }
+        $expected = Join-Path (Resolve-Path -LiteralPath $base).Path "certs"
+        if ((Resolve-Path -LiteralPath $certsDir).Path.TrimEnd('\', '/') -ne $expected) {
+            throw "-HostBridge 只會使用 $expected 裡的憑證，但 ESUN_CERTS_HOST_DIR 是 ${certsDir}。請把玉山憑證放到前者，並把 ESUN_CERTS_HOST_DIR 改成同一個目錄"
+        }
+    }
     $bindHost = Get-EffectiveSetting "ESUN_HOST_BRIDGE_BIND" "127.0.0.1"
     $bridgeEnv["ESUN_SERVER_HOST"] = $bindHost
     $bridgeEnv["ESUN_SERVER_PORT"] = "$BridgePort"
@@ -419,6 +450,29 @@ function Write-CondSettings {
     }
 }
 
+# 在容器內讀條件單引擎的狀態，不經過 nginx：開了 WEB_BASIC_AUTH 時從外面讀會是 401，看不到安全模式。
+# Ok＝引擎與同一個網路裡的 web 都有回應。Windows PowerShell 5.1 在 Stop 下會把原生指令的 stderr 當成例外，所以暫時改為 Continue
+function Get-CondHealth {
+    $previous = $ErrorActionPreference
+    try {
+        $ErrorActionPreference = "Continue"
+        $body = (docker compose exec -T cond-engine node -e "(async()=>{const get=async u=>{const r=await fetch(u,{signal:AbortSignal.timeout(4000)});if(!r.ok)throw r.status;return r.text()};console.log(await get('http://127.0.0.1:8091/cond/healthz'));await get('http://127.0.0.1:'+process.env.PORT+'/healthz')})().catch(()=>{process.exitCode=1})" 2>$null) -join ''
+        $ok = $LASTEXITCODE -eq 0
+    } finally {
+        $ErrorActionPreference = $previous
+        $global:LASTEXITCODE = 0
+    }
+    return @{ Ok = $ok; SafeMode = $body -match '"safeMode"\s*:\s*true' }
+}
+
+# 條件單引擎剛啟動時還沒開始聽；等到有回應，最後的檢查才看得到安全模式
+function Wait-CondEngine {
+    foreach ($try in 1..20) {
+        if ((Get-CondHealth).Ok) { return }
+        Start-Sleep -Seconds 1
+    }
+}
+
 function Action-Up {
     Test-DockerPrerequisites
     Initialize-ConfigFiles
@@ -430,12 +484,20 @@ function Action-Up {
 
     $composeArgs = @("compose", "up", "-d")
     if (-not $NoBuild) {
-        $composeArgs += "--build"
+        # -Pull 會先單獨建置，之後直接啟動剛建好的映像：再建置一次時沒有 --pull，可能用回本機的舊基礎映像
+        $composeArgs += if ($Pull) { "--no-build" } else { "--build" }
         Set-GitRevision
     }
     # 兩種模式都指定服務並加 --no-deps：不連帶啟動或重建 esun-bridge
     $composeArgs += @("--no-deps", "shioaji-pro-web", "shioaji-server", "cond-engine")
     Write-CondSettings
+
+    if ($Pull) {
+        Write-Info "取得最新的基礎映像並建置..."
+        # 先單獨建置：下載或建置失敗時，執行中的容器完全不動
+        docker compose build --pull shioaji-pro-web shioaji-server cond-engine
+        Assert-LastExitCode "取得基礎映像或建置（執行中的容器沒有變動）"
+    }
 
     if ($HostBridge) {
         Start-HostBridgeProcess
@@ -457,6 +519,7 @@ function Action-Up {
 
     Write-Info "等待服務就緒..."
     Start-Sleep -Seconds 3
+    Wait-CondEngine
 
     Action-Status
 }
@@ -515,11 +578,13 @@ function Action-Status {
         }
     }
 
-    try {
-        Invoke-WebRequest -Uri "$webUrl/cond/healthz" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null
-        Write-Success "條件單引擎 (/cond/healthz): 連線正常 [HTTP 200]"
-    } catch {
-        Write-Warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> $webUrl/cond/healthz ($($_.Exception.Message))"
+    $condHealth = Get-CondHealth
+    if (-not $condHealth.SafeMode) {
+        if ($condHealth.Ok) {
+            Write-Success "條件單引擎 (/cond/healthz): 連線正常"
+        } else {
+            Write-Warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒，條件單可能沒有在監看 -> docker compose logs --tail 200 cond-engine"
+        }
     }
 
     Write-Host "────────────────────────────────────────────────────────────────────────" -ForegroundColor Cyan
@@ -527,6 +592,11 @@ function Action-Status {
     Write-Host "   - 瀏覽器開啟交易終端: $webUrl" -ForegroundColor Green
     Write-Host "   - 檢視即時容器日誌:   pnpm docker:logs  或  docker compose logs -f" -ForegroundColor Gray
     Write-Host "   - 停止所有服務:       pnpm docker:down  或  .\scripts\deploy-docker.ps1 -Action down`n" -ForegroundColor Gray
+
+    # 放在最後並回報失敗，才不會被其他訊息蓋過
+    if ($condHealth.SafeMode) {
+        throw "條件單引擎在安全模式：已停止監看與送單，條件單目前沒有保護作用。恢復方法見 docs/fork/conditional-orders.md 的「安全模式怎麼恢復」"
+    }
 }
 
 function Action-Logs {
@@ -537,6 +607,9 @@ $script:PortBound = $PSBoundParameters.ContainsKey("Port")
 
 # 執行指定動作
 try {
+    if ($Pull -and ($Action -ne "up" -or $NoBuild)) {
+        throw "-Pull 只能用於 -Action up，而且不能與 -NoBuild 一起使用"
+    }
     switch ($Action) {
         "up"      { Action-Up }
         "down"    { Action-Down }

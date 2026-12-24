@@ -8,7 +8,7 @@
 import type { StreamStatus } from '../../lib/stream';
 
 export const SERVER_DOWN_TEXT = '伺服器未連線。';
-export const SERVER_DOWN_DETAIL = '若剛切換永豐模擬／正式（改 .env 的 SJ_PRODUCTION），請在伺服器執行 docker compose up -d 重新啟動 Shioaji server；其他情況請確認伺服器與網路。';
+export const SERVER_DOWN_DETAIL = '若剛切換永豐模擬／正式（改 .env 的 SJ_PRODUCTION），請在伺服器執行 docker compose up -d 重新啟動 Shioaji server；若剛才只重新啟動了網頁服務，約 3 分鐘內會自動恢復，沒有恢復時執行 docker compose up -d --no-deps --force-recreate shioaji-server cond-engine；其他情況請確認伺服器與網路。';
 
 /** 純函式：上一個結果 lost 與目前狀態 → 是否顯示 */
 export function nextServerLost(status: StreamStatus, lost: boolean): boolean {

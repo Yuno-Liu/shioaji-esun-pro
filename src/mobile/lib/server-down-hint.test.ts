@@ -42,4 +42,8 @@ describe('文字', () => {
         expect(SERVER_DOWN_DETAIL).toContain('docker compose up -d');
         expect(SERVER_DOWN_DETAIL).toContain('Shioaji server');
     });
+
+    it('只重新啟動網頁服務時，一般的 up -d 沒有作用，要寫出強制重建的指令', () => {
+        expect(SERVER_DOWN_DETAIL).toContain('docker compose up -d --no-deps --force-recreate shioaji-server cond-engine');
+    });
 });
