@@ -9,6 +9,7 @@ import {
     EVENT_LEAVES, FEATURES, FEATURE_LABEL, FIRST_BATCH_FEATURES, FIRST_BATCH_SCOPE, LATCH_DEFAULT_SEC, MAX_LEAVES,
     type ContractRef, type FeatureId, type Leaf, type LeafParams, type Limits, type Plan, type PlanInput, type PriceSpec, type Side,
 } from '../../../cond/core/model';
+import { hasPriceLimits } from '../../../lib/limit-state';
 import { tickSizeFor } from '../../../lib/utils/ticksize';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtInt } from '../../lib/num-format';
@@ -435,14 +436,46 @@ export function firstBadStep(form: WizardForm, ctx: CheckContext): Step | null {
     return STEPS.find(s => Object.keys(stepProblems(form, s.id, ctx)).length > 0)?.id ?? null;
 }
 
+/** 今天的漲跌停；商品資料不是今天的、沒有漲跌停，或今天已經收盤時為 null（不拿來判斷） */
+function todayLimits(ctx: CheckContext): { up: number; down: number } | null {
+    const c = ctx.contract;
+    if (!c || !hasPriceLimits(c) || !defaultDay(ctx.now).today) return null;
+    if ((c.update_date ?? '').replace(/\D/g, '').slice(0, 8) !== taipeiDate(ctx.now).replace(/\D/g, '')) return null;
+    return { up: c.limit_up, down: c.limit_down };
+}
+/** 這個條件只會在今天成立：期限到今天為止，而且沒有指定別天的時間 */
+function onlyToday(form: WizardForm, ctx: CheckContext): boolean {
+    const today = taipeiDate(ctx.now);
+    return (form.validity === 'today' || form.date === today) && !form.leaves.some(l => l.kind === 'atTime' && l.f.date && l.f.date !== today);
+}
+
+export interface LimitFix {
+    text: string;
+    label: '改用漲停價' | '改用跌停價';
+    /** 按下後填入的價格 */
+    price: string;
+}
+/** 自己指定的委託價超出今天的漲跌停；不擋下一步，按了才改。不只今天有效的條件不用今天的漲跌停判斷 */
+export function fixedPriceFix(form: WizardForm, ctx: CheckContext): LimitFix | null {
+    const limits = form.priceMode === 'fixed' && onlyToday(form, ctx) ? todayLimits(ctx) : null;
+    const p = limits && parseNumber(form.fixed);
+    if (!limits || p === null || p <= 0 || (p <= limits.up && p >= limits.down)) return null;
+    const high = p > limits.up;
+    const word = high ? '漲停價' : '跌停價';
+    const limit = high ? limits.up : limits.down;
+    // 伺服器的規則（cond/core/pricing.ts）：買在漲停之上、賣在跌停之下改用停板價；反過來的價格交易所不收
+    const result = high === (form.side === 'Buy') ? `條件成立時會改用 ${priceText(limit)} 元。` : '條件成立時不會直接送出，會先問你。';
+    return { text: `${priceText(p)} 元${high ? '高於' : '低於'}今天的${word} ${priceText(limit)} 元。${result}`, label: `改用${word}`, price: String(limit) };
+}
+
 /** 不擋下一步、但要讓人知道的事 */
 export function hints(form: WizardForm, step: Step, ctx: CheckContext): string[] {
     const out: string[] = [];
-    const c = ctx.contract;
-    if (step === 'rules' && c && c.limit_up > 0 && c.limit_down > 0) {
+    const limits = step === 'rules' && onlyToday(form, ctx) ? todayLimits(ctx) : null;
+    if (limits) {
         for (const l of form.leaves) {
             const p = parseNumber(l.f.price ?? '');
-            if (p !== null && (p > c.limit_up || p < c.limit_down)) out.push(`${priceText(p)} 元超出今天的漲跌停範圍（${priceText(c.limit_down)}～${priceText(c.limit_up)}），今天不會成立。`);
+            if (p !== null && (p > limits.up || p < limits.down)) out.push(`${priceText(p)} 元超出今天的漲跌停範圍（${priceText(limits.down)}～${priceText(limits.up)}），今天不會成立。`);
         }
     }
     if (step === 'rules' && form.leaves.length > 1) {

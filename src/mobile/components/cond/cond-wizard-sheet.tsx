@@ -26,7 +26,7 @@ import * as s from './cond.css';
 import { accountText, createProblem, engineNotes, engineReady, isUnknown, productProblem, SHADOW_TITLE, usableAccounts } from './engine-view';
 import { DateTimeField, Field, lastPriceOf, LeafCard, NumberField, PriceField, ProductPicker } from './wizard-fields';
 import {
-    closedFeatures, enabledKinds, fillDefaultPrices, formFromPlan, hints, LEAF_SPECS, maxLeaves, newForm, newLeaf, nextLeafId,
+    closedFeatures, enabledKinds, fillDefaultPrices, fixedPriceFix, formFromPlan, hints, LEAF_SPECS, maxLeaves, newForm, newLeaf, nextLeafId,
     stepProblems, STEPS, toPlanInput, type BatchKind, type CheckContext, type PriceMode, type Purpose, type WizardForm,
 } from './wizard-model';
 import { WizardPreview } from './wizard-preview';
@@ -199,6 +199,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
     const today = taipeiDate(ctx.now);
     const days = { min: today, max: addDays(today, status.limits?.validityDays ?? 30) };
     const modes = priceModes(!sell);
+    const priceFix = current === 'action' ? fixedPriceFix(form, ctx) : null;
     const mode = modes.find(m => m.value === form.priceMode)!;
 
     return (
@@ -299,6 +300,11 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
                         <NumberField label={sell ? '往下減幾檔' : '往上加幾檔'} value={form.ticks} onChange={ticks => patch({ ticks })} min={0} max={50} step={1} unit='檔' decimals={0} problem={problems.ticks} hint={`以${BASE_TEXT[form.base]}為準。1 檔是這檔股票最小的跳動單位。`} testId='cond-ticks' />
                     )}
                     {form.priceMode === 'fixed' && <PriceField label={`${sideWord(form.side)}價格`} value={form.fixed} onChange={fixed => patch({ fixed })} contract={contract} last={last} problem={problems.fixed} testId='cond-fixed' />}
+                    {priceFix && (
+                        <InlineNote tone='warn' role='status' testId='cond-fixed-limit' action={{ label: priceFix.label, onClick: () => patch({ fixed: priceFix.price }), testId: 'cond-fixed-limit-use' }}>
+                            {priceFix.text}
+                        </InlineNote>
+                    )}
                     {rangeOpen
                         ? (
                             <div className={s.card}>
