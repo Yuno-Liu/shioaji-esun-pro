@@ -3,13 +3,15 @@
 // 走勢的時間軸位置（xs：股票／指數 09:00–13:30、期貨日盤與夜盤）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ fetchKbars: vi.fn() }));
-vi.mock('../../lib/shioaji', () => ({ fetchKbars: m.fetchKbars }));
+const m = vi.hoisted(() => ({ fetchKbars: vi.fn(), health: vi.fn() }));
+vi.mock('../../lib/shioaji', () => ({ fetchKbars: m.fetchKbars, fetchHealth: m.health }));
 // 每日查詢流量還有：空的結果就是沒有資料（流量用完見 watch-sparkline-us.test.ts）
 vi.mock('../../lib/api', () => ({ apiGet: async () => ({ connections: 1, bytes: 1, limit_bytes: 100, remaining_bytes: 99 }), apiPost: async () => { throw new Error('不該呼叫'); } }));
 
+import { RECOVERY_POLL_MS } from '../../lib/chart-history-recovery';
 import type { ContractInfo } from '../../lib/types/contract';
 import { wallClockToUtc } from '../../lib/utils/kbars';
+import { resetBrokerRecoveryForTest } from './broker-recovery';
 import {
     currentSparkKey,
     getSparklinePoints,
@@ -50,11 +52,15 @@ const fut = (code = 'TXFR1') => ({ code, security_type: 'FUT' as const, exchange
 /** 標的是股票的期貨（root 決定有沒有夜盤） */
 const stockFut = (root: string) => ({ ...fut(`${root}K6`), root, underlying_kind: 'S', underlying_code: '2330' });
 const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+const UP = { status: 'healthy', session_recovering: false };
+const DOWN = { status: 'unhealthy', session_recovering: true };
 const range = (call: number) => (m.fetchKbars.mock.calls[call] as unknown[]).slice(1, 3);
 
 beforeEach(() => {
     resetSparklinesForTest();
     m.fetchKbars.mockReset();
+    m.health.mockReset().mockResolvedValue(UP);
+    resetBrokerRecoveryForTest();
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     at('2026-11-04T10:00:00'); // 週三盤中
 });
@@ -586,6 +592,94 @@ describe('retainSparkline：佇列', () => {
         const again = retainSparkline(stk('3'));
         expect(sparklineQueueForTest().queued).toBe(1);
         again();
+    });
+});
+
+describe('券商斷線恢復後補查', () => {
+    const LOST = new Error('500 SolClient: NotReady, SessionNotEstablished');
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    const asked = () => m.fetchKbars.mock.calls.map(c => (c[0] as { code: string }).code);
+    const bars = () => kbars(minutes('2026-11-04T09:01:00', 5));
+    const release: (() => void)[] = [];
+    const show = (code: string) => { const off = retainSparkline(stk(code)); release.push(off); return off; };
+    // 讓等待恢復的迴圈結束，不留到下一個測試
+    afterEach(async () => { release.splice(0).forEach(off => off()); await wait(4 * RECOVERY_POLL_MS); });
+
+    it('失敗的列：恢復後很快就有線，不必等 15 分鐘；各查一次、錯開送出；已經有線的不多查', async () => {
+        m.health.mockResolvedValue(DOWN);
+        m.fetchKbars.mockImplementation(async (c: { code: string }) => { if (c.code === 'A0') return bars(); throw LOST; });
+        for (const code of ['A0', 'A1', 'A2', 'A3', 'A4', 'A5', 'A6']) show(code);
+        await wait(2 * RECOVERY_POLL_MS);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(7);
+        const at: number[] = [];
+        m.fetchKbars.mockReset().mockImplementation(async () => { at.push(Date.now()); return bars(); });
+        m.health.mockResolvedValue(UP);
+        await wait(3 * RECOVERY_POLL_MS);
+        expect(asked().sort()).toEqual(['A1', 'A2', 'A3', 'A4', 'A5', 'A6']);
+        for (let i = 1; i < at.length; i++) expect(at[i]! - at[i - 1]!).toBeGreaterThanOrEqual(400);
+        expect(getSparklinePoints('A6')).toHaveLength(5);
+        const health = m.health.mock.calls.length;
+        await wait(SPARK_RETRY_MS);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(6);
+        expect(m.health).toHaveBeenCalledTimes(health); // 沒有在等的就不再問
+    });
+
+    it('不可見的列：恢復時不查，之後可見才查', async () => {
+        m.health.mockResolvedValue(DOWN);
+        m.fetchKbars.mockRejectedValue(LOST);
+        show('2330')();
+        await wait(RECOVERY_POLL_MS);
+        m.fetchKbars.mockReset().mockResolvedValue(bars());
+        m.health.mockResolvedValue(UP);
+        await wait(4 * RECOVERY_POLL_MS);
+        expect(m.fetchKbars).not.toHaveBeenCalled();
+        show('2330');
+        await wait(RECOVERY_POLL_MS);
+        expect(getSparklinePoints('2330')).toHaveLength(5);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+    });
+
+    it('恢復後又失敗：不連續重打，等 SPARK_RETRY_MS 或下一次斷線恢復', async () => {
+        m.fetchKbars.mockRejectedValue(LOST);
+        show('2330');
+        await wait(SPARK_RETRY_MS / 2);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+        m.health.mockResolvedValue(DOWN);
+        await wait(2 * RECOVERY_POLL_MS);
+        m.health.mockResolvedValue(UP);
+        await wait(2 * RECOVERY_POLL_MS);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(3);
+    });
+
+    it('恢復後排到了、還沒送出就離開畫面：再可見時照樣查', async () => {
+        m.health.mockResolvedValue(DOWN);
+        m.fetchKbars.mockRejectedValue(LOST);
+        const off = show('2330');
+        await wait(RECOVERY_POLL_MS);
+        // 兩個慢的占住佇列
+        m.fetchKbars.mockReset().mockImplementation((c: { code: string }) => (c.code === '2330' ? Promise.resolve(bars()) : new Promise(resolve => setTimeout(() => resolve(bars()), 60_000))));
+        show('B1');
+        show('B2');
+        m.health.mockResolvedValue(UP);
+        await wait(2 * RECOVERY_POLL_MS);
+        expect(sparklineQueueForTest()).toEqual({ queued: 1, inflight: 2 });
+        off();
+        await wait(60_000);
+        expect(asked()).toEqual(['B1', 'B2']);
+        show('2330');
+        await wait(2 * RECOVERY_POLL_MS);
+        expect(asked()).toEqual(['B1', 'B2', '2330']);
+    });
+
+    it('伺服器正常時的失敗（逾時）：照舊等 SPARK_RETRY_MS，伺服器狀態只問一次', async () => {
+        m.fetchKbars.mockRejectedValue(new Error('timeout'));
+        show('2330');
+        show('2317');
+        await wait(SPARK_RETRY_MS - 1_000);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+        expect(m.health).toHaveBeenCalledTimes(1);
+        await wait(2_000);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(4);
     });
 });
 
