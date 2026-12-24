@@ -85,7 +85,7 @@ import { resetOlderForTest, shiftDate } from '../lib/chart-daily-older';
 import { resetHistoryEntriesForTest } from '../lib/chart-history-freshness';
 import type { ChartPeriod } from '../lib/chart-ranges';
 import { resetIndicatorSettingsForTest, setIndicatorSettings } from '../lib/mobile-indicators';
-import { TradeChart } from './trade-chart';
+import { AUTO_OLDER_DELAY_MS, TradeChart } from './trade-chart';
 
 const stock = { exchange: 'TSE', code: '2330', security_type: 'STK', target_code: null, name: '台積電', currency: 'TWD', limit_up: 1175, limit_down: 963, reference: 1070, day_trade: 'Yes' } as unknown as ContractInfo;
 
@@ -106,6 +106,8 @@ async function render(contract = stock, period: ChartPeriod = '1D') {
     await act(async () => { if (view) view.update(el); else view = create(el, { createNodeMock: nodeMock }); });
     await flush();
 }
+/** 打開夠久，指標根數不夠時可以自動載入 */
+const stay = async () => { await flush(AUTO_OLDER_DELAY_MS / 6); await flush(); };
 const unmount = async () => { await act(async () => view?.unmount()); view = undefined; };
 const wrap = (): ReactTestInstance => view!.root.findByProps({ 'data-testid': 'trade-chart' });
 const status = () => view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === 'chart-older').map(n => {
@@ -420,7 +422,7 @@ describe('重抓進行中', () => {
         ma(120);
         m.post.mockRejectedValueOnce(new Error('timeout'));
         await render();
-        await flush();
+        await stay();
         const settle = holdRefresh();
         await refresh();
         expect(status()).toBe('載入失敗，點此重試');
@@ -439,7 +441,7 @@ describe('重抓進行中', () => {
         ma(120);
         m.post.mockRejectedValueOnce(new Error('timeout'));
         await render();
-        await flush();
+        await stay();
         const settle = holdRefresh();
         await refresh();
         await act(async () => { retry()!.props.onClick(); });
@@ -455,7 +457,7 @@ describe('重抓進行中', () => {
         ma(120);
         m.post.mockRejectedValueOnce(new Error('timeout'));
         await render();
-        await flush();
+        await stay();
         let answer!: (v: unknown) => void;
         m.fetchHistory.mockImplementationOnce(() => new Promise(ok => { answer = ok; }));
         await refresh();
@@ -470,7 +472,7 @@ describe('指標根數不夠時自動載入', () => {
     it('一段接一段（MA200 要兩段），夠了就停', async () => {
         ma(20, 200);
         await render();
-        await flush();
+        await stay();
         expect(m.post).toHaveBeenCalledTimes(2);
         expect(main().data.length).toBeGreaterThanOrEqual(200);
         const line = m.all.filter(s => s.type === 'Line').at(-1)!;
@@ -479,8 +481,9 @@ describe('指標根數不夠時自動載入', () => {
         expect(m.post).toHaveBeenCalledTimes(2);
     });
 
-    it('打開後才加 MA120 也會載入', async () => {
+    it('打開一陣子後才加 MA120：馬上載入', async () => {
         await render();
+        await stay();
         expect(m.post).not.toHaveBeenCalled();
         await act(async () => { ma(120); });
         await flush();
@@ -491,7 +494,7 @@ describe('指標根數不夠時自動載入', () => {
         ma(120);
         m.post.mockResolvedValue(kbars('', '', true));
         await render();
-        await flush();
+        await stay();
         expect(m.post).toHaveBeenCalledTimes(2);
         expect(status()).toBe('已載入到 2026/08/26，已經是最早的資料');
         await pan({ from: 0, to: 60 });
@@ -513,7 +516,7 @@ describe('指標根數不夠時自動載入', () => {
         const { fns, show } = stubDocument('hidden');
         ma(120);
         await render();
-        await flush();
+        await stay();
         expect(m.post).not.toHaveBeenCalled();
         await show('visible');
         expect(m.post).toHaveBeenCalledTimes(1);
@@ -522,12 +525,75 @@ describe('指標根數不夠時自動載入', () => {
     });
 });
 
+describe('快速按上一檔／下一檔', () => {
+    const other = (code: string) => ({ ...stock, code } as ContractInfo);
+
+    it('經過的商品不自動查較早的資料；停下來的那一檔才查', async () => {
+        ma(120);
+        for (const code of ['2330', '2317', '2454', '2603']) await render(other(code));
+        expect(m.post).not.toHaveBeenCalled();
+        await act(async () => { vi.advanceTimersByTime(AUTO_OLDER_DELAY_MS - 200); }); // 前三檔早已超過時間
+        expect(m.post).not.toHaveBeenCalled();
+        await stay();
+        expect(m.post.mock.calls.map(c => (c[1] as { contract: { code: string } }).contract.code)).toEqual(['2603']);
+    });
+
+    it('還沒到時間就離開：不查，也不留計時器', async () => {
+        ma(120);
+        await render();
+        await unmount();
+        expect(vi.getTimerCount()).toBe(0);
+        await stay();
+        expect(m.post).not.toHaveBeenCalled();
+    });
+
+    it('使用者拖移不必等', async () => {
+        ma(120);
+        await render();
+        await pan({ from: 0, to: 60 });
+        await flush();
+        expect(m.post).toHaveBeenCalledTimes(1);
+    });
+
+    it('甲、乙、再回甲，甲的那一段還在路上：只查一次，回來後接上', async () => {
+        ma(120);
+        await render();
+        let answer!: (v: unknown) => void;
+        m.post.mockImplementationOnce(() => new Promise(r => { answer = r; }));
+        await stay();
+        expect(m.post).toHaveBeenCalledTimes(1);
+        await render(other('2317'));
+        await render();
+        await stay();
+        expect(status()).toBe('載入更早的資料…');
+        await act(async () => { answer(kbars('2026-04-28', '2026-08-25')); });
+        await flush();
+        expect(ranges()).toEqual([['2026-04-28', '2026-08-25']]);
+        expect(status()).toBe('已載入到 2026/04/28');
+        expect(main().data).toHaveLength(kbars('2026-04-28', '2026-12-24').datetime.length / 2);
+    });
+
+    it('甲的那一段在乙的時候回來：回到甲直接有，不再查', async () => {
+        await render();
+        let answer!: (v: unknown) => void;
+        m.post.mockImplementationOnce(() => new Promise(r => { answer = r; }));
+        await pan({ from: 0, to: 60 });
+        await flush();
+        await render(other('2317'));
+        await act(async () => { answer(kbars('2026-04-28', '2026-08-25')); });
+        await flush();
+        await render();
+        expect(status()).toBe('已載入到 2026/04/28');
+        expect(m.post).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('停下來', () => {
     it('失敗：顯示重試鍵，不自動重試（捲動、重抓都不會）；點一下才再查', async () => {
         ma(120);
         m.post.mockRejectedValue(new Error('timeout'));
         await render();
-        await flush();
+        await stay();
         expect(m.post).toHaveBeenCalledTimes(1);
         expect(status()).toBe('載入失敗，點此重試');
         await pan({ from: 0, to: 60 });
@@ -564,7 +630,7 @@ describe('停下來', () => {
         ma(120);
         m.percent = percent;
         await render();
-        await flush();
+        await stay();
         expect(m.post).not.toHaveBeenCalled();
         expect(status()).toContain(text);
         m.percent = 10; // 隔天恢復後點一下
@@ -583,7 +649,7 @@ describe('換商品、離開再回來、重抓', () => {
         await flush();
         ma(120);
         await render({ ...stock, code: '2317' } as ContractInfo);
-        await flush();
+        await stay();
         expect(m.post).toHaveBeenCalledTimes(1); // 新商品也需要，但要等前一個
         const count = main().data.length;
         await act(async () => { answer(kbars('2026-04-28', '2026-08-25')); });

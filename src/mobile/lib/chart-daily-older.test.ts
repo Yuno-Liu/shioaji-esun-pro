@@ -4,9 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase } from '../../lib/types/contract';
 import type { Candle } from '../../lib/types/market';
 
-const m = vi.hoisted(() => ({ post: vi.fn(), usage: vi.fn() }));
+const m = vi.hoisted(() => ({ post: vi.fn(), usage: vi.fn(), base: 'http://api' }));
 vi.mock('../../lib/api', () => ({ apiGet: m.usage, apiPost: m.post }));
-vi.mock('../../lib/runtime', () => ({ getApiBase: () => 'http://api' }));
+vi.mock('../../lib/runtime', () => ({ getApiBase: () => m.base }));
 
 import { aggregate, kbarsToCandles } from '../../lib/utils/kbars';
 import { chartMarketFor } from './chart-market';
@@ -60,6 +60,7 @@ const stopOf = async (p: Promise<unknown>) => {
 
 beforeEach(() => {
     resetOlderForTest();
+    m.base = 'http://api';
     m.post.mockReset();
     m.usage.mockReset().mockResolvedValue(usage(10));
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -188,7 +189,7 @@ describe('停下來', () => {
 });
 
 describe('同時只有一個請求', () => {
-    it('換商品：等前一檔的回來才送，前一檔晚到的不用', async () => {
+    it('換商品：等前一檔的回來才送，前一檔晚到的不交給圖', async () => {
         let answer!: (v: unknown) => void;
         m.post.mockImplementationOnce(() => new Promise(r => { answer = r; })).mockResolvedValue(kbars(rows('2026-10-15', '2026-11-18', true)));
         let gone = false;
@@ -204,6 +205,79 @@ describe('同時只有一個請求', () => {
         expect((await next)!.part.length).toBeGreaterThan(20);
         expect(await third).toBeNull(); // 排隊時已取消：不送
         expect(m.post).toHaveBeenCalledTimes(2);
+    });
+});
+
+describe('查詢途中換走：回來的存進快取，換回來不再查', () => {
+    const start = first('2026-08-26', at('2026-08-26', 541));
+    const part = () => kbars(rows('2026-04-28', '2026-08-25', false));
+    /** 送出後就換走；回傳讓它回來並等它結束的函式 */
+    async function leave(stale?: () => boolean, after?: () => void) {
+        let answer!: (v: unknown) => void;
+        m.post.mockImplementationOnce(() => new Promise(r => { answer = r; }));
+        let gone = false;
+        const old = loadOlderPart({ ...req(stock, start, () => gone), stale });
+        await vi.waitFor(() => expect(m.post).toHaveBeenCalledTimes(1));
+        gone = true;
+        after?.();
+        return async (body: unknown) => { answer(body); expect(await old).toBeNull(); };
+    }
+
+    it('晚到的照樣聚合、存起來', async () => {
+        const settle = await leave();
+        await settle(part());
+        const kept = cachedOlder(stock, '2026-08-26')!;
+        expect(kept).toMatchObject({ from: '2026-04-28', base: '2026-08-26', seam: start.seam, earliest: false });
+        expect(kept.bars).toHaveLength(rows('2026-04-28', '2026-08-25', false).length / 9);
+    });
+
+    it('換回來已經在排隊：用剛存的那一段，不送第二個；再往前才查下一段', async () => {
+        const settle = await leave();
+        const back = loadOlderPart(req(stock, start));
+        await settle(part());
+        const got = (await back)!;
+        expect(got.older).toEqual(cachedOlder(stock, '2026-08-26'));
+        expect(got.part).toEqual(got.older.bars);
+        expect(m.post).toHaveBeenCalledTimes(1);
+        m.post.mockResolvedValue(kbars(rows('2025-12-29', '2026-04-27', false)));
+        await loadOlderPart(req(stock, got.older));
+        expect(m.post.mock.calls[1]![1]).toMatchObject({ start: '2025-12-29', end: '2026-04-27' });
+    });
+
+    it('第一段的起點不同：不用剛存的那一段，照常查', async () => {
+        const settle = await leave();
+        const back = loadOlderPart(req(stock, { ...start, seam: start.seam + 60, firstTime: start.seam + 60 }));
+        m.post.mockResolvedValue(part());
+        await settle(part());
+        expect(await back).not.toBeNull();
+        expect(m.post).toHaveBeenCalledTimes(2);
+    });
+
+    it('等待期間換了伺服器位址：存在原來那一台的名下', async () => {
+        const settle = await leave(undefined, () => { m.base = 'http://other'; });
+        await settle(part());
+        expect(cachedOlder(stock, '2026-08-26')).toBeNull();
+        m.base = 'http://api';
+        expect(cachedOlder(stock, '2026-08-26')?.from).toBe('2026-04-28');
+    });
+
+    it('起點已經變了、流量在途中用完、查詢失敗：都不存', async () => {
+        await (await leave(() => true))(part());
+        expect(olderCacheSizeForTest()).toBe(0);
+        m.post.mockClear();
+        await (await leave(undefined, () => { m.usage.mockResolvedValue(usage(100)); }))(part());
+        expect(olderCacheSizeForTest()).toBe(0);
+        m.usage.mockResolvedValue(usage(10));
+        m.post.mockClear();
+        await (await leave())({ detail: 'x' });
+        expect(olderCacheSizeForTest()).toBe(0);
+    });
+
+    it('回來的是空的一段：換走後不再往前查，換回來從下一段接著查', async () => {
+        const settle = await leave();
+        await settle(kbars([]));
+        expect(m.post).toHaveBeenCalledTimes(1);
+        expect(cachedOlder(stock, '2026-08-26')).toMatchObject({ from: '2026-04-28', bars: [], earliest: false });
     });
 });
 
@@ -223,11 +297,16 @@ describe('上限與快取', () => {
         }
     });
 
+    it('一路看過 60 檔，回到第一檔還在', () => {
+        for (let i = 0; i < 60; i++) storeOlder({ ...stock, code: `C${i}` } as ContractBase, first('2026-08-26', 1));
+        expect(cachedOlder({ ...stock, code: 'C0' } as ContractBase, '2026-08-26')?.base).toBe('2026-08-26');
+    });
+
     it('每檔各一份、有檔數上限；起始日太舊就不沿用', () => {
         for (let i = 0; i < MAX_OLDER_SYMBOLS + 3; i++) storeOlder({ ...stock, code: `C${i}` } as ContractBase, first('2026-08-26', 1));
         expect(olderCacheSizeForTest()).toBe(MAX_OLDER_SYMBOLS);
         expect(cachedOlder({ ...stock, code: 'C0' } as ContractBase, '2026-08-26')).toBeNull();
-        expect(cachedOlder({ ...stock, code: 'C14' } as ContractBase, '2026-08-28')?.base).toBe('2026-08-26');
-        expect(cachedOlder({ ...stock, code: 'C14' } as ContractBase, '2026-09-10')).toBeNull();
+        expect(cachedOlder({ ...stock, code: `C${MAX_OLDER_SYMBOLS + 2}` } as ContractBase, '2026-08-28')?.base).toBe('2026-08-26');
+        expect(cachedOlder({ ...stock, code: `C${MAX_OLDER_SYMBOLS + 2}` } as ContractBase, '2026-09-10')).toBeNull();
     });
 });

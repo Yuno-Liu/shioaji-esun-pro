@@ -28,7 +28,8 @@
 // - 資料：fetchMobileChartHistory()（chart-history-cache.ts；每組只留最新一份，記憶體有上限）→ kbarsToCandles() → aggregate()（走勢改挑當日時段）；最多 5,000 根；
 //   最後一根由即時成交（onAnyTick；指數用 quote_idx）更新。試撮（simtrade）揭示價不入圖（與桌面相同），只用來偵測換時段。
 // - 日 K 往左載入更早的資料（台股、指數、期權；lib/chart-daily-older.ts）：使用者拖移、縮放或滾輪使可見範圍往左移、左緣剩不到
-//   NEAR_LEFT_BARS 根才載入一段；一次手勢最多觸發一段。開著的指標根數不夠（例如 MA120）時自動一段接一段，夠了就停。
+//   NEAR_LEFT_BARS 根才載入一段；一次手勢最多觸發一段。開著的指標根數不夠（例如 MA120）時自動一段接一段，夠了就停；
+//   自動載入要等圖打開 AUTO_OLDER_DELAY_MS，快速按上一檔／下一檔經過的商品不花流量（使用者拖移、點重試不必等）。
 //   接在前面時保留看到的那幾根。頁面在背景、第一段還在查、上次停下來（失敗、流量）時都不載入；
 //   正在重抓時移到左緣或點重試會先記著，重抓完才查。狀態在圖表下方左側。
 // - 每日查詢流量用完（#650）：歷史回空時 chart-history-cache 丟 EmptyAnswerError；沒有畫過歷史時疊字顯示流量說明，
@@ -119,7 +120,7 @@ import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
 import { getHistoryEntry, planHistory, setHistoryEntry } from '../lib/chart-history-freshness';
 import { chartMarketFor, resetCumulativeVolume, US_HISTORY_UNAVAILABLE_TEXT, usLineReference } from '../lib/chart-market';
-import { cachedOlder, createOlderStore, dropOlder, joinDaily, loadOlderPart, olderAtLimit, OlderStopError, storeOlder, type OlderDaily, type OlderStop, type OlderStore } from '../lib/chart-daily-older';
+import { cachedOlder, createOlderStore, dropOlder, joinDaily, loadOlderPart, olderAtLimit, OlderStopError, type OlderDaily, type OlderStop, type OlderStore } from '../lib/chart-daily-older';
 import { contractForWindow, dayHighLow, formatIndicatorValue, intradayAverage, intradayBars, linesForWindow, priceLinesKey, type ChartWindow, type PriceLineSpec } from '../lib/chart-model';
 import { capBars, MAX_CHART_BARS, periodDef, type ChartPeriod } from '../lib/chart-ranges';
 import {
@@ -174,6 +175,8 @@ export const LINE_GAP_SECONDS = 180;
 const INITIAL_VISIBLE_BARS = 80;
 /** 日 K：可見範圍左緣的索引小於這個根數時載入更早的一段 */
 export const NEAR_LEFT_BARS = 15;
+/** 指標根數不夠時的自動載入：圖打開這麼久才開始 */
+export const AUTO_OLDER_DELAY_MS = 1500;
 /** 走勢均價線顏色 */
 const AVG_COLOR = INDICATOR_PALETTE[0]!;
 /** 大單、小單累積淨買線顏色（避開漲跌色） */
@@ -653,6 +656,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         let rangeQueued = false;
         /** 使用者點了重試，還沒開始查（重抓進行中先記著，畫面先顯示載入中） */
         let retryPending = false;
+        /** 圖打開夠久了，指標根數不夠時可以自動載入 */
+        let autoReady = false;
         olderStore.set(null);
         /** 開新的一根時補回的量（K 棒時間 → 量）：漏收的成交可能屬於前一根，前一根改由歷史提供時要扣掉 */
         const backfill = new Map<number, number>();
@@ -1346,7 +1351,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                 return;
             }
             if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-            if (!retryPending && !(wantOlder && nearLeft()) && !indicatorsShort()) return;
+            if (!retryPending && !(wantOlder && nearLeft()) && !(autoReady && indicatorsShort())) return;
             panned = false;
             wantOlder = false;
             retryPending = false;
@@ -1355,11 +1360,10 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             publishOlder();
             const at = seam;
             const from = older ?? { base, seam: at, from: base, bars: [], firstTime: at, earliest: false };
-            void loadOlderPart({ contract: ct, from, label: label => mk.labelTime(label, minutes), cancelled: () => cancelled }).then(
+            void loadOlderPart({ contract: ct, from, label: label => mk.labelTime(label, minutes), cancelled: () => cancelled, stale: () => seam !== at }).then(
                 got => {
                     if (!got || cancelled || seam !== at) return; // 換了商品、週期，或第一段的起點變了：不用這份
                     older = got.older;
-                    storeOlder(ct, older);
                     if (got.part.length > 0) prependDaily(got.part);
                 },
                 (e: unknown) => { olderStop = e instanceof OlderStopError ? e.stop : 'failed'; },
@@ -1397,7 +1401,12 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             maybeLoadOlder();
         };
         const onVisible = () => maybeLoadOlder();
+        let autoTimer: ReturnType<typeof setTimeout> | null = null;
         if (olderOn) {
+            autoTimer = setTimeout(() => {
+                autoReady = true;
+                maybeLoadOlder();
+            }, AUTO_OLDER_DELAY_MS);
             chart.timeScale().subscribeVisibleLogicalRangeChange(onOlderRange);
             if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', onVisible);
         }
@@ -1803,6 +1812,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         return () => {
             cancelled = true;
             offTick();
+            if (autoTimer !== null) clearTimeout(autoTimer);
             if (olderOn && typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', onVisible);
             panOlderRef.current = () => undefined;
             retryOlderRef.current = () => undefined;

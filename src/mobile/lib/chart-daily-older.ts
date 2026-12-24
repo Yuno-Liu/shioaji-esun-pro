@@ -6,10 +6,11 @@
 //   早於 seam（較新那段的第一根 1 分 K）的才收，再由 joinDaily 把同一天的兩半合成一根——不會少一半，也不會算兩次。
 // - 第一段（chart-history-cache）的起始日在載入更早的資料後固定（base）：隔天重抓仍從同一天起，與舊資料接得上。
 //   第一段的第一根和當時不同（seam 對不上）時整份丟掉，不硬接。
-// - 流量：同一時間全程式只有一個請求，換商品時先前的還沒回來就等它；每段查之前先看流量，用完或已用八成就不查；
+// - 流量：同一時間全程式只有一個請求，換商品時先前的還沒回來就等它。已經送出的，換了商品照樣聚合、存進快取
+//   （流量已經花了，換回來不必再查）；換回來時若已經在排隊，輪到時直接用剛存的那一段。每段查之前先看流量，用完或已用八成就不查；
 //   查完再看一次，用完了就整段不要（可能只回了伺服器存過的那幾天）。失敗不自動重試，也不走 fetchKbars（它會重試 3 次）。
 // - 空的一段不等於沒有更早的資料：流量還有、而且再往前一段也是空的，才算最早（停牌很久的股票中間會空一段）。
-// - 快取：每檔一份日 K，最多 MAX_OLDER_SYMBOLS 檔（最近使用者優先）；股票 3 年約 730 根，全部約 1 MB。
+// - 快取：每檔一份日 K，最多 MAX_OLDER_SYMBOLS 檔（最近使用者優先）；股票 3 年約 730 根，每檔都載入到上限時全部約 6 MB。
 
 import { apiGet, apiPost } from '../../lib/api';
 import { checkQuoteQuota } from '../../lib/quote-quota';
@@ -21,7 +22,7 @@ import { aggregate, dateStrOffset, kbarsToCandles } from '../../lib/utils/kbars'
 import { dailyLimitDays, mobileRangeDays } from './chart-ranges';
 
 /** 保留幾檔的較早日 K */
-export const MAX_OLDER_SYMBOLS = 12;
+export const MAX_OLDER_SYMBOLS = 60;
 /** 固定的起始日比現在的起始日早超過這個天數就不沿用（第一段會越抓越長） */
 export const MAX_BASE_AGE_DAYS = 7;
 /** 相鄰兩個交易日最多隔幾天算正常（春節連假約 12 天）；超過時要確認流量才收 */
@@ -94,8 +95,7 @@ export function cachedOlder(c: ContractBase, freshStart: string): OlderDaily | n
     return hit;
 }
 
-export function storeOlder(c: ContractBase, older: OlderDaily): void {
-    const key = keyOf(c);
+export function storeOlder(c: ContractBase, older: OlderDaily, key = keyOf(c)): void {
     cache.delete(key);
     cache.set(key, older);
     while (cache.size > MAX_OLDER_SYMBOLS) cache.delete(cache.keys().next().value!);
@@ -139,21 +139,31 @@ function hasHole(bars: readonly Candle[], start: string, seam: number): boolean 
 /** 進行中的請求（全程式最多一個） */
 let running: Promise<unknown> | null = null;
 
+export interface OlderPart {
+    older: OlderDaily;
+    /** 這次多出來的那一段 */
+    part: Candle[];
+}
+/** 查詢途中換走、回來時沒有圖可接的那一段：已經換回來的圖還停在 prev，輪到它時直接用這份 */
+let missed: { key: string; prev: OlderDaily; got: OlderPart } | null = null;
+
 export interface OlderRequest {
     contract: ContractBase;
     /** 目前最早的位置：還沒載入過時由第一段給 */
     from: OlderDaily;
     /** 1 分 K 標籤 → 日 K 標籤（圖表的 labelTime） */
     label: (time: number) => number;
-    /** 已換商品、換週期或離開：不再送出，回來的也不用 */
+    /** 已換商品、換週期或離開：不再送出；已經送出的回來後只存快取 */
     cancelled: () => boolean;
+    /** 第一段的起點已經變了，接不上：回來的不用也不存 */
+    stale?: () => boolean;
 }
 
 /**
- * 往前載入一段。回傳新的較早日 K 與這次多出來的那一段（part）；已取消時回 null；
+ * 往前載入一段並存進快取。回傳新的較早日 K 與這次多出來的那一段（part）；已取消、接不上時回 null；
  * 停下來時丟 OlderStopError。遇到空的一段會接著再查一段，兩段都空才算最早。
  */
-export async function loadOlderPart(req: OlderRequest): Promise<{ older: OlderDaily; part: Candle[] } | null> {
+export async function loadOlderPart(req: OlderRequest): Promise<OlderPart | null> {
     while (running) await running.catch(() => undefined);
     if (req.cancelled()) return null;
     const work = loadPart(req);
@@ -165,7 +175,17 @@ export async function loadOlderPart(req: OlderRequest): Promise<{ older: OlderDa
     }
 }
 
-async function loadPart({ contract, from: prev, label, cancelled }: OlderRequest): Promise<{ older: OlderDaily; part: Candle[] } | null> {
+async function loadPart({ contract, from: prev, label, cancelled, stale }: OlderRequest): Promise<OlderPart | null> {
+    const finish = (key: string, got: OlderPart): OlderPart | null => {
+        if (stale?.()) return null;
+        const left = cancelled();
+        missed = left ? { key, prev, got } : null;
+        storeOlder(contract, got.older, key);
+        return left ? null : got;
+    };
+    if (missed && missed.key === keyOf(contract) && missed.prev.base === prev.base && missed.prev.seam === prev.seam && missed.prev.from === prev.from) {
+        return finish(missed.key, missed.got);
+    }
     const secType = contract.security_type;
     const limit = dateStrOffset(dailyLimitDays(secType));
     const partDays = mobileRangeDays('1D', secType);
@@ -178,26 +198,26 @@ async function loadPart({ contract, from: prev, label, cancelled }: OlderRequest
         const wanted = shiftDate(from, -partDays);
         const start = wanted < limit ? limit : wanted;
         let part: Candle[];
+        // 送出前就記下：等待期間換了伺服器位址，也不會存到別台的名下
+        const key = keyOf(contract);
         try {
             const answer = await apiPost<KBars>('/api/v1/data/kbars', { contract: requestContract(contract), start, end }, { timeoutMs: HISTORY_TIMEOUT_MS });
-            if (cancelled()) return null;
             // 分鐘資料只活在這一行：聚合後就丟
             const minutes = kbarsToCandles(answer).filter(b => b.time < prev.firstTime);
             part = aggregate(minutes, 1440, 0, label);
             from = start;
             const after = await checkQuoteQuota(true);
-            if (cancelled()) return null;
             if (after === 'used') throw new OlderStopError('quota-used');
             if (after === 'unknown' && (part.length === 0 || hasHole(part, start, prev.firstTime))) throw new OlderStopError('quota-unknown');
             if (part.length > 0) {
-                return { older: { ...prev, from, bars: joinDaily(part, prev.bars), firstTime: minutes[0]!.time, earliest: false }, part };
+                return finish(key, { older: { ...prev, from, bars: joinDaily(part, prev.bars), firstTime: minutes[0]!.time, earliest: false }, part });
             }
         } catch (e) {
             if (cancelled()) return null;
             throw e instanceof OlderStopError ? e : new OlderStopError('failed');
         }
         empty += 1;
-        if (empty >= 2 || from <= limit) return { older: { ...prev, from, earliest: empty >= 2 }, part };
+        if (empty >= 2 || from <= limit || cancelled()) return finish(key, { older: { ...prev, from, earliest: empty >= 2 }, part });
     }
 }
 
@@ -239,5 +259,6 @@ export function olderCacheSizeForTest(): number {
 }
 export function resetOlderForTest(): void {
     cache.clear();
+    missed = null;
     running = null;
 }
