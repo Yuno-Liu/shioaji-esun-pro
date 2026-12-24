@@ -34,6 +34,7 @@ vi.mock('../../lib/trade', () => ({ notify: api.notify }));
 
 import type { ContractInfo } from '../../lib/types/contract';
 import { getLatestMobileWatchlist, useMobileWatchlist, WatchlistProvider, type MobileWatchlist } from '../lib/watchlist-context';
+import { WatchlistWriteError } from '../../lib/watchlist-confirm';
 import { deleteGroups, groupDeleteBlocked, groupDeleteSummary } from './watch-edit-controls';
 
 type Base = { code: string; security_type: string; exchange: string };
@@ -253,6 +254,39 @@ describe('deleteGroups（真的 useWatchlist）', () => {
         expect(api.log).toEqual(['DELETE watch', 'GET', 'INFO A', 'INFO B', 'SNAPSHOTS']);
         expect(ids()).toEqual(['main', 'watch', 'other']);
         expect(groupDeleteSummary(r, 2, '主要')).toEqual({ kind: 'err', title: '群組刪除未完成', body: '已刪除 0 個，2 個未刪除：「觀察」HTTP 500。' });
+    });
+
+    it('沒有收到刪除結果：不說「未刪除」，請使用者核對；沒有送出的另外算', async () => {
+        await mount();
+        api.deleteWatchlist.mockImplementation(async () => { throw new WatchlistWriteError('unconfirmed', '沒有收到伺服器的結果'); });
+        const r = await run(deleteGroups(() => state, [P('main', '主要'), P('watch', '觀察')], () => undefined));
+        await flush();
+        const body = groupDeleteSummary(r, 2, '主要')!.body;
+        expect(body).toBe('已刪除 0 個，「觀察」沒有確認已刪除，請核對清單。其餘 1 個還沒有刪除。');
+        expect(api.deleteWatchlist).toHaveBeenCalledTimes(1);
+    });
+
+    it('目前群組沒有收到刪除結果：也不說「未刪除」', async () => {
+        await mount();
+        api.deleteWatchlist.mockImplementation(async (id: string) => {
+            if (id === 'main') throw new WatchlistWriteError('unconfirmed', '沒有收到伺服器的結果');
+            server = server.filter(l => l.id !== id);
+        });
+        const r = await run(deleteGroups(() => state, [P('main', '主要'), P('watch', '觀察')], () => undefined));
+        await flush();
+        expect(r).toMatchObject({ deleted: ['觀察'], unsure: '主要' });
+        expect(groupDeleteSummary(r, 2, '主要')!.body).toBe('已刪除 1 個，「主要」沒有確認已刪除，請核對清單。');
+    });
+
+    it('群組已在別處刪除（404）：算已刪除，繼續刪後面的', async () => {
+        await mount();
+        api.deleteWatchlist.mockImplementation(async (id: string) => {
+            server = server.filter(l => l.id !== id);
+            if (id === 'watch') throw Object.assign(new Error('404'), { status: 404 });
+        });
+        const r = await run(deleteGroups(() => state, [P('watch', '觀察'), P('other', '短線')], () => undefined));
+        await flush();
+        expect(r).toMatchObject({ deleted: ['觀察', '短線'], reason: null });
     });
 
     it('第二個失敗：第一個已刪，停止並重新讀取', async () => {

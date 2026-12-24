@@ -3,6 +3,7 @@
 // - 名稱先去頭尾空白；空白、與其他清單同名都不送出（重新命名時不和自己比）。
 // - 送出由父層處理：新增＝useMobileWatchlist().createList（失敗丟錯）；重新命名＝renameCurrentList
 //   （回傳 false＝被拒或失敗，面板保持開啟、顯示原因；注意改名會換清單 id）。成功才關閉面板。
+// - 改名沒有收到結果時，伺服器上可能已有新名稱的清單；用同樣的名稱再存一次由 hook 接著完成，所以那個名稱不當成重複擋下。
 // - 列大小（lib/watch-prefs）以清單 id 為鍵：改名換 id 後帶到新的 id。
 // - 只做清單管理，不會下單。
 
@@ -13,6 +14,9 @@ import { button } from '../styles/controls.css';
 import * as styles from '../styles/watchlist.css';
 import { InlineNote } from '../ui/inline-note';
 import { BottomSheet } from './bottom-sheet';
+
+/** 改名沒有完成；確切原因（結果未確認、名稱重複、清單載入中）由 hook 的通知說明 */
+export const RENAME_UNFINISHED = '改名還沒有完成，原因請看通知。要接著完成時，名稱不用改，再按一次「儲存」。';
 
 /** 清單名稱長度上限（字元） */
 export const LIST_NAME_MAX = 20;
@@ -26,6 +30,10 @@ export function checkListName(raw: string, names: readonly string[], current?: s
     if (name !== current && names.includes(name)) return { ok: false, error: `已有名為「${name}」的清單` };
     return { ok: true, name };
 }
+
+/** 沒有完成的改名（清單 id 與新名稱）。放在模組層：離開自選頁再回來也能接著做，和 hook 的記錄一樣 */
+let unfinished: { id: string | undefined; name: string } | null = null;
+export const resetWatchListSheetForTest = () => { unfinished = null; };
 
 export interface WatchListSheetProps {
     /** null：關閉 */
@@ -76,7 +84,8 @@ export function WatchListSheet({ mode, currentName, names, busy, onCreate, onRen
     const submit = async (e?: FormEvent) => {
         e?.preventDefault();
         if (saving || busy || !mode) return;
-        const check = checkListName(value, names, rename ? currentName : undefined);
+        const again = rename && unfinished?.id === listId && unfinished?.name === value.trim();
+        const check = checkListName(value, again ? [] : names, rename ? currentName : undefined);
         if (!check.ok) {
             setError(check.error);
             return;
@@ -90,12 +99,13 @@ export function WatchListSheet({ mode, currentName, names, busy, onCreate, onRen
         renaming.current = rename && listId ? { id: listId, name: check.name } : null;
         try {
             const ok = rename ? await onRename(check.name) : (await onCreate(check.name), true);
+            if (rename) unfinished = ok ? null : { id: listId, name: check.name };
             if (!mounted.current) return;
             if (ok) {
                 onClose();
             } else {
                 renaming.current = null;
-                setError('重新命名失敗，請稍後再試');
+                setError(RENAME_UNFINISHED);
             }
         } catch (err) {
             if (mounted.current) setError(`${rename ? '重新命名' : '新增清單'}失敗：${err instanceof Error && err.message ? err.message : '請稍後再試'}`);
