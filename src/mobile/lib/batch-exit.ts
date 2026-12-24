@@ -19,6 +19,7 @@ import { reconcileAfterUnknownOutcome } from '../../lib/order-outcome';
 import { notify } from '../../lib/trade';
 import type { AccountedPosition } from '../../lib/types/portfolio';
 import { accountKeyOf } from '../components/position-metrics';
+import { rejectionFeedback } from '../hooks/use-fill-sound';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
 import type { ClosePlan } from '../routes/positions-page';
 import { armBatchExit, BATCH_STOPPED, batchExitAbortReason, setBatchExit, type ExpectedConfirm } from './batch-exit-auth';
@@ -150,6 +151,7 @@ export async function runBatchExit(items: readonly BatchExitItem[], deps: BatchR
                 await deps.execute(plan);
                 set(i, { status: 'sent' });
             } catch (err) {
+                rejectionFeedback(err, plan.contract);
                 const outcome = classifyTicketOutcome(err);
                 if (outcome === 'cancelled') {
                     // 使用者停止或離開頁面（abortBatchExit）時，尚未核准的這一筆也被取消：標「已停止剩餘」

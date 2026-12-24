@@ -58,6 +58,7 @@ import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, ty
 import { useTradingActivity } from '../lib/trading-activity';
 import { holdUntilOrdersRead } from '../lib/unsettled';
 import { SheetPresenceContext } from '../ui/sheet-context';
+import { rejectionFeedback } from './use-fill-sound';
 import { useResumeGate } from './use-resume-gate';
 
 // 單位與信用條件的型別只有一份（lib/mobile-store.ts），這裡轉出方便元件取用
@@ -779,6 +780,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
             });
             closeThisTicket();
         } catch (err) {
+            rejectionFeedback(err, contract);
             const outcome = classifyTicketOutcome(err);
             if (outcome === 'cancelled') {
                 if (alive()) setFeedback({ kind: 'cancelled', text: '已取消' });

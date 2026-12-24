@@ -40,6 +40,7 @@ const m = vi.hoisted(() => ({
     submit: vi.fn(),
     notify: vi.fn(),
     reconcile: vi.fn(),
+    rejection: vi.fn(),
     risk: vi.fn((): string | null => null),
     esunLeg: vi.fn((): string | null => null),
 }));
@@ -76,6 +77,7 @@ vi.mock('../../lib/trade', () => {
     return { notify: m.notify, OrderConfirmCancelled };
 });
 vi.mock('../../lib/order-outcome', () => ({ reconcileAfterUnknownOutcome: m.reconcile }));
+vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: m.rejection }));
 vi.mock('../../lib/privacy', () => ({
     usePrivacyMode: () => false,
     usePrivacyMoney: () => h.privMoney,
@@ -655,6 +657,8 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         expect(getMobileUi().ticket).not.toBeNull();
         expect(m.reconcile).not.toHaveBeenCalled();
         expect(anyUnsettled()).toBe(false);
+        // 是不是券商拒單（要不要出聲）由 rejectionFeedback 判斷
+        expect(m.rejection).toHaveBeenCalledWith(expect.objectContaining({ message: '風控鎖單中' }), expect.objectContaining({ code: '2330' }));
     });
 
     it('unknown outcome: amber guidance, closes the ticket, no resend button', async () => {

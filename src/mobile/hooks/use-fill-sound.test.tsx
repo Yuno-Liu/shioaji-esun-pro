@@ -17,12 +17,13 @@ vi.mock('../../lib/stream', () => ({
     },
 }));
 vi.mock('../../lib/order-report', () => ({
-    describeOrderReport: (ev: { kind: string }) => ({ kind: ev.kind === 'deal' || ev.kind === 'err' ? ev.kind : 'info', title: '', lines: [] }),
+    describeOrderReport: (ev: { kind: string; failed?: boolean }) => ({ kind: ev.kind === 'deal' || ev.kind === 'err' ? ev.kind : ev.failed ? 'err' : 'info', title: '', lines: [] }),
 }));
 
 import { resetFillAudioForTest } from '../lib/fill-audio';
 import { FILL_VIBRATE_MS, ORDER_FAILURE_VIBRATE, resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
-import { useFillSound } from './use-fill-sound';
+import { notStarted } from '../lib/errors';
+import { rejectionFeedback, resetRejectionsForTest, SAME_REJECTION_MS, useFillSound } from './use-fill-sound';
 
 class FakeAudioContext {
     state = 'running';
@@ -64,6 +65,7 @@ beforeEach(() => {
     vi.stubGlobal('localStorage', undefined);
     resetMobileDeviceSettingsForTest();
     resetFillAudioForTest();
+    resetRejectionsForTest();
     m.sound = true;
     m.oscillators = 0;
     m.freqs = [];
@@ -151,5 +153,61 @@ describe('useFillSound', () => {
         await act(async () => view?.unmount());
         view = undefined;
         expect(m.listener).toBeNull();
+    });
+});
+
+describe('送出的回應就被券商拒絕', () => {
+    const stock = { code: '2330', target_code: null };
+    const refused = (extra: object = { brokerRejected: true }) => Object.assign(notStarted('價格不合法'), extra);
+    const report = (over: object = {}) => act(() => { m.listener?.({ kind: 'order', opType: 'New', failed: true, id: 'o1', code: '2330', ...over } as { kind: string }); });
+    const cues = () => vibrate.mock.calls.length;
+
+    it.each<[string, object]>([
+        ['永豐回應 Failed、玉山拒單', { brokerRejected: true }],
+        ['伺服器回 400 拒絕', { orderRefused: true }],
+        ['玉山 bridge 回報 rejected', { outcome: 'rejected' }],
+        ['分單平倉的零股腳', { cause: refused() }],
+    ])('%s：響一次', (_, extra) => {
+        rejectionFeedback(refused(extra), stock);
+        expect(m.oscillators).toBe(2);
+        expect(vibrate.mock.calls).toEqual([[ORDER_FAILURE_VIBRATE]]);
+    });
+
+    it('送出前的檢查、結果未知、取消：不響；頁面在背景不響', () => {
+        for (const err of [notStarted('風控鎖單中'), refused({ outcome: 'not_sent' }), Object.assign(new Error('timeout'), { mutationOutcomeUnknown: true }), null, 'x']) rejectionFeedback(err, stock);
+        vi.stubGlobal('document', { visibilityState: 'hidden' });
+        rejectionFeedback(refused(), stock);
+        expect(cues()).toBe(0);
+    });
+
+    it('同一筆委託只響一次，回應和回報誰先到都一樣；另一筆、改刪單失敗照常響', async () => {
+        await mount();
+        rejectionFeedback(refused({ brokerRejected: true, orderId: 'o1' }), stock);
+        await report();
+        await report();
+        expect(cues()).toBe(1);
+        await report({ id: 'o2' });
+        expect(cues()).toBe(2);
+        rejectionFeedback(refused({ brokerRejected: true, orderId: 'o2' }), stock);
+        expect(cues()).toBe(2);
+        await report({ opType: 'Cancel' });
+        expect(cues()).toBe(3);
+    });
+
+    it('回應沒有委託編號：短時間內同商品的一筆回報視為同一筆（連續月以實際商品比對）', async () => {
+        vi.useFakeTimers();
+        await mount();
+        rejectionFeedback(refused(), { code: 'TXFR1', target_code: 'TXFL6' });
+        await report({ code: '2317' });
+        expect(cues()).toBe(2);
+        await report({ code: 'TXFL6', id: 'o2' });
+        expect(cues()).toBe(2);
+        await report({ code: 'TXFL6', id: 'o3' });
+        expect(cues()).toBe(3);
+        rejectionFeedback(refused(), stock);
+        vi.advanceTimersByTime(SAME_REJECTION_MS + 1);
+        await report({ id: 'o4' });
+        expect(cues()).toBe(5);
+        vi.useRealTimers();
     });
 });

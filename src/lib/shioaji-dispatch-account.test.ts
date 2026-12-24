@@ -75,6 +75,14 @@ it.each([false, undefined])('all placement paths reject unsigned accounts in mod
     expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it('a send answered with Failed is a broker rejection with its order id; a local refusal is not', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ ...m.trades[0], status: { status: 'Failed', msg: '價格不合法' } })));
+    await expect(placeFuturesOrder(contract, order, m.accounts[0])).rejects.toMatchObject({ mutationNotStarted: true, brokerRejected: true, orderId: 'id', message: '價格不合法' });
+    mode(false);
+    const local = await placeFuturesOrder(contract, order, m.accounts[0]).catch(e => e);
+    expect(local).not.toHaveProperty('brokerRejected');
+});
+
 it('checks mode again at the actual HTTP boundary after request serialization', async () => {
     const account = m.accounts[0]!;
     Object.assign(account, { toJSON: () => { mode(false); return { ...account, toJSON: undefined }; } });

@@ -1078,7 +1078,8 @@ function ensureAccepted<
     if (t.status?.status === 'Failed') {
         throw Object.assign(
             new Error(t.status.msg || '委託被拒絕（券商未說明原因）'),
-            { mutationNotStarted: true as const },
+            // brokerRejected：送到券商才被拒，和送出前的檢查不同（手機版的失敗音效用）
+            { mutationNotStarted: true as const, brokerRejected: true as const, orderId: t.order?.id?.trim() || undefined },
         );
     }
     return t;

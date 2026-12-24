@@ -14,11 +14,12 @@ const m = vi.hoisted(() => {
         readonly mutationNotStarted = true as const;
         constructor() { super('已取消下單'); this.name = 'OrderConfirmCancelled'; }
     }
-    return { OrderConfirmCancelled, notify: vi.fn(), reconcile: vi.fn() };
+    return { OrderConfirmCancelled, notify: vi.fn(), reconcile: vi.fn(), rejection: vi.fn() };
 });
 
 vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../../lib/order-outcome', () => ({ reconcileAfterUnknownOutcome: m.reconcile }));
+vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: m.rejection }));
 vi.mock('../../lib/trading-state', () => ({ getTradingState: () => ({ loading: false, queries: { orders: { updatedAt: 1 } } }), subscribeTradingState: () => () => undefined }));
 vi.mock('../hooks/use-mobile-ticket', () => ({
     OUTCOME_UNKNOWN_TITLE: '結果未知：請到委託頁按『更新』核對，勿重送',
@@ -242,6 +243,7 @@ describe('runBatchExit', () => {
         expect(execute).toHaveBeenCalledTimes(2);
         expect(m.reconcile).toHaveBeenCalledTimes(1);
         expect(anyUnsettled()).toBe(true);
+        expect(m.rejection).toHaveBeenCalledWith(expect.objectContaining({ message: 'timeout' }), expect.objectContaining({ code: '2317' }));
         expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', title: '結果未知：請到委託頁按『更新』核對，勿重送' });
         expect(m.notify.mock.calls[1]![0]).toMatchObject({ kind: 'err', title: BATCH_TEXT.summaryTitle, body: '已送出 1 筆・未送出 2 筆・結果未知 1 筆' });
     });

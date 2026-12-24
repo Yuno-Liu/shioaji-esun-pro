@@ -121,6 +121,7 @@ import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { assertResumeReady, getResumeGate, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { assertNoEnvSwitch, beginOrderDispatch, orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
 import { holdUntilOrdersRead } from '../lib/unsettled';
+import { rejectionFeedback } from '../hooks/use-fill-sound';
 import * as controls from '../styles/controls.css';
 import { srOnly } from '../styles/primitives.css';
 import * as styles from '../styles/positions.css';
@@ -1314,6 +1315,7 @@ export function PositionsPage() {
             notify({ kind: 'ok', title: POSITIONS_TEXT.closeSent, body: `${code} 市價${closeActionText(plan)} ${secretMoney(qty)}` });
             if (mounted.current) setCloseKey(null);
         } catch (err) {
+            rejectionFeedback(err, plan.contract);
             const outcome = classifyTicketOutcome(err);
             if (outcome === 'cancelled') {
                 if (mounted.current) setCloseFeedback({ kind: 'cancelled', text: POSITIONS_TEXT.cancelled });

@@ -15,6 +15,7 @@ const m = vi.hoisted(() => {
     }
     return {
         OrderConfirmCancelled,
+        rejection: vi.fn(),
         live: true,
         gate: { state: 'ready', since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null } as {
             state: 'ready' | 'resyncing' | 'stale-data' | 'failed'; since: number; checks: null; staleAcknowledged: boolean; resumeSeq: number; message: string | null;
@@ -123,6 +124,7 @@ vi.mock('../../lib/trading-state', () => ({
     getTradingState: () => m.trading,
     subscribeTradingState: () => () => undefined,
 }));
+vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: m.rejection }));
 vi.mock('../components/route-badge', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../components/route-badge')>()),
     RouteBadge: () => null,
@@ -851,6 +853,7 @@ describe('平倉', () => {
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: expect.stringContaining('勿重送') }));
         expect(m.reconcileAfterUnknownOutcome).toHaveBeenCalledTimes(1);
         expect(anyUnsettled()).toBe(true);
+        expect(m.rejection).toHaveBeenCalledWith(expect.objectContaining({ message: 'timeout' }), txf);
         expect(all('position-close-sheet')).toHaveLength(0);
     });
 
