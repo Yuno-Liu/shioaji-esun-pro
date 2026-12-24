@@ -28,7 +28,7 @@ import { useCloseSheetsOnSymbolChange } from './hooks/use-symbol-sheets';
 import { useTradingValue } from './hooks/use-trading-value';
 import { useWakeLock } from './hooks/use-wake-lock';
 import { loadCondWatch, loadCondWizardSheet, loadHoldingsList, loadNoticeCenterSheet, loadRankingList, loadSearchSheet, loadWatchListSheet, loadWatchSparkline } from './lib/deferred-modules';
-import { formatRoute, isCanonicalHash, lastMarketSegment, navigate, parseHash, useHashRoute, type MobileRoute, type MobileTab } from './lib/hash-router';
+import { formatRoute, isCanonicalHash, lastMarketSegment, navigate, parseHash, tabOf, useHashRoute, type MobileRoute, type MobileTab } from './lib/hash-router';
 import { constrainedNetwork, currentConnection, schedulePrefetchSequence } from './lib/idle-prefetch';
 import { closeOrderAction, closeTicket, setActiveTab, setCurrentCode, useMobileUi } from './lib/mobile-store';
 import { startResumeGate } from './lib/resume-gate-runtime';
@@ -51,6 +51,8 @@ import { ShellSlotsContext, type ShellSlotTargets } from './ui/shell-slots';
 const loadTradePage = () => import('./routes/trade-page');
 // 市場分頁（產業流向＋盤中異動分段）；盤中異動是市場頁內再延遲載入的另一個 chunk
 const loadMarketPage = () => import('./routes/market-page');
+// 台指選擇權 T 字報價（#/options）：從交易頁或大盤進入時才載入，不列入閒置預載
+const loadOptionsPage = () => import('./routes/options-page');
 const loadOrdersPage = () => import('./routes/orders-page');
 const loadPositionsPage = () => import('./routes/positions-page');
 const loadAccountPage = () => import('./routes/account-page');
@@ -65,6 +67,7 @@ const EnvSwitchOverlay = lazy<ComponentType>(() => import('./components/env-swit
 // retryableLazy：載入失敗後按［重試］會換一個新的 lazy 重新 import（React.lazy 會永久快取失敗的 promise）
 const TradePage = retryableLazy(() => loadTradePage().then(m => m.TradePage), 'TradePage');
 const MarketPage = retryableLazy(() => loadMarketPage().then(m => m.MarketPage), 'MarketPage');
+const OptionsPage = retryableLazy(() => loadOptionsPage().then(m => m.OptionsPage), 'OptionsPage');
 const OrdersPage = retryableLazy(() => loadOrdersPage().then(m => m.OrdersPage), 'OrdersPage');
 const PositionsPage = retryableLazy(() => loadPositionsPage().then(m => m.PositionsPage), 'PositionsPage');
 const AccountPage = retryableLazy(() => loadAccountPage().then(m => m.AccountPage), 'AccountPage');
@@ -72,7 +75,7 @@ const OrderTicketSheet = retryableLazy(() => loadTicketSheet().then(m => m.Order
 const OrderActionSheet = retryableLazy(() => loadActionSheet().then(m => m.OrderActionSheet), 'OrderActionSheet');
 const CondWizardSheet = retryableLazy(() => loadCondWizardSheet().then(m => m.CondWizardSheet), 'CondWizardSheet');
 
-const ROUTE_MODULES = [TradePage, MarketPage, OrdersPage, PositionsPage, AccountPage];
+const ROUTE_MODULES = [TradePage, MarketPage, OptionsPage, OrdersPage, PositionsPage, AccountPage];
 const resetRouteModules = () => { for (const page of ROUTE_MODULES) page.reset(); };
 const resetTicketSheet = () => { OrderTicketSheet.reset(); };
 const resetActionSheet = () => { OrderActionSheet.reset(); };
@@ -229,7 +232,8 @@ function scrollToTop(target: HTMLElement | null): void {
     }
 }
 
-function TabBar({ active, currentCode, onReselect }: { active: MobileTab; currentCode: string | null; onReselect: () => void }) {
+/** sub：正在看這個分頁底下的另一頁（選擇權報價）；再點目前分頁是回到分頁本身，不是捲回頂端 */
+function TabBar({ active, sub, currentCode, onReselect }: { active: MobileTab; sub: boolean; currentCode: string | null; onReselect: () => void }) {
     // 只看這兩個值：持倉隨成交重估時不重繪分頁列
     const working = useTradingValue(s => countWorkingOrders(s.trades));
     const { attention, unwatched: condUnwatched = false } = useCondLink();
@@ -257,7 +261,7 @@ function TabBar({ active, currentCode, onReselect }: { active: MobileTab; curren
                         data-testid={`tab-${tab}`}
                         onClick={e => {
                             // 點擊立即切換（瀏覽器改 hash）、無轉場；再點目前分頁則捲回頂端
-                            if (!current) return;
+                            if (!current || sub) return;
                             e.preventDefault();
                             onReselect();
                         }}
@@ -281,6 +285,7 @@ function RoutePage({ route }: { route: MobileRoute }) {
         case 'watchlist': return <WatchlistPage />;
         case 'trade': return <TradePage code={route.code} />;
         case 'market': return <MarketPage segment={route.segment} />;
+        case 'options': return <OptionsPage />;
         case 'orders': return <OrdersPage view={route.view} />;
         case 'positions': return <PositionsPage />;
         case 'account': return <AccountPage />;
@@ -378,7 +383,7 @@ export function MobileShell() {
     // 路由 → UI 狀態；#/trade 沒有代碼時帶回上次的商品
     useEffect(() => {
         const r = parseHash(routeKey);
-        setActiveTab(r.name);
+        setActiveTab(tabOf(r));
         if (r.name !== 'trade') return;
         if (r.code) setCurrentCode(r.code);
         else if (ui.currentCode) navigate({ name: 'trade', code: ui.currentCode }, { replace: true });
@@ -420,7 +425,7 @@ export function MobileShell() {
                             <div ref={accessoryRef} className={layout.accessorySlot} data-testid='shell-accessory-slot'>
                                 <UpdatePrompt />
                             </div>
-                            <TabBar active={route.name} currentCode={ui.currentCode} onReselect={onReselect} />
+                            <TabBar active={tabOf(route)} sub={route.name === 'options'} currentCode={ui.currentCode} onReselect={onReselect} />
                         </div>
                         <ToastHost />
                         <AwaySummaryHost />

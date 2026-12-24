@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { getPendingOrderConfirm } from '../../lib/order-confirm';
 import { getCondWizardRequest } from '../components/cond/cond-link';
 import type { Step, SymbolNav, TradeKeep } from '../components/symbol-nav';
+import { getDerivSheet } from '../lib/deriv-link';
 import { navigate } from '../lib/hash-router';
 import { getMobileUi } from '../lib/mobile-store';
 import { getAlertSheetView } from '../lib/price-alert-link';
@@ -27,11 +28,11 @@ import { leaveApiFullscreen, newFullscreenKeep } from './use-chart-fullscreen';
 /** 連按合併的時間 */
 export const SYMBOL_STEP_MS = 250;
 
-/** 面板、下單、設條件單、到價提醒（含還在載入、畫面上還看不到的）、確認開著，或委託送出中：不換商品 */
+/** 面板、下單、設條件單、到價提醒、股期・權證（含還在載入、畫面上還看不到的）、確認開著，或委託送出中：不換商品 */
 export function symbolStepBlocked(): boolean {
     const ui = getMobileUi();
     return getSheetStackSnapshot().depth > 0 || ui.ticket !== null || ui.orderAction !== null || ui.envSwitch !== null
-        || getCondWizardRequest() !== null || getAlertSheetView() !== null || getPendingOrderConfirm() !== null || orderDispatchInFlight() || tradeMutationInFlight();
+        || getCondWizardRequest() !== null || getAlertSheetView() !== null || getDerivSheet() !== null || getPendingOrderConfirm() !== null || orderDispatchInFlight() || tradeMutationInFlight();
 }
 
 const currentHash = () => (typeof location === 'undefined' ? '' : location.hash);

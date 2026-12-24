@@ -2,7 +2,7 @@
 //
 // 為什麼用 hash：nginx 的 SPA fallback 會把未知路徑導向桌面 index.html，
 // `#/trade/2330` 這類 hash 路由不會落到桌面版。
-// 路由：#/watchlist（預設）、#/trade/:code、#/market（產業流向）、#/market/overview（大盤）、#/market/signals（盤中異動）、#/orders、#/positions、#/account。
+// 路由：#/watchlist（預設）、#/trade/:code、#/market（產業流向）、#/market/overview（大盤）、#/market/signals（盤中異動）、#/options（台指選擇權 T 字報價，沒有自己的底部分頁）、#/orders、#/positions、#/account。
 // 舊書籤 #/sector 解析為 #/market（App 以 replace 正規化，不新增歷史紀錄）。
 // 解析與組字串是純函式；useHashRoute() 只訂閱 hashchange。
 
@@ -19,6 +19,8 @@ export type MobileRoute =
     | { name: 'market'; segment: MarketSegment }
     /** view 'conditional'＝委託頁的「條件單」（#/orders/conditional） */
     | { name: 'orders'; view?: 'conditional' }
+    /** 台指選擇權 T 字報價；選的到期日記在 sessionStorage（components/options/options-entry） */
+    | { name: 'options' }
     | { name: 'positions' }
     | { name: 'account' };
 
@@ -27,9 +29,12 @@ export type MarketSegment = 'flow' | 'overview' | 'signals';
 /** 有自己網址（#/market/<分段>）的分段；產業流向是 #/market */
 const isSubSegment = (v: string | null | undefined): v is Exclude<MarketSegment, 'flow'> => v === 'overview' || v === 'signals';
 
-export type MobileTab = MobileRoute['name'];
+export type MobileTab = Exclude<MobileRoute['name'], 'options'>;
 
 export const MOBILE_TABS: readonly MobileTab[] = ['watchlist', 'trade', 'market', 'orders', 'positions', 'account'];
+
+/** 路由屬於哪個底部分頁：選擇權報價算在市場 */
+export const tabOf = (route: MobileRoute): MobileTab => (route.name === 'options' ? 'market' : route.name);
 
 /** 「市場」分頁上次的分段（本 session；sessionStorage，讀寫失敗時回到產業流向）。寫入在市場頁（延遲載入）。 */
 export const MARKET_SEGMENT_KEY = 'sj-mobile-market-segment';
@@ -71,6 +76,7 @@ export function parseHash(hash: string): MobileRoute {
             if (rest.length === 1 && rest[0] === 'conditional') return { name: 'orders', view: 'conditional' };
             return rest.length === 0 ? { name: 'orders' } : DEFAULT_ROUTE;
         case 'watchlist':
+        case 'options':
         case 'positions':
         case 'account':
             return rest.length === 0 ? { name: head } : DEFAULT_ROUTE;

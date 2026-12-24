@@ -188,6 +188,8 @@ export const infoRow = style({
     ...TEXT.footnote,
     color: vars.color.mutedForeground,
     ...NUMERIC,
+    // 只剩小鍵、而小鍵不適用時不留空列
+    selectors: { '&:empty': { display: 'none' } },
 });
 
 export const infoUp = style({ color: vars.color.up });

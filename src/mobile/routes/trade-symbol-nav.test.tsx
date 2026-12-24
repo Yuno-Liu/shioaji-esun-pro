@@ -44,6 +44,7 @@ vi.mock('../components/depth-ladder', async () => {
     const { createElement: h } = await import('react');
     return { DepthLadder: ({ code }: { code: string }) => { m.depth.push(code); return h('div', { 'data-testid': 'depth', 'data-code': code }); }, DepthOddToggle: () => null, depthOddCapable: () => false };
 });
+vi.mock('../components/derivs/deriv-entry', () => ({ DerivEntry: () => null, DerivSheetHost: () => null }));
 vi.mock('../components/cond/cond-entry', () => ({ CondTradeEntry: () => null }));
 vi.mock('../components/company/load-company-tab', async () => {
     const { createElement: h } = await import('react');
@@ -59,6 +60,7 @@ vi.mock('./load-us-trade-view', async () => {
 });
 
 import { closeCondWizard, openCondWizard, resetCondLinkForTest } from '../components/cond/cond-link';
+import { closeDerivSheet, openDerivSheet } from '../lib/deriv-link';
 import { closePriceAlerts, openPriceAlerts } from '../lib/price-alert-link';
 import { SYMBOL_STEP_MS } from '../hooks/use-symbol-nav';
 import { navigate, useHashRoute } from '../lib/hash-router';
@@ -202,6 +204,10 @@ describe('上一檔／下一檔', () => {
         openPriceAlerts('2330');
         await still();
         closePriceAlerts();
+        // 股期・權證的面板也一樣：還在載入時就不能換商品
+        openDerivSheet('2330');
+        await still();
+        closeDerivSheet();
         m.confirm = {};
         await still();
         m.confirm = null;

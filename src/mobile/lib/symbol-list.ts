@@ -2,6 +2,7 @@
 //
 // - 只存在記憶體：從清單點進交易頁的那一刻，把畫面上的順序抄一份（快照）；之後清單怎麼重排都不影響，不會跳來跳去或繞圈。
 // - current＝清單目前走到的商品。交易頁的商品與 current 不同（從別處直接開啟）時，這份清單就不適用。
+// - previous＝從交易頁的面板（股期・權證）換到另一份清單時，原本那一份：按返回鍵回到那一檔時仍然照原本的清單走。從別的頁面點進來就丟掉。
 // - derived＝直接開啟交易頁時，以目前自選清單補上的一份；離開交易頁就丟掉。從清單來的 source 優先，按返回鍵回到原商品時仍可用。
 // - 不讀伺服器、不訂閱行情。首屏模組，保持精簡。
 
@@ -25,10 +26,12 @@ export const SYMBOL_LIST_MAX = 300;
 
 interface State {
     source: SymbolList | null;
+    previous: SymbolList | null;
     derived: SymbolList | null;
 }
 
-let state: State = { source: null, derived: null };
+const EMPTY: State = { source: null, previous: null, derived: null };
+let state = EMPTY;
 let watchOrder: { listId: string; keys: readonly string[] } | null = null;
 const listeners = new Set<() => void>();
 
@@ -52,9 +55,11 @@ function build(title: string, items: readonly SymbolEntry[], current: string): S
     return { title, entries: entries.slice(from, from + SYMBOL_LIST_MAX), current };
 }
 
-/** 從清單點進交易頁：記下畫面上的順序（在導覽之前呼叫） */
-export function rememberSymbolList(title: string, items: readonly SymbolEntry[], current: string): void {
-    set({ source: build(title, items, current), derived: null });
+/** 從清單點進交易頁：記下畫面上的順序（在導覽之前呼叫）。from＝從哪一檔的交易頁點的；其他頁面不給 */
+export function rememberSymbolList(title: string, items: readonly SymbolEntry[], current: string, from?: string): void {
+    const { source, previous } = state;
+    const left = from === undefined ? null : [source, previous].find(l => l?.current === from) ?? source;
+    set({ source: build(title, items, current), previous: left, derived: null });
 }
 
 /** 直接開啟交易頁：以目前自選清單補上；null＝丟掉 */
@@ -70,6 +75,7 @@ export function dropDerivedSymbolList(): void {
 /** 適用於這個商品的清單；沒有時 null */
 export function symbolListFor(code: string): SymbolList | null {
     if (state.source?.current === code) return state.source;
+    if (state.previous?.current === code) return state.previous;
     return state.derived?.current === code ? state.derived : null;
 }
 
@@ -79,6 +85,7 @@ export function symbolListFor(code: string): SymbolList | null {
  */
 export function dropSourceSymbolList(code: string): void {
     if (state.source?.current === code) set({ source: null });
+    if (state.previous?.current === code) set({ previous: null });
 }
 
 /**
@@ -90,6 +97,11 @@ export function moveSymbolList(from: string, to: string): void {
     const next = list?.entries.some(e => e.key === to) ? { ...list, current: to } : null;
     if (next && list === state.source) {
         set({ source: next });
+        return;
+    }
+    // 已經返回原本那一檔，照原本的清單走下去
+    if (next && list === state.previous) {
+        set({ source: next, previous: null });
         return;
     }
     dropSourceSymbolList(to);
@@ -120,7 +132,7 @@ export function inWatchOrder<T extends SymbolEntry>(listId: string, items: reado
 
 /** 測試用 */
 export function resetSymbolListForTest(): void {
-    state = { source: null, derived: null };
+    state = EMPTY;
     watchOrder = null;
     listeners.forEach(l => l());
 }

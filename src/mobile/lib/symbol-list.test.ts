@@ -81,6 +81,35 @@ describe('來源清單', () => {
         expect(symbolListFor('2330')?.title).toBe('排行');
     });
 
+    it('從股票的交易頁開它的權證再返回：仍照原本的清單，也能繼續走下去', () => {
+        rememberSymbolList('持倉', items('2330', '2317', '2603'), '2330');
+        rememberSymbolList('台積電 權證', items('030157', '054460'), '030157', '2330');
+        expect(symbolListFor('030157')?.title).toBe('台積電 權證');
+        moveSymbolList('030157', '054460');
+        expect(symbolListFor('2330')?.title).toBe('持倉');
+        // 再開一次別的，仍然記得持倉
+        rememberSymbolList('台積電 股期', items('CDFA7', 'CDFB7'), 'CDFB7', '2330');
+        expect(symbolListFor('CDFB7')?.title).toBe('台積電 股期');
+        expect(symbolListFor('2330')?.title).toBe('持倉');
+        moveSymbolList('2330', '2317');
+        expect(symbolListFor('2317')?.title).toBe('持倉');
+        expect(symbolListFor('CDFB7')).toBeNull();
+    });
+
+    it('原本的一份：從別的頁面點進來就丟掉；直接開啟那一檔也丟掉', () => {
+        const start = () => {
+            rememberSymbolList('持倉', items('2330', '2317'), '2330');
+            rememberSymbolList('台積電 權證', items('030157'), '030157', '2330');
+        };
+        start();
+        rememberSymbolList('排行', items('2603'), '2603');
+        expect(symbolListFor('2330')).toBeNull();
+        start();
+        dropSourceSymbolList('2330');
+        expect(symbolListFor('2330')).toBeNull();
+        expect(symbolListFor('030157')?.title).toBe('台積電 權證');
+    });
+
     it('自選順序沿用自選頁最近一次顯示的排序；別張清單照原順序，沒看過的接在最後', () => {
         noteWatchOrder('a', ['2317', '2330']);
         expect(inWatchOrder('a', items('2330', '2603', '2317')).map(e => e.key)).toEqual(['2317', '2330', '2603']);

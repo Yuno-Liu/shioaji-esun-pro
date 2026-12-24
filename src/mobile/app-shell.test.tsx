@@ -86,6 +86,7 @@ vi.mock('./routes/orders-page', () => ({ OrdersPage: () => createElement('p', { 
 vi.mock('./routes/market-page', () => ({
     MarketPage: ({ segment }: { segment: string }) => createElement('p', { 'data-testid': 'market-page', 'data-segment': segment }),
 }));
+vi.mock('./routes/options-page', () => ({ OptionsPage: () => createElement('p', { 'data-testid': 'options-page' }) }));
 vi.mock('./routes/positions-page', () => ({ PositionsPage: () => null }));
 vi.mock('./routes/account-page', async () => {
     await m.accountGate;
@@ -314,6 +315,20 @@ describe('TabBar', () => {
         await act(async () => { one('tab-market').props.onClick(again); });
         expect(again.preventDefault).toHaveBeenCalledTimes(1);
         expect(main.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: 'smooth' });
+    });
+
+    it('#/options：顯示選擇權報價，市場分頁 aria-current；再點市場分頁是回到市場頁，不攔也不捲動', async () => {
+        (location as { hash: string }).hash = '#/options';
+        await mount({ dom: true });
+        expect(byTestId('options-page')).toHaveLength(1);
+        expect(location.hash).toBe('#/options');
+        expect(one('tab-market').props['aria-current']).toBe('page');
+        expect(getMobileUi().activeTab).toBe('market');
+        const main = nodes.find(n => n.tag === 'main')!;
+        const tap = { preventDefault: vi.fn() };
+        await act(async () => { one('tab-market').props.onClick(tap); });
+        expect(tap.preventDefault).not.toHaveBeenCalled();
+        expect(main.scrollTo).not.toHaveBeenCalled();
     });
 
     it('深層連結 #/market/signals：市場頁的盤中異動分段；市場分頁的連結帶回本 session 上次的分段', async () => {
