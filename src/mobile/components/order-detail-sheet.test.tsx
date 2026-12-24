@@ -284,6 +284,18 @@ describe('OrderDetailSheet — 狀態文字', () => {
     });
 });
 
+describe('OrderDetailSheet — 遮蔽金額時的狀態文字', () => {
+    it('部分成交後取消：不寫出數量', async () => {
+        h.trades = [trade('o1', { order: { quantity: 97 }, status: { status: 'Filled', deal_quantity: 43 } })];
+        await render('o1');
+        expect(one('order-detail-body')).toContain('成交 43／97，其餘已取消');
+        h.privMoney = true;
+        await render('o1');
+        expect(one('order-detail-body')).toContain('部分成交，其餘已取消');
+        expect(one('order-detail-body')).not.toMatch(/43|97/);
+    });
+});
+
 describe('OrderDetailSheet — 結果未確認的委託', () => {
     // released === false＝完成一次更新後仍未確認（規則在 lib 的 canReleaseOrder，另有測試）
     const unconfirmed = (action: string, over: { released?: boolean } = { released: false }) => ({

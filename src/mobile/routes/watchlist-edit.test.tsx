@@ -63,7 +63,7 @@ vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../motion/haptics', () => ({ haptic: vi.fn(() => false) }));
 
 import { BottomSheet } from '../components/bottom-sheet';
-import { checkListName } from '../components/watch-list-sheet';
+import { checkListName, resetWatchListSheetForTest } from '../components/watch-list-sheet';
 import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
 import { resetPunishedCodesForTest } from '../lib/regulatory-punish';
 import { REORDER_CLICK_GUARD_MS, REORDER_KEY_PENDING_MS, REORDER_SHIFT_MS } from '../lib/watch-reorder';
@@ -190,6 +190,7 @@ beforeEach(() => {
     m.deleteCurrentList.mockReset();
     m.deleteCurrentList.mockResolvedValue(undefined);
     resetWatchlistSegmentForTest();
+    resetWatchListSheetForTest();
     resetWatchPrefsForTest();
     resetPunishedCodesForTest();
     resetMobileUiForTest();
@@ -313,13 +314,64 @@ describe('編輯模式：重新命名與刪除清單', () => {
         await type(' 長線 ');
         await submit();
         expect(m.renameCurrentList).toHaveBeenCalledWith('長線');
-        expect(textOf(one('watch-list-name-error'))).toBe('重新命名失敗，請稍後再試');
+        expect(textOf(one('watch-list-name-error'))).toBe('改名還沒有完成，原因請看通知。通知寫「清單名稱重複」時，請換一個名稱；其他情況名稱不用改，再按一次「儲存」。');
         expect(sheet('watch-list-sheet').props.open).toBe(true);
         expect(editing()).toBe(true);
         await submit();
         expect(m.renameCurrentList).toHaveBeenCalledTimes(2);
         expect(sheet('watch-list-sheet').props.open).toBe(false);
         expect(editing()).toBe(true);
+    });
+
+    it('改名沒有收到結果、新名稱的清單已在伺服器上：照畫面說明再按一次「儲存」就完成，關掉面板再開也一樣；別的重複名稱仍擋下', async () => {
+        const before = m.wl;
+        const serverLists = before.serverLists as { id: string; name: string }[];
+        m.renameCurrentList.mockImplementationOnce(async name => {
+            m.wl = { ...m.wl, serverLists: [...serverLists, { id: 'made', name, contracts: [] }] };
+            return false;
+        });
+        try {
+            await render();
+            await edit();
+            await openListSheet('watch-list-rename');
+            await type('長線');
+            await submit();
+            expect(textOf(one('watch-list-name-error'))).toContain('再按一次「儲存」');
+            await act(async () => { view!.update(createElement(WatchlistProvider, null, createElement(WatchlistPage))); });
+            await act(async () => { sheet('watch-list-sheet').props.onClose(); });
+            await openListSheet('watch-list-rename');
+            await type('期貨');
+            await submit();
+            expect(textOf(one('watch-list-name-error'))).toBe('已有名為「期貨」的清單');
+            await type('長線');
+            await submit();
+            expect(m.renameCurrentList.mock.calls).toEqual([['長線'], ['長線']]);
+            expect(sheet('watch-list-sheet').props.open).toBe(false);
+            // 完成後就是一般的清單名稱，又會擋下重複
+            await openListSheet('watch-list-rename');
+            await type('長線');
+            await submit();
+            expect(textOf(one('watch-list-name-error'))).toBe('已有名為「長線」的清單');
+        } finally {
+            m.wl = before;
+        }
+    });
+
+    it('別處剛建了同名的清單、一直改不成：畫面說明換一個名稱，照著做就完成', async () => {
+        m.renameCurrentList.mockImplementation(async name => name !== '長線');
+        await render();
+        await edit();
+        await openListSheet('watch-list-rename');
+        await type('長線');
+        for (let i = 0; i < 2; i++) {
+            await submit();
+            expect(textOf(one('watch-list-name-error'))).toContain('通知寫「清單名稱重複」時，請換一個名稱');
+            expect(sheet('watch-list-sheet').props.open).toBe(true);
+        }
+        await type('長線二');
+        await submit();
+        expect(m.renameCurrentList.mock.calls).toEqual([['長線'], ['長線'], ['長線二']]);
+        expect(sheet('watch-list-sheet').props.open).toBe(false);
     });
 
     it('名稱沒變：不呼叫 renameCurrentList，直接關閉', async () => {

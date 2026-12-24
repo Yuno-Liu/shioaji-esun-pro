@@ -108,6 +108,7 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 | `src/lib/shioaji.ts` 下單回應、`src/lib/esun/service.ts` 下單 | （審查修正時加入，使用者 2026-12-24 同意）券商拒絕新單時，錯誤多帶 `brokerRejected: true`。只多一個欄位，錯誤文字與桌面行為不變。手機由 `src/mobile/lib/errors.ts` 讀取 | 手機分不出「送到券商被拒」和「送出前就擋下」，被拒時沒有失敗音效與震動 |
 | `src/lib/contracts-cache.ts` `refreshCachedContracts`、`src/hooks/use-watchlist.ts` `resolveWatchlistContract` | 前者先以 `contract-reread.ts`（fork 檔）登記整批讀取，後者共用；已知型別的商品直接讀 `/info` | 重新連線時每檔讀 3 次 |
 | `src/hooks/use-watchlist.ts` `loadList` | `showReady`：第一次載入時先顯示查到的列並查價；`firstLoadSeq`：載入中的商品異動延到載入完 | 一檔商品很慢時，整份清單只有一列、沒有價格 |
+| `src/hooks/use-watchlist.ts` `waitingLists`、`RECOVER_GAPS_MS` | 開啟（或重試）時一直讀不到清單，之後自己再讀：先只發一個讀取，讀到清單才 `retryLoad({ auto: true })`；最多 6 次、間隔 30 秒～5 分鐘，連線恢復、回到前景、網路恢復、商品檔更新時重新計次（兩次至少隔 10 秒）。讀到空的不採用、不建預設清單；403 與存檔失敗不自動重讀 | 券商晚一點才連上時，桌面與手機的自選清單都會自己回來 |
 
 ## 伺服器條件單的接點與重用清單
 

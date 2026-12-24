@@ -38,6 +38,8 @@ vi.mock('../lib/contracts-cache', () => ({
 vi.mock('../lib/stream', () => ({
     onContractEvent: () => () => undefined,
     registerCodeAlias: vi.fn(),
+    getStreamStatus: () => 'live',
+    subscribeStatusStore: () => () => undefined,
 }));
 vi.mock('../lib/trade', () => ({ notify: mocks.notify }));
 vi.mock('../lib/us/us-history', async (original) => ({ ...await original<object>(), fetchUsSnapshots: mocks.usSnapshots }));

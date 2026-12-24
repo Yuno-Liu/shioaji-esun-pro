@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_LIMITS, FEATURES, FIRST_BATCH_FEATURES, type Leaf } from '../../../cond/core/model';
 import { INFO, NOW, plan, REF, stopLeaf } from './cond-test-data';
 import {
-    closedFeatures, defaultDay, enabledKinds, fillDefaultPrices, firstBadStep, formFromPlan, hints, leafProblems, maxLeaves, newForm, newLeaf, nextLeafId,
+    closedFeatures, defaultDay, enabledKinds, fillDefaultPrices, firstBadStep, fixedPriceFix, formFromPlan, hints, leafProblems, maxLeaves, newForm, newLeaf, nextLeafId,
     snapPrice, stepPrice, stepProblems, toPlanInput, type BatchKind, type CheckContext, type WizardForm,
 } from './wizard-model';
 
@@ -116,6 +116,28 @@ describe('下單方式與期限的檢查', () => {
         expect(stepProblems({ ...good, priceMode: 'fixed', fixed: '' }, 'action', ctx).fixed).toBe('請輸入價格');
         expect(stepProblems({ ...good, priceMode: 'offset', ticks: '51' }, 'action', ctx).ticks).toContain('0 到 50');
         expect(hints({ ...good, min: '930' }, 'action', ctx).join()).toContain('停損可能因此不會送出');
+    });
+    it('自己指定的價格超出今天的漲跌停：說明條件成立時會怎樣，提供改用停板價；在範圍內不提醒', () => {
+        const at = (side: 'Buy' | 'Sell', fixed: string) => fixedPriceFix({ ...good, side, priceMode: 'fixed', fixed }, ctx);
+        expect(at('Buy', '1105')).toEqual({ text: '1,105 元高於今天的漲停價 1,100 元。條件成立時會改用 1,100 元。', label: '改用漲停價', price: '1100' });
+        expect(at('Sell', '899')).toEqual({ text: '899 元低於今天的跌停價 900 元。條件成立時會改用 900 元。', label: '改用跌停價', price: '900' });
+        expect(at('Sell', '1105')).toMatchObject({ text: expect.stringContaining('不會直接送出，會先問你'), label: '改用漲停價' });
+        expect(at('Buy', '899')).toMatchObject({ text: expect.stringContaining('不會直接送出，會先問你'), label: '改用跌停價' });
+        for (const ok of ['1100', '900', '1000', '', 'abc', '0']) expect(at('Buy', ok)).toBeNull();
+        expect(fixedPriceFix({ ...good, priceMode: 'market', fixed: '1105' }, ctx)).toBeNull();
+    });
+    it('漲跌停不是今天的、不知道，或條件不只今天有效：委託價與觸發價都不拿來判斷', () => {
+        const v = { ...good, side: 'Buy' as const, priceMode: 'fixed' as const, fixed: '1105', leaves: [newLeaf('price', 'c1', { price: '850' })] };
+        const said = (over: Partial<WizardForm>, c: Partial<CheckContext> = {}) =>
+            [fixedPriceFix({ ...v, ...over }, { ...ctx, ...c }) !== null, hints({ ...v, ...over }, 'rules', { ...ctx, ...c }).join().includes('今天不會成立')];
+        expect(said({})).toEqual([true, true]);
+        for (const contract of [undefined, { ...INFO, update_date: '2026/12/22' }, { ...INFO, update_date: '' }, { ...INFO, limit_up: 0, limit_down: 0 }]) expect(said({}, { contract })).toEqual([false, false]);
+        // 台北已經是隔天凌晨（UTC 還是同一天）
+        expect(said({}, { now: Date.UTC(2026, 11, 23, 16, 30) })).toEqual([false, false]);
+        expect(said({ validity: 'date', date: '2026-12-24' })).toEqual([false, false]);
+        expect(said({ validity: 'date', date: '2026-12-23' })).toEqual([true, true]);
+        const later = [...v.leaves, newLeaf('atTime', 'c2', { date: '2026-12-24', time: '10:00' })];
+        expect(said({ leaves: later })).toEqual([false, false]);
     });
     it('買進金額超過每筆上限會提醒，賣出不提醒', () => {
         expect(hints({ ...good, side: 'Buy', all: false, lots: '2' }, 'action', ctx).join()).toContain('超過每筆買進上限 1,000,000 元');

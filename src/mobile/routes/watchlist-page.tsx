@@ -92,7 +92,7 @@ import type { WatchItem } from '../../hooks/use-watchlist';
 import { neighborCode } from '../../lib/list-move';
 import type { ProductSuggestion } from '../../lib/product-search';
 import type { UsClock } from '../../lib/us/us-session-view';
-import { isExpiredMember } from '../../lib/watchlist-expired';
+import { failedLookups, isExpiredMember } from '../../lib/watchlist-expired';
 import { BottomSheet } from '../components/bottom-sheet';
 import {
     marketTag,
@@ -337,12 +337,29 @@ const WatchRow = memo(function WatchRow({ item, index, tracker, editing, editKey
 // ---------------------------------------------------------------------------
 // 長按操作面板（mode 'remove'：編輯模式列首「−」，只顯示移除並直接進入確認）
 
-function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, onMove }: {
+/** 商品資料的狀況：讀取失敗（重試可能就好）與查無商品要分開說，不把讀取失敗說成下市 */
+function lookupProblem(contract: WatchItem['contract']): { text: string; retry: boolean } | null {
+    if (failedLookups.has(contract)) {
+        return isExpiredMember(contract)
+            ? { text: '這次沒有讀到這檔商品的資料，不代表已經下市。', retry: true }
+            : { text: '這次沒有讀到這檔商品的最新資料，畫面上是之前讀到的。', retry: true };
+    }
+    if (!isExpiredMember(contract)) return null;
+    return contract.name === '沒有查詢權限'
+        ? { text: '沒有查詢這檔商品的權限，只能移除或調整順序。', retry: false }
+        : { text: '查無這個商品（已到期或下市），只能移除或調整順序。', retry: false };
+}
+
+function RowActionsSheet({ code, mode, items, moves, loading, onRetry, onClose, onOpen, onRemove, onMove }: {
     code: string | null;
     mode: 'actions' | 'remove';
     items: WatchItem[];
     /** 顯示移到最上／上移／下移（依伺服器順序；排序檢視中不顯示，避免與畫面順序不符） */
     moves: boolean;
+    /** 清單讀取中：不能再按重試 */
+    loading: boolean;
+    /** 重新讀取整份清單；讀完才結束 */
+    onRetry: () => Promise<unknown>;
     onClose: () => void;
     onOpen: (code: string) => void;
     onRemove: (code: string) => Promise<void>;
@@ -351,8 +368,10 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
     const [confirmRemove, setConfirmRemove] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [retried, setRetried] = useState(false);
     useEffect(() => {
         setConfirmRemove(mode === 'remove');
+        setRetried(false);
         setError(null);
         setBusy(false);
     }, [code, mode]);
@@ -362,6 +381,7 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
     const down = code ? neighborCode(codes, code, 1) : null;
     const top = codes[0] && codes[0] !== code ? codes[0] : null;
     const expired = item ? isExpiredMember(item.contract) : false;
+    const problem = item ? lookupProblem(item.contract) : null;
     const tradable = item && !expired ? tradableContract(item.contract) : false;
 
     const remove = async () => {
@@ -394,7 +414,21 @@ function RowActionsSheet({ code, mode, items, moves, onClose, onOpen, onRemove, 
                 <div className={styles.actionSheet}>
                     {mode === 'actions' && (
                         <>
-                            {expired && <InlineNote tone='info' testId='watch-action-expired'>查無這個商品（已到期或下市），只能移除或調整順序。</InlineNote>}
+                            {problem && (
+                                <InlineNote
+                                    tone={problem.retry ? 'warn' : 'info'}
+                                    role='status'
+                                    testId='watch-action-expired'
+                                    action={problem.retry ? {
+                                        label: loading ? '讀取中…' : '重試',
+                                        disabled: loading || busy,
+                                        onClick: () => { void onRetry().then(result => setRetried(result === 'reloaded')); },
+                                        testId: 'watch-action-retry',
+                                    } : undefined}
+                                >
+                                    {problem.text}{problem.retry && retried && !loading && '剛才再讀一次還是沒有讀到，請稍後再試。'}
+                                </InlineNote>
+                            )}
                             {!expired && <GroupedSection>
                                 <ListRow title='開啟交易頁' chevron onClick={() => { onOpen(code); onClose(); }} testId='watch-action-open' />
                                 {tradable && <ListRow title='到價提醒…' disabled={busy} onClick={() => { onClose(); openPriceAlerts(code); }} testId='watch-action-alert' />}
@@ -929,6 +963,8 @@ export function WatchlistPage() {
                 mode={actionMode}
                 items={wl.items}
                 moves={editing || !order}
+                loading={wl.loading}
+                onRetry={() => wl.reloadFromServer({ source: 'user' })}
                 onClose={() => setActionCode(null)}
                 onOpen={openFromList}
                 onRemove={onRemove}

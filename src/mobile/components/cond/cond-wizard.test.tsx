@@ -145,6 +145,21 @@ describe('流程', () => {
         expect(getCondWizardRequest()).toBeNull();
     });
 
+    it('自己指定的價格超出今天漲停：邊填邊說明，按了才改成漲停價', async () => {
+        await start();
+        await click('cond-next');
+        await click('cond-price-fixed');
+        await type('cond-fixed', '1105');
+        expect(text(one('cond-fixed-limit'))).toContain('高於今天的漲停價 1,100 元');
+        expect(one('cond-fixed').props.value).toBe('1105');
+        expect(one('cond-next').props.disabled).toBe(false);
+        await click('cond-fixed-limit-use');
+        expect(one('cond-fixed').props.value).toBe('1100');
+        expect(all('cond-fixed-limit')).toHaveLength(0);
+        await toPreview();
+        expect(sent().action.price).toEqual({ kind: 'fixed', price: 1100 });
+    });
+
     it('成交之後訂閱中斷過：不帶舊價也不帶參考價，重讀的快照到了才帶入；自己填的不蓋掉', async () => {
         m.tradeOld = true;
         m.live = { snapshot: undefined, loading: true };

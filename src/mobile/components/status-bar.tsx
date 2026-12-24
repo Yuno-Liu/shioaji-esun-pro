@@ -37,6 +37,7 @@ import { useResumeGate } from '../hooks/use-resume-gate';
 import { resumeLinked, type ResumeGateState } from '../lib/resume-gate';
 import type { ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { loadNoticeCenterSheet } from '../lib/deferred-modules';
+import { shownNotices } from '../lib/order-notice-claim';
 import { trackServerLost } from '../lib/server-down-hint';
 import { taipeiClock } from '../lib/taipei-clock';
 import { useMobileUi } from '../lib/mobile-store';
@@ -221,7 +222,7 @@ export function StatusBar() {
     // 未讀通知：ts 晚於上次開啟／關閉通知中心（seenAt > 0 也表示開啟過：之後保持掛載，開關動畫正常）
     const notices = useSyncExternalStore(subscribeNoticeLog, getNoticeLog);
     const [seenAt, setSeenAt] = useState(0);
-    const unread = notices.filter(n => n.ts > seenAt).length;
+    const unread = shownNotices(notices).filter(n => n.ts > seenAt).length;
 
     const { account, emptyText } = statusBarAccount(contract ? (isFuturesContract(contract) ? 'futures' : 'stock') : null, accounts);
     const route = useOrderRoute(account);

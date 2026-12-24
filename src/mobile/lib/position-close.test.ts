@@ -9,9 +9,12 @@ const m = vi.hoisted(() => ({
     exit: vi.fn(),
     ensureMode: vi.fn(),
     trading: {} as Record<string, unknown>,
+    watched: [] as unknown[],
+    watch: [] as unknown[],
 }));
 vi.mock('../../lib/trade', () => ({ placeQuickOrder: m.quick, placeStockExitByShares: m.exit }));
 vi.mock('../../lib/trading-state', () => ({ getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
+vi.mock('./close-refusal', () => ({ watchClose: (plan: unknown) => { m.watched.push(plan); return { sending: () => m.watch.push('sending'), sent: (t: unknown) => m.watch.push(t), done: () => m.watch.push('done') }; } }));
 vi.mock('../../lib/account-tradable', () => ({ canTrade: () => true }));
 vi.mock('../../lib/server-mode-ready', () => ({ ensureServerMode: m.ensureMode }));
 vi.mock('./resume-gate-runtime', () => ({ getResumeGate: () => ({ staleAcknowledged: false }), assertResumeReady: () => undefined }));
@@ -138,6 +141,26 @@ describe('送出（executeClose）', () => {
         expect(m.exit).toHaveBeenCalledWith(c2330, 'Sell', 1500, acc, { orderCond: undefined, beforeSend: expect.any(Function) });
         await executeClose(plan(future(), txf, { quantity: 1 }));
         expect(m.quick).toHaveBeenCalledWith(txf, 'Sell', null, 1, { account: fut, ocType: 'Cover', source: 'manual', beforeSend: expect.any(Function) });
+    });
+
+    it('每一種平倉都交給 close-refusal 追蹤：真正要送時才開始等回報，送出成功交出委託，失敗也要結束', async () => {
+        const answer = (value: unknown) => async (...args: unknown[]) => { await sendLegs(1)(...args); return value; };
+        const cases = [
+            [m.quick, plan(stock(), c2330, { quantity: 2000, limit: 1085 }), 'A', ['A']],
+            [m.quick, plan(future(), txf, { quantity: 1 }), 'B', ['B']],
+            [m.exit, plan(stock(), c2330, { quantity: 1500 }), ['C', 'D'], ['C', 'D']],
+        ] as const;
+        for (const [send, p, value, trades] of cases) {
+            m.watch.length = 0;
+            send.mockImplementationOnce(answer(value));
+            await executeClose(p);
+            expect(m.watched.at(-1)).toBe(p);
+            expect(m.watch).toEqual(['sending', trades, 'done']);
+            m.watch.length = 0;
+            send.mockImplementationOnce(async () => { throw new Error('使用者取消'); });
+            await expect(executeClose(p)).rejects.toThrow();
+            expect(m.watch).toEqual(['done']);
+        }
     });
 
     it('帶 stillOpen：先確認環境，再看面板還在不在；還在就交同一份環境記錄給 lib，不在就不送', async () => {

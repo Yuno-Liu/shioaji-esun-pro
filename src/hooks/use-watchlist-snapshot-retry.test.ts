@@ -9,7 +9,7 @@ vi.mock('../lib/shioaji', () => ({
     resolveContract: contract, fetchContractInfo: contract, fetchSnapshots: mocks.snapshots, fetchKbars: vi.fn(),
 }));
 vi.mock('../lib/contracts-cache', () => ({ ensureContract: contract, primeContract: vi.fn(), refreshCachedContracts: vi.fn() }));
-vi.mock('../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn() }));
+vi.mock('../lib/stream', () => ({ onContractEvent: () => () => undefined, registerCodeAlias: vi.fn(), getStreamStatus: () => 'live', subscribeStatusStore: () => () => undefined }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn() }));
 vi.mock('../lib/api', () => ({ apiGet: mocks.usage }));
 const { useWatchlist } = await import('./use-watchlist');
