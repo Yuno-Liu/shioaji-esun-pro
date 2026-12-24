@@ -4,7 +4,7 @@ import { createElement, useEffect } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sm = vi.hoisted(() => ({ series: null as null | { points: number[]; xs: number[]; win: { start: number; end: number; night: boolean } }, ticks: [] as unknown[], convention: 'tw' }));
+const sm = vi.hoisted(() => ({ series: null as null | { points: number[]; xs: number[]; win: { start: number; end: number; night: boolean } }, ticks: [] as unknown[], snapshots: [] as unknown[], convention: 'tw' }));
 vi.mock('../../lib/theme-store', async original => ({
     ...await original<typeof import('../../lib/theme-store')>(),
     useThemeSettings: () => ({ mode: 'dark', convention: sm.convention, fontScale: 1 }),
@@ -13,6 +13,7 @@ vi.mock('../lib/watch-sparkline-data', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/watch-sparkline-data')>(),
     useSparkline: () => sm.series,
     useSparkTick: (_c: unknown, tick: unknown) => { sm.ticks.push(tick); },
+    useSparkSnapshot: (_c: unknown, snapshot: unknown, drawnStart: unknown) => { sm.snapshots.push([snapshot, drawnStart]); },
 }));
 
 import { vars } from '../../theme.css';
@@ -205,6 +206,8 @@ describe('WatchSparkline', () => {
         const props = () => view!.root.findByType(WatchSparkline).props;
         expect(props()).toMatchObject({ points: [10, 11, 12], xs: [0.1, 0.2, 0.3], reference: 10 });
         expect(props().last).toBeUndefined();
+        // 快照和所畫時段的起點也交給資料層（錯過新時段的第一筆成交時清掉舊線）
+        expect(sm.snapshots.at(-1)).toEqual([quote.snapshot, win.start]);
         sm.series = null;
         await act(async () => { view!.update(createElement(WatchSparkCell, { contract, quote, tick: undefined })); });
         expect(props()).toMatchObject({ points: null, xs: null });

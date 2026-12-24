@@ -22,7 +22,7 @@ import { useEffect, useRef, useState } from 'react';
 import { themeKey, useThemeSettings } from '../../lib/theme-store';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
 import { vars } from '../../theme.css';
-import { useSparkline, useSparkTick, windowReference } from '../lib/watch-sparkline-data';
+import { useSparkline, useSparkSnapshot, useSparkTick, windowReference } from '../lib/watch-sparkline-data';
 import * as styles from '../styles/watchlist.css';
 
 /** vanilla-extract 的 var(--x) 解析成實際顏色 */
@@ -191,6 +191,7 @@ export interface WatchSparkCellProps {
 export function WatchSparkCell({ contract, quote, reference, tick, className }: WatchSparkCellProps) {
     const series = useSparkline(contract, true);
     useSparkTick(contract, tick);
+    useSparkSnapshot(contract, quote?.snapshot, series?.win.start);
     const base = contract.region === 'US' ? reference || series?.reference : series ? windowReference(contract, series.win, quote ?? {}) : undefined;
     return <WatchSparkline points={series?.points ?? null} xs={series?.xs ?? null} reference={base} className={className} />;
 }

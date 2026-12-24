@@ -12,6 +12,7 @@
 // - 夜盤過了開盤寬限還沒有 K 棒（冷門契約，或看不出沒有夜盤的商品）：畫當天日盤，那一段已經在同一次的回應裡，不多查。
 //   列一直可見時不重查；重新可見、且過了 SPARK_RETRY_MS 才再查一次。
 // - 畫的是前一段時，新時段的第一筆成交一到就清掉舊線、從這一筆重新畫，不讓舊線留在新的價格旁邊；K 棒過了間隔再讀。
+//   App 在背景時錯過那一筆的，由快照的成交時間補上（recordSparkSnapshot）。
 //
 // 美股（region 'US'，自選美股列）：同一套規則，時段換成一般盤（SessionKind 'US'，紐約牆鐘 09:30–16:00，夏令／冬令由
 // lib 的紐約牆鐘轉換處理），以下差別：
@@ -19,8 +20,9 @@
 //   （SparkSeries.reference；列有自己的參考價時以列的為準）。
 // - 當天過了開盤寬限仍沒有資料（休市日或還沒有成交）：盤中也往前補找，畫最近一個交易日；當天有成交後再讀當天的
 //   （兩次讀取至少相隔 SPARK_RETRY_MS）。
-// 昨收虛線與顏色：用「所畫那一段」的參考價（windowReference），不用列上最新報價的；不知道就不畫虛線。
 // - 尾段只接一般盤成交（盤前、盤後、夜盤不接）。
+//
+// 昨收虛線與顏色（台股）：用「所畫那一段」的參考價（windowReference），不用列上最新報價的；不知道就不畫虛線。
 //
 // 每日查詢流量用完（#650）：查詢回空、沒有錯誤。沒有資料時先問流量（lib/quote-quota）；用完或查不到流量都當失敗，
 // 不記成「沒有資料」、不蓋掉已有的走勢。用完時列可見就等流量恢復重查一次，不可見的列之後再可見時重查。
@@ -54,7 +56,7 @@ import { windowQuoteReference, windowValues } from '../../lib/limit-state';
 import { checkQuoteQuota, EmptyAnswerError, onQuotaReset, QUOTA_RECHECK_MS } from '../../lib/quote-quota';
 import { fetchKbars } from '../../lib/shioaji';
 import type { ContractBase, ContractInfo } from '../../lib/types/contract';
-import type { KBars } from '../../lib/types/market';
+import type { KBars, Snapshot } from '../../lib/types/market';
 import { fetchUsKbars } from '../../lib/us/us-history';
 import { nowWallClockUtc, wallClockToUtc } from '../../lib/utils/kbars';
 import { tradesAtNight } from './deriv-sessions';
@@ -571,6 +573,18 @@ export function recordSparkTick(code: string, sec: SessionKind, price: number, t
     else scheduleRetry(e);
 }
 
+/**
+ * 畫的還是前一段，快照的最後成交卻已經是這一段的（那一筆在 App 背景或列不可見時發生）：當成這一段的第一筆成交。
+ * 沒有成交過的合約，伺服器回量 0 和還沒到的時間，不算
+ */
+export function recordSparkSnapshot(code: string, sec: SessionKind, s: Partial<Pick<Snapshot, 'close' | 'datetime' | 'total_volume'>>): void {
+    const t = s.datetime ? wallClockToUtc(s.datetime) : NaN;
+    if (sec === 'US' || !(t <= wallNow(sec)) || s.total_volume === 0) return;
+    const { win } = sparkTarget(sec, t);
+    const e = entries.get(sparkKey(code, win.start));
+    if (e && e.win.start !== win.start) recordSparkTick(code, sec, Number(s.close), t);
+}
+
 /** 目前時段快取的點（沒有資料時 null） */
 export function getSparklinePoints(code: string, sec: SessionKind = 'STK'): readonly number[] | null {
     return entries.get(currentSparkKey(code, sec))?.series?.points ?? null;
@@ -638,6 +652,15 @@ export function useSparkTick(
         if (tick.us && !isUsChartTrade(tick.us.session, t)) return;
         recordSparkTick(code, sec, Number(tick.us?.regular || tick.close), t);
     }, [tick, code, sec]);
+}
+
+/** 列用：快照換新、或走勢換段時檢查一次 */
+export function useSparkSnapshot(contract: ContractBase, snapshot: Parameters<typeof recordSparkSnapshot>[2] | undefined, drawnStart: number | undefined): void {
+    const code = contractLinkKey(contract);
+    const sec = sessionKindOf(contract);
+    useEffect(() => {
+        if (snapshot && drawnStart !== undefined) recordSparkSnapshot(code, sec, snapshot);
+    }, [snapshot, drawnStart, code, sec]);
 }
 
 /** 測試用：目前排隊與進行中的數量 */

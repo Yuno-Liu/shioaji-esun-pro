@@ -14,6 +14,7 @@ import {
     currentSparkKey,
     getSparklinePoints,
     getSparklineXs,
+    recordSparkSnapshot,
     recordSparkTick,
     resetSparklinesForTest,
     retainSparkline,
@@ -340,6 +341,27 @@ describe('retainSparkline：夜盤開盤較晚或沒有夜盤的期貨', () => {
         await flush();
         expect(m.fetchKbars).toHaveBeenCalledTimes(3);
         expect(getSparklinePoints(c.code, 'FUT_LATE')).toEqual([900, 901, 902]);
+        release();
+    });
+});
+
+describe('recordSparkSnapshot（App 在背景時錯過夜盤第一筆成交）', () => {
+    it('快照的成交是夜盤的：清掉日盤的線；日盤的、還沒到的時間、沒有成交過的快照不動', async () => {
+        at('2026-11-04T20:00:00');
+        const c = stockFut('CDF');
+        m.fetchKbars.mockResolvedValue(kbars(minutes('2026-11-04T08:46', 300, 500)));
+        const release = retainSparkline(c);
+        await flush();
+        const day = getSparklinePoints(c.code, 'FUT_LATE');
+        expect(day!.at(-1)).toBe(799);
+        const snap = (datetime: string, total_volume = 10) => { recordSparkSnapshot(c.code, 'FUT_LATE', { datetime, close: 900, total_volume }); vi.advanceTimersByTime(SPARK_REDRAW_MS); };
+        snap('2026-11-04T13:44:59.123000');
+        snap('2026-11-05T04:59:59');
+        snap('2026-11-04T19:50:00', 0);
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toBe(day);
+        snap('2026-11-04T19:50:00');
+        expect(getSparklinePoints(c.code, 'FUT_LATE')).toBeNull();
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
         release();
     });
 });
