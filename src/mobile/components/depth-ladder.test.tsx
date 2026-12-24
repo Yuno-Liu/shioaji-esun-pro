@@ -369,6 +369,27 @@ describe('DepthLadder（page）', () => {
         await act(async () => { byId('depth-bid-1').props.onClick(); });
         expect(onPick).toHaveBeenCalledExactlyOnceWith(984, 'bid');
     });
+
+    it('超過 30 秒沒有新的五檔：標示它的時間，照樣可以點價；新的到了就拿掉', async () => {
+        const onPick = vi.fn();
+        const show = (time: string) => quoteMock.useQuote.mockImplementation(() => ({ bidask: { ...BIDASK, time }, tick: TICK, lastDir: 0, seq: 1, flashSeq: 0 }));
+        vi.useFakeTimers({ now: Date.UTC(2026, 10, 5, 2, 0, 1) }); // 台北 10:00:01
+        try {
+            show('10:00:00');
+            await render([], { onPick });
+            await act(async () => { await vi.advanceTimersByTimeAsync(28_999); });
+            expect(allById('depth-quiet')).toHaveLength(0);
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(text(byId('depth-quiet'))).toBe('11/05 10:00:00 的五檔，之後沒有收到新的');
+            await act(async () => { byId('depth-bid-1').props.onClick(); });
+            expect(onPick).toHaveBeenCalledExactlyOnceWith(984, 'bid');
+            show('10:00:30');
+            await act(async () => { view!.update(createElement(DepthLadder, { code: '2330', contract, trades: [], onPick })); });
+            expect(allById('depth-quiet')).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
 
 describe('DepthLadder（ticket）', () => {

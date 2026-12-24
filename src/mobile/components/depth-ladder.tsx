@@ -9,6 +9,7 @@
 //
 // - 資料：usePacedQuote(code) 的 BidAsk（每秒最多重繪約 10 次）；盤中零股時帶 oddLot: true（量以股計）。
 //   第一份五檔還沒到時先畫 5 列空格與「五檔載入中…」（高度不變），訂閱後等 BOOK_WAIT_MS 還沒有才顯示「尚無五檔報價」。
+//   超過 30 秒沒有新的五檔時標示它的時間（照樣可以點價）。
 //   訂閱中斷過的舊五檔（離開後再回來、斷線）：等不到新的時照樣顯示，但標示時間、價位不能點，也不判鎖漲跌停。
 //   整股／盤中零股一律由 oddLot prop 決定（受控）：variant 'page' 由交易頁持有狀態並把 DepthOddToggle 放在「五檔｜明細」同列
 //   （設計規格 §7.3）；variant 'ticket'（下單面板內嵌）由面板的單位決定。非股票一律整股。
@@ -27,7 +28,7 @@ import { LOCK_LABEL, TRIAL_WORD } from '../../lib/market-order-text';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { SseTick } from '../../lib/types/market';
 import type { AccountedTrade } from '../../lib/types/order';
-import { useBookWait, usePacedQuote } from '../hooks/use-paced-quote';
+import { useBookWait, usePacedQuote, useQuietBook } from '../hooks/use-paced-quote';
 import { fmtCompactInt, formatToTick } from '../lib/num-format';
 import { depthMarkText, depthOrderMarks, priceKey } from '../lib/chart-model';
 import { openTicket } from '../lib/mobile-store';
@@ -191,6 +192,8 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
     const loading = waiting && !quote?.bidask && contract?.security_type !== 'IND';
     const oldBook = loading || quote?.bidask ? undefined : quote?.oldBook;
     const levels = quote?.bidask ?? oldBook;
+    const quiet = useQuietBook(quote?.bidask);
+    const bookTime = levels && `${levels.date?.slice(5).replace('-', '/')} ${levels.time?.slice(0, 8)}`;
     const book = useMemo(() => depthBook(levels), [levels]);
     const marks = useMemo(() => depthOrderMarks(orderable, trades, oddLot), [orderable, trades, oddLot]);
     const unit = contract ? volumeUnit(contract.security_type, oddLot) : '';
@@ -305,9 +308,10 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
                         </div>
                         {oldBook && (
                             <p className={styles.depthNote} data-testid='depth-old'>
-                                {oldBook.date.slice(5).replace('-', '/')} {oldBook.time.slice(0, 8)} 的五檔，不是現在的；收到新的才能點價
+                                {bookTime} 的五檔，不是現在的；收到新的才能點價
                             </p>
                         )}
+                        {quiet && <p className={styles.depthNote} data-testid='depth-quiet'>{bookTime} 的五檔，之後沒有收到新的</p>}
                         {/* 放在五檔下方：標示出現或消失時，上面五列的點價位置不動 */}
                         {(lock || stream?.bidMarket || stream?.askMarket) && (
                             <p className={styles.depthNote} data-testid='depth-note'>

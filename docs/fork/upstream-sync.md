@@ -104,6 +104,7 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 | `src/lib/shioaji.ts` `updateOrderPrice`／`updateOrderQty` | 可選的 `beforeSend`：送出前一刻（同步）呼叫，丟錯就以 `mutationNotStarted` 結束；玉山由 `esun/dispatch.ts` 呼叫。`noteMutationIntent` 因此移到同一個位置，沒送出的不留下紀錄。桌面不給這個選項，其他行為不變 | 手機滑動改價後鎖屏或斷線，回來時舊價格仍可能送出 |
 | `src/lib/stream.ts` | `emitFullContractRefresh` 的 `local` 與 `setReconnectRefreshWait`：頁面剛開第一次就連上時不通知自己重讀；手機等委託與持倉讀完才通知。彈出視窗一律立即收到（它們靠這個通知恢復訂閱） | 冷啟動時自選清單讀到一半重來；重新連線時商品重讀和委託、持倉搶網路 |
 | `src/lib/quote-ownership.ts` `noteFeed`、`src/lib/stream.ts` `breakFrames`／`breakAllFrames`、`resubscribeAll` 的 `noteAllFeedsBroken`、`handleTick`／`handleBidAsk` 的 `late` | （審查修正時加入，不在原本同意的項目內，待使用者確認）五檔與成交開始訂閱、退訂、連線狀態改變、伺服器維護、重新訂閱送完時，記下手上的已不連續（`book-continuity.ts`，fork 檔）。只標記，不改 store 內容，桌面顯示不變 | 手機會把好幾分鐘前的五檔或成交當成現在的，帶入下單面板 |
+| `src/lib/quote-ownership.ts` `resendContractQuotes` | （同上，待使用者確認）再送一次還在用的成交與五檔訂閱，排在同一個佇列。只有手機的 `quiet-book.ts` 呼叫 | 別的裝置退掉共用訂閱後，手機的交易頁一直收不到行情 |
 | `src/lib/contracts-cache.ts` `refreshCachedContracts`、`src/hooks/use-watchlist.ts` `resolveWatchlistContract` | 前者先以 `contract-reread.ts`（fork 檔）登記整批讀取，後者共用；已知型別的商品直接讀 `/info` | 重新連線時每檔讀 3 次 |
 | `src/hooks/use-watchlist.ts` `loadList` | `showReady`：第一次載入時先顯示查到的列並查價；`firstLoadSeq`：載入中的商品異動延到載入完 | 一檔商品很慢時，整份清單只有一列、沒有價格 |
 

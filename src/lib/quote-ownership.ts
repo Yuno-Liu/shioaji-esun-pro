@@ -285,6 +285,18 @@ export function retainContractQuotes(contract: ContractBase, options?: RetainOpt
     const releases = (contract.security_type === 'IND' ? ['Quote'] as const : ['Tick', 'BidAsk'] as const).map(t => retainQuote(contract, t, options));
     return () => releases.forEach(release => release());
 }
+/** Fork（src/mobile/lib/quiet-book.ts）：再送一次還在用的成交與五檔訂閱（別的裝置可能退掉了），排在同一個佇列；失敗過的重新訂閱 */
+export function resendContractQuotes(contract: ContractBase, options?: RetainOptions): Promise<void> {
+    const keys = (['Tick', 'BidAsk'] as const).map(type => keyOf(options?.oddLot ? { contract, type, odd: true } : { contract, type }));
+    return queue = queue.catch(() => undefined).then(async () => {
+        for (const key of keys) {
+            const value = desiredNow().get(key);
+            if (!value || !canOwn()) continue;
+            if (active.has(key)) await subscribeQuote(value.contract, value.type, ...oddOpts(value)).catch(() => undefined);
+            else await subscribeKey(key, value, new Set());
+        }
+    });
+}
 function dispose() {
     stopStatus();
     stopOwner();

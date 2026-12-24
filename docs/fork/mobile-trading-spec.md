@@ -563,6 +563,10 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
   - 整股與期權：重讀一次快照，不用快取的（`src/mobile/hooks/use-live-snapshot.ts`；只有成交訂閱送出後才讀的才算）。快照或新的成交到達前，「成交」停用；下單面板的價格欄先是參考價並標示來源，由第一個到達的補帶；條件單的價格欄先空白。使用者輸入或點選過的價格不會被蓋掉。快照讀不到時不自己重試，可以自己輸入，或用漲停、跌停、平盤。
   - 盤中零股沒有快照，只等新的零股行情。
   - 一直訂閱著、只是很久沒成交的，成交價照用。
+- **別的裝置會讓這個頁面收不到行情**（2026-12-24）：伺服器的訂閱是所有裝置共用的，另一台裝置（手機、桌面）離開同一檔時會退訂，這個頁面的連線還在，也不會收到通知。
+  - 處理方式（`src/mobile/lib/quiet-book.ts`，只有手機）：看著台股或期權的五檔時（交易頁、下單面板、條件單建立面板），頁面在前景、串流 LIVE、在一般交易時段內（股票 09:00–13:30；期權 08:45–13:45、15:00–05:00），30 秒沒有收到五檔就再送一次成交與五檔的訂閱，之後最多每 30 秒一次。
+  - 限制：被退訂後最多約 30 秒收不到行情，這段期間的五檔與成交不會補回來，也**不會**標成舊的；下單面板的買一、賣一與成交可能是退訂前的價。五檔的時間超過 30 秒時，五檔下方會顯示它的時間；成交沒有這個標示。整股五檔還在更新、只有成交被退訂時也不會發現。
+  - 不處理：自選與持倉的可見列（只訂成交）、指數、美股、桌面。國定假日不另外判斷，會照樣重送。
 - 點任一價位 → 開啟下單面板並帶入該價（**只帶價，不決定買賣**）。
 - 自己的未成交委託在對應價位標示「我 買2」。
 - 盤中零股商品切換「零股」時改用 `usePacedQuote(code, { oddLot: true })`。
@@ -1003,7 +1007,7 @@ export function useRiskPnlFeed(): void {
 | K 線（1 分） | `POST /api/v1/data/kbars` | `fetchChartHistory()`（`chart-history.ts:14`） | 圖表 |
 | 逐筆 | `POST /api/v1/data/ticks` | `fetchLastTicks()`（`shioaji.ts:429`） | 明細 |
 | 排行（P2） | `POST /api/v1/data/scanner` | `fetchScanner()`（`shioaji.ts:442`） | — |
-| 訂閱／退訂行情 | `POST /api/v1/stream/subscribe`／`unsubscribe` | `usePacedQuote()`／`useQuote()` → `retainContractQuotes()`；自選列 `useTickQuote()` → `retainQuote(…, 'Tick')` | 各頁 |
+| 訂閱／退訂行情 | `POST /api/v1/stream/subscribe`／`unsubscribe` | `usePacedQuote()`／`useQuote()` → `retainContractQuotes()`；自選列 `useTickQuote()` → `retainQuote(…, 'Tick')`；五檔 30 秒沒動靜時 `resendContractQuotes()` | 各頁 |
 | 串流 | `GET /api/v1/stream/data?region=TW`（SSE） | `ensureStream()` | 全域 |
 | 下單 | `POST /api/v1/order/place_order` | `placeStockOrder()`／`placeFuturesOrder()` | 下單面板 |
 | 改價／改量 | `POST /api/v1/order/update_price`／`update_qty` | `updateOrderPrice()`／`updateOrderQty()` | 委託頁 |

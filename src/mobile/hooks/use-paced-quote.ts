@@ -9,13 +9,15 @@
 // （lib/book-continuity）就不放在 bidask，改放 oldBook，直到新的五檔到達。讀 bidask 的地方因此不會拿它當現在的買賣價；
 // 五檔畫面等 BOOK_WAIT_MS 還沒有新的，才以 oldBook 顯示並標示時間，不能點價。
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useReducer, useState, useSyncExternalStore } from 'react';
 import type { PriceQuoteState } from '../../hooks/use-stream';
 import { isFeedOpen, isOldFrame, subscribeFeeds } from '../../lib/book-continuity';
 import { ensureContract } from '../../lib/contracts-cache';
+import { marketTime } from '../../lib/display-book';
 import { retainContractQuotes, retainQuote } from '../../lib/quote-ownership';
 import { ensureStream, getQuote, subscribeQuoteStore, type QuoteState } from '../../lib/stream';
 import type { SseBidAsk } from '../../lib/types/market';
+import { BOOK_QUIET_MS, watchQuietBook } from '../lib/quiet-book';
 
 export const QUOTE_REPAINT_MS = 100;
 /** 訂閱五檔後等多久；之後才算「沒有五檔」 */
@@ -95,7 +97,10 @@ function useRetained(code: string | null, oddLot: boolean, tickOnly: boolean) {
         if (code) {
             void ensureContract(code).then(c => {
                 if (!active) return;
-                release = tickOnly && c.security_type !== 'IND' && c.region !== 'US' ? retainQuote(c, 'Tick') : retainContractQuotes(c, oddLot ? { oddLot } : undefined);
+                if (tickOnly && c.security_type !== 'IND' && c.region !== 'US') { release = retainQuote(c, 'Tick'); return; }
+                const drop = retainContractQuotes(c, oddLot ? { oddLot } : undefined);
+                const unwatch = tickOnly ? undefined : watchQuietBook(c, oddLot);
+                release = () => { unwatch?.(); drop(); };
             }).catch(() => undefined);
         }
         return () => { active = false; release?.(); };
@@ -126,4 +131,17 @@ export function useBookWait(code: string, oddLot: boolean): boolean {
         return () => clearTimeout(timer);
     }, [key, subscribed]);
     return waited !== key;
+}
+
+/** 這份五檔的時間超過 BOOK_QUIET_MS 了（可能只是沒有變動，也可能收不到新的）；時間到自己重繪 */
+export function useQuietBook(book: SseBidAsk | undefined): boolean {
+    const [, rerender] = useReducer((n: number) => n + 1, 0);
+    const due = marketTime(book?.date, book?.time) + BOOK_QUIET_MS;
+    useEffect(() => {
+        const wait = due - Date.now();
+        if (!(wait > 0)) return;
+        const timer = setTimeout(rerender, wait);
+        return () => clearTimeout(timer);
+    }, [due]);
+    return Date.now() >= due;
 }
