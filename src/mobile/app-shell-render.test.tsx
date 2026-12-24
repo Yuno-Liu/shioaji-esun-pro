@@ -62,6 +62,7 @@ vi.mock('./lib/resume-gate-runtime', () => ({ startResumeGate: () => () => undef
 vi.mock('./lib/watchlist-context', () => ({ WatchlistProvider: ({ children }: { children?: unknown }) => children }));
 
 import { MobileShell } from './app';
+import { CHECK_INTERVAL_MS, resetAppUpdateForTest } from './lib/app-update';
 import { resetMobileUiForTest } from './lib/mobile-store';
 import { resetSheetStackForTest } from './lib/sheet-stack';
 
@@ -106,4 +107,18 @@ describe('殼層重繪範圍', () => {
         expect(view!.root.findAll(n => n.props['data-testid'] === 'tab-badge' && typeof n.type === 'string')).toHaveLength(1);
         expect(m.renders.page - before.page).toBe(0);
     });
+});
+
+it('殼層有掛新版提示：偵測到新版時出現在底部配件槽', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const doc = Object.assign(new EventTarget(), { visibilityState: 'visible', querySelector: () => ({ getAttribute: () => '/mobile-old.js' }), getElementById: () => null });
+    vi.stubGlobal('document', doc);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<script type="module" src="/mobile-new.js"></script>')));
+    resetAppUpdateForTest();
+    m.store.publish({ queries: { orders: { needsReconcile: false, reasons: [] }, positions: { updatedAt: 1 } } as never });
+    await act(async () => { view = create(createElement(MobileShell)); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(CHECK_INTERVAL_MS); });
+    const slot = view!.root.findAll(n => n.props['data-testid'] === 'shell-accessory-slot' && typeof n.type === 'string')[0]!;
+    expect(slot.findAll(n => n.props['data-testid'] === 'update-prompt' && typeof n.type === 'string')).toHaveLength(1);
+    resetAppUpdateForTest();
 });

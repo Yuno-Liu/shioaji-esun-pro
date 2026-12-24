@@ -73,6 +73,11 @@ describe('載入畫面', () => {
     });
 });
 
+it('沒有 inline 事件屬性：內容安全政策會擋下', () => {
+    expect(html).not.toMatch(/<[^>]*\son[a-z]+\s*=/i);
+    expect(inline[0]!).not.toMatch(/setAttribute\(\s*'on|javascript:/i);
+});
+
 describe('啟動失敗', () => {
     it('入口 JS 下載失敗：移除載入畫面、說明原因、按下才重新整理', () => {
         const entry = boot();
