@@ -14,6 +14,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const m = vi.hoisted(() => ({
     tradeMounts: 0,
+    /** 設條件單的面板模組：wizardGate.open() 之後才載入完成 */
+    wizardGate: (() => {
+        let open!: () => void;
+        const loaded = new Promise<void>(resolve => { open = resolve; });
+        return { loaded, open };
+    })(),
     /** 帳戶頁模組永遠載入中：用來觀察 Suspense fallback 期間的殼層插槽 */
     accountGate: new Promise<never>(() => undefined),
     trading: { trades: [] as { remaining: number }[], queries: { orders: { needsReconcile: false } } } as {
@@ -45,6 +51,10 @@ vi.mock('./components/bottom-sheet', async () => {
                 : null
         ),
     };
+});
+vi.mock('./components/cond/cond-wizard-sheet', async () => {
+    await m.wizardGate.loaded;
+    return { CondWizardSheet: ({ request }: { request: object | null }) => createElement('div', { 'data-testid': 'mock-wizard', 'data-open': String(request !== null) }) };
 });
 vi.mock('./components/order-ticket-sheet', () => ({ OrderTicketSheet: () => null }));
 vi.mock('./components/order-action-sheet', () => ({ OrderActionSheet: () => null }));
@@ -87,6 +97,7 @@ vi.mock('./lib/resume-gate-runtime', () => ({ startResumeGate: () => () => undef
 vi.mock('./lib/watchlist-context', () => ({ WatchlistProvider: ({ children }: { children?: unknown }) => children }));
 
 import { MobileShell, tabAriaLabel } from './app';
+import { openCondWizard, resetCondLinkForTest } from './components/cond/cond-link';
 import { registerSheet, resetSheetStackForTest } from './lib/sheet-stack';
 import { getMobileUi, openOrderAction, openTicket, resetMobileUiForTest } from './lib/mobile-store';
 import { resetTradingActivityForTest } from './lib/trading-activity';
@@ -402,6 +413,21 @@ describe('切換分頁：舊頁 portal 不殘留', () => {
         expect(byTestId('trade-page')[0]!.children).toEqual(['2317']);
         expect(getMobileUi().currentCode).toBe('2317');
         expect(m.tradeMounts).toBe(1);
+    });
+
+    it('下單、設條件單的面板還在載入時換商品：載入完也不會出現在別檔的頁面上', async () => {
+        await mountTrade();
+        await act(async () => {
+            openTicket({ code: '2330', action: 'Buy' });
+            openCondWizard({ problem: null });
+        });
+        expect(byTestId('mock-wizard')).toHaveLength(0);
+        await goTo('#/trade/2317');
+        expect(getMobileUi().ticket).toBeNull();
+        m.wizardGate.open();
+        await act(async () => { await vi.dynamicImportSettled(); });
+        expect(byTestId('mock-wizard')[0]!.props['data-open']).toBe('false');
+        resetCondLinkForTest();
     });
 });
 

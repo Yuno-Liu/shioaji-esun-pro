@@ -7,11 +7,13 @@ import type { AccountedPosition } from '../../lib/types/portfolio';
 const m = vi.hoisted(() => ({
     quick: vi.fn(),
     exit: vi.fn(),
+    ensureMode: vi.fn(),
     trading: {} as Record<string, unknown>,
 }));
 vi.mock('../../lib/trade', () => ({ placeQuickOrder: m.quick, placeStockExitByShares: m.exit }));
 vi.mock('../../lib/trading-state', () => ({ getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
 vi.mock('../../lib/account-tradable', () => ({ canTrade: () => true }));
+vi.mock('../../lib/server-mode-ready', () => ({ ensureServerMode: m.ensureMode }));
 vi.mock('./resume-gate-runtime', () => ({ getResumeGate: () => ({ staleAcknowledged: false }), assertResumeReady: () => undefined }));
 
 import { isNotStarted } from './errors';
@@ -44,6 +46,7 @@ const sendLegs = (n: number) => async (...args: unknown[]) => {
 beforeEach(() => {
     m.quick.mockReset().mockImplementation(sendLegs(1));
     m.exit.mockReset().mockImplementation(sendLegs(1));
+    m.ensureMode.mockReset().mockResolvedValue(undefined);
     state([stock(), future()]);
 });
 
@@ -135,6 +138,29 @@ describe('送出（executeClose）', () => {
         expect(m.exit).toHaveBeenCalledWith(c2330, 'Sell', 1500, acc, { orderCond: undefined, beforeSend: expect.any(Function) });
         await executeClose(plan(future(), txf, { quantity: 1 }));
         expect(m.quick).toHaveBeenCalledWith(txf, 'Sell', null, 1, { account: fut, ocType: 'Cover', source: 'manual', beforeSend: expect.any(Function) });
+    });
+
+    it('帶 stillOpen：先確認環境，再看面板還在不在；還在就交同一份環境記錄給 lib，不在就不送', async () => {
+        const plans = [
+            plan(stock(), c2330, { quantity: 1500 }),
+            plan(stock(), c2330, { quantity: 2000, limit: 1085 }),
+            plan(future(), txf, { quantity: 1 }),
+        ];
+        for (const p of plans) {
+            let here = true;
+            await executeClose(p, undefined, () => here);
+            const sent = [...m.exit.mock.calls, ...m.quick.mock.calls];
+            expect(sent).toHaveLength(1);
+            expect((sent[0]!.at(-1) as { serverMode: unknown }).serverMode).toBe(m.ensureMode.mock.calls[0]![0]);
+            for (const f of [m.exit, m.quick, m.ensureMode]) f.mockClear();
+            m.ensureMode.mockImplementationOnce(async () => { here = false; });
+            const err = await executeClose(p, undefined, () => here).then(() => null, (e: unknown) => e as Error);
+            expect(err?.message).toBe(CLOSE_TEXT.left);
+            expect(isNotStarted(err)).toBe(true);
+            expect(m.exit).not.toHaveBeenCalled();
+            expect(m.quick).not.toHaveBeenCalled();
+            m.ensureMode.mockClear();
+        }
     });
 
     const attempt = async (p: AccountedPosition, pick: { quantity: number; limit?: number }, change: () => void) => {

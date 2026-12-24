@@ -27,6 +27,7 @@ import type { ChainTier, Company, Entity, Financials, RelationRow, Theme } from 
 import type { Snapshot } from '../../../lib/types/market';
 import { fmtPct } from '../../../lib/utils/format';
 import { navigate } from '../../lib/hash-router';
+import { dropSourceSymbolList } from '../../lib/symbol-list';
 import * as s from '../../styles/company.css';
 import { srOnly } from '../../styles/primitives.css';
 import { IconButton } from '../../ui/icon-button';
@@ -37,8 +38,9 @@ import { useRelationSnapshots } from './relation-quotes';
 export const THIRD_PARTY_NOTE = 'AI 依公開文件整理並經多個模型交叉核對，可能過時或有誤';
 const TIERS: ChainTier[] = ['upstream', 'midstream', 'downstream'];
 
-/** 關聯公司：開該股交易頁（只導覽） */
+/** 關聯公司：開該股交易頁（只導覽；不沿用之前停在該股的來源清單） */
 function openTrade(code: string) {
+    dropSourceSymbolList(code);
     navigate({ name: 'trade', code });
 }
 

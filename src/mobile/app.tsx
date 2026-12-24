@@ -23,6 +23,7 @@ import { useFillSound } from './hooks/use-fill-sound';
 import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
 import { useRiskPnlFeed } from './hooks/use-risk-pnl-feed';
+import { useCloseSheetsOnSymbolChange } from './hooks/use-symbol-sheets';
 import { useTradingValue } from './hooks/use-trading-value';
 import { useWakeLock } from './hooks/use-wake-lock';
 import { loadCondWatch, loadCondWizardSheet, loadHoldingsList, loadNoticeCenterSheet, loadRankingList, loadSearchSheet, loadWatchListSheet, loadWatchSparkline } from './lib/deferred-modules';
@@ -332,6 +333,7 @@ export function MobileShell() {
 
     const route = useHashRoute();
     const routeKey = formatRoute(route);
+    useCloseSheetsOnSymbolChange(route);
     const ui = useMobileUi();
     const envSwitchMounted = useMountedOnce(ui.envSwitch !== null);
     const ticketMounted = useMountedOnce(ui.ticket !== null);

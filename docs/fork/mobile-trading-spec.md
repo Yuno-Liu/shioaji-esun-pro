@@ -718,6 +718,7 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
     - 平倉面板與確認面板滿一張時同時寫出張數與股數（限價的確認面板寫在備註「共 N 股」）。
     - 限價是一筆 ROD 委託：`placeQuickOrder(contract, 反向, 限價, 數量, { account, orderType: 'ROD', source: 'manual', … })`。整張與零股不能一起送限價。
     - 限價的帶入與下單面板同一套（§6.3，`useMobileTicket`）：等最新價時留空，參考價與上一時段的價會標示；零股不帶整股價；回前景後要重新確認，確認面板開著時又同步過就不送。按「繼續」後不再自動帶入，但不算使用者確認過價格：取消後來源標示還在，改成零股時自動帶入的整股價照樣清掉。
+    - 按「繼續」後先確認伺服器是模擬還是正式（已知時不發請求，未知時問一次 `/info`，最多約 1 秒），再看平倉面板還在不在，才呼叫 lib。這段時間換了商品或離開頁面：不開確認面板、不送出，用通知告知。確認到的環境和按下時不同，或確認不了，也不送。市價與限價規則相同。
     - 日虧上限下的平倉放行、可平量佔用、結果未知不重送，都沿用原本的流程。多選市價出清照舊是全部、市價，但每筆送出前也扣掉場上同方向的委託，不夠就不送那一筆。
 - **加碼**：開啟下單面板並帶入同方向、同帳戶。
 - 未實現損益標示「（估）」：來源是券商持倉＋即時價推估。
@@ -1269,6 +1270,8 @@ K 線端點只回 1 分 K，資料量與天數成正比（股票每日約 270 �
 | `orders-page.test.tsx` | 減量把「新的剩餘數量」換成減少量；零股與玉山預約單不顯示改價；刪單結果未確認顯示「勿自動重送」；全部刪單需確認；更新鍵冷卻 |
 | `positions-page.test.tsx` | 股票平倉呼叫 `placeStockExitByShares`；`stockExitFor` 回傳原因時不送出；期貨平倉 `ocType: 'Cover'`、價格 `null` |
 | `chart-model.test.ts` | 只畫目前商品、有剩餘量的限價委託；`modified_price` 優先；近月別名對應；成本線；漲跌停只對股票 |
+| `trade-symbol-nav.test.tsx`、`symbol-list.test.ts` | 上一檔／下一檔（設計規格 §7.3）：連按只載入最後一檔；切換途中舊商品的價格、平倉與買賣鍵不可用；有面板或委託送出中時沒有作用；到頭到尾停用；不替鄰近商品訂閱行情；直接開啟時不沿用舊的來源清單 |
+| `use-symbol-sheets.test.tsx`、`app-shell.test.tsx` | 換商品或離開交易頁：下單、委託操作、設條件單的面板（含載入中）都關掉，待確認的委託只會取消；多選出清的確認不受影響 |
 | `use-risk-pnl-feed.test.tsx` | 與 `App.tsx` 相同公式；未讀到持倉／保證金時 `known = false` |
 | `secure-context-gate.test.tsx` | 非 secure context 顯示說明且不呼叫 `bootstrap()` |
 

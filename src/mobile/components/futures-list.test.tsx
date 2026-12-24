@@ -57,6 +57,7 @@ import { resetSortBasisForTest } from '../lib/watch-sort';
 import { resetWatchPrefsForTest, setWatchSparklineEnabled } from '../lib/watch-prefs';
 import { BottomSheet } from './bottom-sheet';
 import { createSettledTracker, FuturesList, SCROLL_SETTLE_MS } from './futures-list';
+import { symbolListFor } from '../lib/symbol-list';
 
 class ControlledIO {
     els: unknown[] = [];
@@ -239,6 +240,8 @@ describe('FuturesList：下單路徑開實際月份合約（S1）', () => {
         await act(async () => { inRow('CDFK6', 'futures-row-button').props.onClick(); });
         expect(onOpen).toHaveBeenCalledWith('CDFK6');
         expect(m.primeContract).toHaveBeenCalledTimes(1);
+        expect(symbolListFor('CDFK6')?.title).toBe('股期近月');
+        expect(symbolListFor('CDFK6')?.entries.map(e => e.key)).toEqual(all('futures-row').map(r => r.props['data-code']));
         const primed = m.primeContract.mock.calls[0]![0] as ContractInfo;
         expect(primed.code).toBe('CDFK6');
         expect(primed.target_code).toBeNull();

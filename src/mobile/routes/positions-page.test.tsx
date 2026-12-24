@@ -2,6 +2,7 @@
 // 股票平倉呼叫 placeStockExitByShares（含 orderCond）；stockExitFor 回傳原因時不送出；期貨平倉 ocType 'Cover'、價格 null；
 // 說明面板未按「繼續」不呼叫 lib；ResumeGate 不允許時 beforeSend 丟出；結果分類（取消／未送出／結果未知）；
 // 加碼在帳戶不同時不直接開啟面板；信用部位加碼停用；合計與遮蔽；更新鍵冷卻。
+import '../../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -188,6 +189,7 @@ import { addOnBlockReason, addOnPlanFor, batchGateProblem, batchLegs, batchSelec
 import { CLOSE_TEXT } from '../lib/position-close';
 import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { beginOrderDispatch, ENV_SWITCH_NOT_SENT, orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
+import { symbolListFor } from '../lib/symbol-list';
 
 const stockAcc = { account_type: 'S', broker_id: '9A95', account_id: '1234567', person_id: 'A', signed: true, username: '' };
 const stockAcc2 = { account_type: 'S', broker_id: 'ESUN1', account_id: '7777777', person_id: 'A', signed: true, username: '' };
@@ -515,6 +517,10 @@ describe('PositionsPage 顯示', () => {
         await render();
         await click(inRow('TXFL6', 'position-chart'));
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: 'TXFL6' });
+        // 上一檔／下一檔照畫面上的列（同一檔只留一次）
+        const shown = view!.root.findAll(n => typeof n.type === 'string' && n.props['data-testid'] === 'position-row').map(n => n.props['data-code'] as string);
+        expect(symbolListFor('TXFL6')?.title).toBe('持倉');
+        expect(symbolListFor('TXFL6')?.entries.map(e => e.key)).toEqual([...new Set(shown)]);
     });
 });
 

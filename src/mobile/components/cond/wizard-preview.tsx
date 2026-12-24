@@ -3,23 +3,27 @@
 // - 只在這裡送出 arm，而且只由滑動確認觸發；sending 以 ref 同步擋下重複送出。
 // - 這是啟用前的最後確認：遮蔽金額時，數量、最多花費與可賣張數仍照實顯示。
 // - 網路失敗的草稿請求用同一個 requestId 再試（伺服器回同一份）；過期或內容不符則換新的 requestId，並清掉已勾選的提醒。
+// - 啟用送出後面板被關掉（換商品、離開交易頁）：結果改用通知告知，不可默默沒有啟用。
+//   面板退場動畫期間內容還掛著，也算已經關掉。
 // - 啟用結果不明：鎖住滑動，先重新讀取清單。清單裡有這個條件就算成功；讀到了但沒有，才能由使用者再滑一次。
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { condApi, condFailureText, type CondFailure } from '../../../cond/client/api';
 import { pinPlanQuotes } from '../../../cond/client/pin-quotes';
 import { condNow, refreshCond } from '../../../cond/client/store';
 import type { ApiResponse, PlanInput, WarningCode } from '../../../cond/core/model';
+import { notify } from '../../../lib/trade';
 import { fmtInt } from '../../lib/num-format';
 import { taipeiClock } from '../../lib/taipei-clock';
 import { trackUnsettled } from '../../lib/unsettled';
 import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
+import { SheetPresenceContext } from '../../ui/sheet-context';
 import { Skeleton } from '../../ui/skeleton';
 import { SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm } from '../slide-to-confirm';
 import { CheckRow, UNSURE_TEXT, type ActionNote } from './cond-action';
-import { FLATTEN_ONCE_TEXT, guardRows, leafStateText, leafText, observedText, orderText, reasonText, untilText } from './cond-text';
+import { FLATTEN_ONCE_TEXT, guardRows, leafStateText, leafText, observedText, nameOf, orderText, reasonText, untilText } from './cond-text';
 import * as s from './cond.css';
 import { GuardList } from './guard-list';
 import { SHADOW_TITLE, warningText } from './engine-view';
@@ -30,6 +34,9 @@ type Draft = ApiResponse<'POST /cond/v1/drafts'>;
 const REDRAFT: ReadonlySet<string> = new Set(['DRAFT_EXPIRED', 'DIGEST_MISMATCH', 'REV_CONFLICT', 'NOT_FOUND', 'ENV_MISMATCH']);
 export const REDRAFT_TEXT = '內容已更新，請重新看過再確認。';
 export const NOT_ARMED_TEXT = '已重新讀取：這個條件還沒有啟用。確認內容後可以再滑一次。';
+
+const UNSURE_TITLE = '不確定條件單有沒有啟用';
+const SEE_LIST_TEXT = '請到「委託」的「條件單」查看目前狀態';
 
 export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, blocked, onBack, onArmed, onBusy }: {
     input: PlanInput;
@@ -54,8 +61,13 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
     const [round, setRound] = useState(0);
     const requestId = useRef<string | null>(null);
     const sending = useRef(false);
-    const alive = useRef(true);
-    useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+    const mounted = useRef(true);
+    useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    // 同下單面板（use-mobile-ticket.ts）：退場動畫期間視同卸載，結果不寫進即將消失的面板
+    const presence = useContext(SheetPresenceContext);
+    const presenceRef = useRef(presence);
+    presenceRef.current = presence;
+    const alive = () => mounted.current && !presenceRef.current.isExiting();
     const busy = phase === 'sending' || phase === 'checking';
     useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
     const unsure = phase === 'unsure';
@@ -96,11 +108,17 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
     const preview = draft?.previews[0];
     const planId = preview?.plan.id;
 
+    /** 面板已經關掉：用通知告知啟用的結果 */
+    const tell = (kind: 'ok' | 'err', title: string, body: string) => notify({ kind, title, body: `${nameOf(input.contract)}：${body}` });
+
     const check = async () => {
         if (!planId) return;
         setPhase('checking');
         const snap = await refreshCond();
-        if (!alive.current) return;
+        if (!alive()) {
+            tell('err', UNSURE_TITLE, SEE_LIST_TEXT);
+            return;
+        }
         if (snap.connection !== 'ok' || snap.stale || !snap.plans) {
             setPhase('unsure');
             setNote({ tone: 'warn', text: UNSURE_TEXT });
@@ -122,7 +140,13 @@ export function WizardPreview({ input, replaces, shadow, idle, entryGuardPct, bl
             // 啟用之前先釘住行情，離開頁面也不會退訂
             pinPlanQuotes(input.contract);
             const r = await condApi.arm(draft.draftId, draft.digest, [...acks]);
-            if (!alive.current) return;
+            if (!alive()) {
+                void refreshCond();
+                if (r.ok) tell('ok', '條件單已啟用', SEE_LIST_TEXT);
+                else if (r.failure.kind === 'unknownOutcome') tell('err', UNSURE_TITLE, SEE_LIST_TEXT);
+                else tell('err', '條件單沒有啟用', condFailureText(r.failure));
+                return;
+            }
             if (r.ok) {
                 void refreshCond();
                 setPhase('idle');

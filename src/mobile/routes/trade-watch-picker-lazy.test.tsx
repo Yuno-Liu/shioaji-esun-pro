@@ -3,6 +3,7 @@
 // - 失敗：底部面板「載入失敗」＋［重試］（可關閉，標頭與買賣鍵照常）；重試重新 import，成功後顯示面板。
 // - S1：不開下單或委託面板，lib 送單／改單／刪單 0 次。
 // 注意：retryableLazy 在模組層快取成功的結果，本檔的測試依序執行。
+import '../../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

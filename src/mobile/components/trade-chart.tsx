@@ -57,7 +57,7 @@
 //   資訊列以小 store（useSyncExternalStore）只重繪該列，不重繪整個圖表元件。
 //   不支援拖曳委託線改價（規格 R7）。K 線的可互動區加 data-allow-pinch="true"（平台手勢防護略過這一區）；走勢不縮放，不加。
 // - 橫向全螢幕：手機轉橫向（lib/chart-fullscreen.ts）或按「全螢幕」→ CSS 固定定位覆蓋全畫面（留安全區），
-//   上方週期＋指標＋「退出」，下方買進／賣出（只開下單面板）。iPhone Safari 沒有元素 Fullscreen API，
+//   上方週期＋指標＋「退出」，下方［上一檔］［下一檔］（有來源清單時）與買進／賣出（只開下單面板）。iPhone Safari 沒有元素 Fullscreen API，
 //   手動進入時若支援才另對 <html> 呼叫 requestFullscreen（底部面板才仍看得到），不依賴它。
 // - 「週期」鍵（工具列）開 chart-period-sheet.tsx（延遲載入）：週期列要列哪些、自訂 1–240 分、N 分 K 起算點、對數價格座標。
 //   起算點改變時重建圖表；歷史聚合、即時成交、補抓、「我的成交」都用 chart-market 的同一個分桶（anchorKind）。
@@ -90,7 +90,7 @@ import {
     type Time,
     type UTCTimestamp,
 } from 'lightweight-charts';
-import { Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
+import { Suspense, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react';
 import { useSessionValues } from '../../hooks/use-session-values';
 import { useQuote, useStreamStatus } from '../../hooks/use-stream';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
@@ -114,7 +114,6 @@ import { isUsRegularLabel } from '../../lib/us/us-quotes';
 import { formatToTick } from '../lib/num-format';
 import { chartFillMarket, createBarStore } from '../lib/chart-fill-view';
 import { chartReadout, createReadoutStore, type ReadoutStore } from '../lib/chart-readout';
-import { currentOrientationEnv, shouldAutoFullscreen } from '../lib/chart-fullscreen';
 import { hasLimitRange, setLimitRange, toggleLimitRange, useLimitRange } from '../lib/chart-limit-range';
 import { useChartLogScale } from '../lib/chart-log-scale';
 import { fetchMobileChartHistory } from '../lib/chart-history-cache';
@@ -139,6 +138,7 @@ import { buyRatio, dateOfWallClock, flowView, lineFlowSupported, retainLineFlow,
 import { thresholdIndex, thresholdLabel, useLineIndicatorSettings, type LineIndicatorSettings } from '../lib/line-indicators';
 import { useMobileDeviceSettings } from '../lib/mobile-device-settings';
 import { openOrderAction, openTicket } from '../lib/mobile-store';
+import { useChartFullscreen } from '../hooks/use-chart-fullscreen';
 import { haptic } from '../motion/haptics';
 import { prefersReducedMotion } from '../motion/prefs';
 import * as cs from '../styles/chart.css';
@@ -151,6 +151,7 @@ import { ChartPeriodRow } from './chart-period-row';
 import { IndicatorSheet } from './indicator-sheet';
 import { loadChartPeriodSheet } from './load-chart-period-sheet';
 import { ModuleErrorBoundary, retryableLazy, SheetLoadError } from './route-error-boundary';
+import { FullscreenBottomRow, TradeKeepContext } from './symbol-nav';
 
 // 「週期」面板：第一次按「週期」才 import；第一次開啟後保持掛載（開關動畫正常）
 const ChartPeriodSheet = retryableLazy(() => loadChartPeriodSheet().then(m => m.ChartPeriodSheet), 'ChartPeriodSheet');
@@ -491,11 +492,10 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
     const closePeriodSheet = () => setPeriodSheetOpen(false);
 
     // ---- 全螢幕 ----
-    const [manualFs, setManualFs] = useState(false);
-    const [autoFs, setAutoFs] = useState(() => shouldAutoFullscreen(currentOrientationEnv()));
-    const [autoDismissed, setAutoDismissed] = useState(false);
-    const apiFsRef = useRef(false);
-    const fullscreen = manualFs || (autoFs && !autoDismissed);
+    // 狀態由交易頁留著：上一檔／下一檔重建圖表後仍在全螢幕（hooks/use-chart-fullscreen.ts）
+    const fsKeep = useContext(TradeKeepContext)?.fs ?? null;
+    const { fullscreen, enter: enterFullscreen, exit: exitFullscreen } = useChartFullscreen(fsKeep);
+    useEffect(() => { if (fsKeep) fsKeep.shown = fullscreen; }, [fsKeep, fullscreen]);
     /** 圖表 effect 讀取（副圖高度只在一般模式校正） */
     const fullscreenRef = useRef(fullscreen);
     fullscreenRef.current = fullscreen;
@@ -1920,73 +1920,8 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
         };
     }, [linesKey, chartGen]);
 
-    // ---- 全螢幕 ----
-
-    // 手機轉橫向自動進入；轉回直向時清掉「這次橫向已退出」
-    useEffect(() => {
-        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-        const onChange = () => {
-            const a = shouldAutoFullscreen(currentOrientationEnv());
-            setAutoFs(a);
-            if (!a) setAutoDismissed(false);
-        };
-        window.addEventListener('resize', onChange);
-        window.addEventListener('orientationchange', onChange);
-        const so = typeof screen !== 'undefined' ? (screen as { orientation?: EventTarget }).orientation : undefined;
-        try { so?.addEventListener?.('change', onChange); } catch { /* 舊瀏覽器 */ }
-        return () => {
-            window.removeEventListener('resize', onChange);
-            window.removeEventListener('orientationchange', onChange);
-            try { so?.removeEventListener?.('change', onChange); } catch { /* 舊瀏覽器 */ }
-        };
-    }, []);
-
-    // 使用者從系統（返回鍵）離開 Fullscreen API 時，一併離開 CSS 全螢幕
-    useEffect(() => {
-        if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-        const onFsChange = () => {
-            if (apiFsRef.current && !document.fullscreenElement) {
-                apiFsRef.current = false;
-                setManualFs(false);
-            }
-        };
-        document.addEventListener('fullscreenchange', onFsChange);
-        return () => {
-            document.removeEventListener('fullscreenchange', onFsChange);
-            if (apiFsRef.current && document.fullscreenElement) {
-                apiFsRef.current = false;
-                void document.exitFullscreen?.().catch(() => undefined);
-            }
-        };
-    }, []);
-
     // 尺寸改變：autoSize 會跟著容器 resize；委託線標籤與副圖圖例重新定位
     useEffect(() => { layoutRef.current(); }, [fullscreen, paneCount]);
-
-    const enterFullscreen = () => {
-        setManualFs(true);
-        setAutoDismissed(false);
-        // 對 <html> 而不是圖表元素：下單、指標等底部面板在圖表之外，仍要看得到
-        try {
-            const root = typeof document !== 'undefined' ? document.documentElement : null;
-            if (root && document.fullscreenEnabled && !document.fullscreenElement && typeof root.requestFullscreen === 'function') {
-                apiFsRef.current = true;
-                void root.requestFullscreen().catch(() => { apiFsRef.current = false; });
-            }
-        } catch {
-            apiFsRef.current = false;
-        }
-    };
-    const exitFullscreen = () => {
-        setManualFs(false);
-        if (autoFs) setAutoDismissed(true);
-        if (apiFsRef.current) {
-            apiFsRef.current = false;
-            try {
-                if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
-            } catch { /* 不支援 */ }
-        }
-    };
 
     // ---- 長按 → 追蹤模式 → 放開後浮出「以 X 買進／賣出」 ----
 
@@ -2275,11 +2210,11 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                     <Chip label='全螢幕' className={cs.toolButton} onClick={enterFullscreen} testId='chart-fs-enter' />
                 </div>
             )}
-            {fullscreen && tradable && (
-                <div className={cs.fsTradeRow}>
+            {fullscreen && (
+                <FullscreenBottomRow>{tradable && (<>
                     <button type='button' className={cs.fsTradeButton.buy} onClick={() => openTicket({ code, action: 'Buy', source: 'button' })} data-testid='chart-fs-buy'>買 進</button>
                     <button type='button' className={cs.fsTradeButton.sell} onClick={() => openTicket({ code, action: 'Sell', source: 'button' })} data-testid='chart-fs-sell'>賣 出</button>
-                </div>
+                </>)}</FullscreenBottomRow>
             )}
             <IndicatorSheet open={sheetOpen} onClose={() => setSheetOpen(false)} lineMode={isLine} lineFlowSupported={lineFlowSupported(contract)} />
             {periodSheetMounted && (

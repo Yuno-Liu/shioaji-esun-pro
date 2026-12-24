@@ -35,6 +35,7 @@ import type { Snapshot } from '../../lib/types/market';
 import { fmtPct, fmtPrice } from '../../lib/utils/format';
 import { loadWatchIndexPanel } from '../lib/deferred-modules';
 import { navigate } from '../lib/hash-router';
+import { dropSourceSymbolList } from '../lib/symbol-list';
 import { focusRing, pressable } from '../styles/primitives.css';
 import * as styles from '../styles/watchlist.css';
 import { ModuleErrorBoundary, retryableLazy } from './route-error-boundary';
@@ -156,6 +157,12 @@ export function DirArrow({ dir }: { dir: 'up' | 'down' }) {
     );
 }
 
+/** 指數的交易頁：不是從清單點進來，不沿用之前的來源清單（上一檔／下一檔） */
+export function openIndexTrade(code: string): void {
+    dropSourceSymbolList(code);
+    navigate({ name: 'trade', code });
+}
+
 function IndexCell({ contract, label }: { contract: ContractBase; label: string }) {
     const code = contract.code;
     const { live, has, dir, value, pctText, dirWord } = useIndexView(contract);
@@ -165,7 +172,7 @@ function IndexCell({ contract, label }: { contract: ContractBase; label: string 
             type='button'
             className={`${styles.indexCell} ${pressable} ${focusRing}`}
             aria-label={`${label}指數 ${valueText}${pctText ? `，${dirWord} ${pctText}` : ''}，開啟交易頁`}
-            onClick={() => navigate({ name: 'trade', code })}
+            onClick={() => openIndexTrade(code)}
             data-testid={`watch-index-${code}`}
             data-source={live ? 'live' : has ? 'snapshot' : 'none'}
             data-dir={dir}
