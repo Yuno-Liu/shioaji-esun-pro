@@ -272,7 +272,7 @@ describe('OrdersPage — 委託操作', () => {
 
         await confirmSlide('order-action-slide');
         expect(m.updateQty).toHaveBeenCalledTimes(1);
-        expect(m.updateQty).toHaveBeenCalledWith('o1', 3);
+        expect(m.updateQty).toHaveBeenCalledWith('o1', 3, { beforeSend: expect.any(Function) });
         expect(m.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: 'info', title: '減量已送出' }));
         expect(getMobileUi().orderAction).toBeNull();
     });
