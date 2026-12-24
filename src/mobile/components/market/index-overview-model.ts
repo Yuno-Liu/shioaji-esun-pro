@@ -5,7 +5,7 @@
 // - 一個畫面只用一個交易日：取有資料的最新一天，其他天的部分一律當作還沒有資料（不拿昨天的家數配今天的指數）。
 // - 沒有資料就是 null，不補 0：開盤前伺服器可能送家數全 0，也算沒有。
 // - 每個部分都帶自己的資料時間；沒有日期或時間的資料不用（說不出是哪一天的）。
-// - 收盤後不再有新資料：還是盤中的部分要說不是收盤結果；比指數舊的部分也要說。
+// - 收盤後不再有新資料：還是盤中的部分要說不是收盤結果；比指數舊的部分也要說（成分股 13:30 就是收盤結果，不用說）。
 // - 指數快照沒有漲跌家數；收盤後才開 App 時用 lib/index-close-quote 存下的收盤報價，而且要是同一天的。
 
 import { breadthOf } from '../../../lib/index-breadth';
@@ -161,9 +161,9 @@ export function isUnclosed(at: Stamp, source: 'quote' | 'stocks', nowMs: number)
     return at.time < (settled && source === 'quote' ? INDEX_CLOSE_TIME : CLOSE_TIME);
 }
 
-/** 同一天的資料，比旁邊的指數舊超過 OVERVIEW_QUIET_MS */
-export const isBehind = (at: Stamp, figures: Stamp | null): boolean =>
-    figures !== null && at.day === figures.day && (seconds(figures.time) - seconds(at.time)) * 1000 > OVERVIEW_QUIET_MS;
+/** 同一天的資料，比旁邊的指數舊超過 OVERVIEW_QUIET_MS。成分股 13:30 就是收盤結果，不算舊 */
+export const isBehind = (at: Stamp, source: 'quote' | 'stocks', figures: Stamp | null): boolean =>
+    figures !== null && at.day === figures.day && !(source === 'stocks' && at.time >= CLOSE_TIME) && (seconds(figures.time) - seconds(at.time)) * 1000 > OVERVIEW_QUIET_MS;
 
 /** 2026-12-24 → 12/24 */
 export const monthDay = (day: string): string => day.slice(5).replace('-', '/');

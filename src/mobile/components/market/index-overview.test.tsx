@@ -291,13 +291,29 @@ describe('沒有資料、不同交易日', () => {
         expect(textOf(one('overview-unclosed'))).toContain('成分股 09:05:00');
     });
 
-    it('成分股是 13:30 的收盤結果、指數是 13:33：不說成盤中資料，只說比指數早', async () => {
+    it('成分股是 13:30 的收盤結果、指數是 13:33：不說成盤中資料，也不說比指數早；家數較早仍然要說', async () => {
         vi.setSystemTime(new Date('2026-12-24T14:30:00+08:00'));
         m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
         m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { calculated_at: '2026-12-24T13:30:00+08:00', market_phase: 'closed' }));
         await mount();
+        expect(textOf(one('overview-lift'))).toContain('12/24 13:30:00');
         expect(all('overview-unclosed')).toHaveLength(0);
-        expect(textOf(one('overview-behind'))).toBe('這些資料比指數（13:33:00）早：成分股 13:30:00。');
+        expect(all('overview-behind')).toHaveLength(0);
+
+        // 13:35 以前：家數 13:31、指數 13:33
+        vi.setSystemTime(new Date('2026-12-24T13:34:00+08:00'));
+        await setQuote('IX0001', quote({ time: '13:31:00' }));
+        await settle(500);
+        expect(textOf(one('overview-behind'))).toBe('這些資料比指數（13:33:00）早：漲跌家數 13:31:00。');
+    });
+
+    it('盤中（手機時鐘稍慢）成分股比指數早超過 1 分鐘：仍然要說', async () => {
+        vi.setSystemTime(new Date('2026-12-24T10:31:20+08:00'));
+        m.quotes.set('IX0001', { index: quote({ time: '10:32:00' }) });
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { calculated_at: '2026-12-24T10:30:30+08:00' }));
+        await mount();
+        expect(all('overview-quiet')).toHaveLength(0);
+        expect(textOf(one('overview-behind'))).toBe('這些資料比指數（10:32:00）早：成分股 10:30:30。');
     });
 
     it('App 從前一天留到今天收盤後才開：說明沒有收到今天的成分股、要重新開啟才會讀取', async () => {

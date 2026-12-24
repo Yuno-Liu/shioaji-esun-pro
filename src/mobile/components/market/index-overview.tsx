@@ -259,7 +259,7 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
     ].flatMap(p => (p.at ? [{ ...p, at: p.at }] : []));
     const quiet = parts.filter(p => isQuiet(p.at, now));
     const unclosed = parts.filter(p => isUnclosed(p.at, p.source, now));
-    const behind = parts.filter(p => !quiet.includes(p) && !unclosed.includes(p) && isBehind(p.at, figures));
+    const behind = parts.filter(p => !quiet.includes(p) && !unclosed.includes(p) && isBehind(p.at, p.source, figures));
     const listed = (list: typeof parts) => list.map(p => `${p.name} ${p.at.time}`).join('、');
     // 成分股讀過了、這一天也不會再有新資料：等不到，要重新開啟 App
     const reloadHint = ic.bootstrap === 'ready' && isSettled(day, now) ? RELOAD_HINT : '';

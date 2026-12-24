@@ -101,9 +101,12 @@ describe('日期與時間', () => {
 
     it('同一天比指數舊超過 1 分鐘才算舊', () => {
         const figures = { day: '2026-12-24', time: '13:33:00' };
-        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, figures)).toBe(true);
-        expect(isBehind({ day: '2026-12-24', time: '13:32:00' }, figures)).toBe(false);
-        expect(isBehind({ day: '2026-12-23', time: '13:30:00' }, figures)).toBe(false);
-        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, null)).toBe(false);
+        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, 'quote', figures)).toBe(true);
+        expect(isBehind({ day: '2026-12-24', time: '13:32:00' }, 'quote', figures)).toBe(false);
+        expect(isBehind({ day: '2026-12-23', time: '13:30:00' }, 'quote', figures)).toBe(false);
+        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, 'quote', null)).toBe(false);
+        // 成分股 13:30 就是收盤結果
+        expect(isBehind({ day: '2026-12-24', time: '13:29:59' }, 'stocks', figures)).toBe(true);
+        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, 'stocks', figures)).toBe(false);
     });
 });
