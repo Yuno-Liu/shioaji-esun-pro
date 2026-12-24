@@ -2,7 +2,7 @@
 
 - 存放位置：`docs/fork/mobile-design.md`
 - 適用範圍：`src/mobile/**`、`docs/fork/**`
-- 不可修改：`src/theme.css.ts`、`src/lib/**`、`src/components/**`、`mobile.html`（只能讀取與重用）
+- 不可修改：`src/theme.css.ts`、`src/lib/**`、`src/components/**`、`mobile.html`（只能讀取與重用；`mobile.html` 的載入畫面與啟動失敗畫面後來由使用者同意修改，見 §6.15）
 - 基準：2026-11-06 工作樹。本文行號已重新定位；施工前仍須以 Grep 再確認（工作樹持續變動）。
 - 使用者需求：「介面 UIUX 及操作我希望可以設計更現代化」；既有決定：下單面板依買賣整面著色、五檔買賣同列、字級預設小、紅綠大按鈕、禁止頁面手勢縮放與選取文字（圖表可雙指縮放）。
 
@@ -629,8 +629,10 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
 - `pressableRow`（捲動容器內的列）：`::after` foreground 色、opacity 0；`:active::after { opacity: .08; transition: opacity 0s linear 80ms }`（延後 80ms 才亮，開始捲動時瀏覽器取消 :active 就不會閃），放開 150ms 淡出。
 - `srOnly`、`hairlineTop/Bottom`、`focusRing`（2px accent、offset 2px；著色面板與材質上改 foreground）、`fill.{up,down,accent,danger}.{strong,large}`、`island`。
 
-### 6.15 錯誤畫面
+### 6.15 載入畫面與錯誤畫面
 
+- **載入畫面**（`mobile.html` 的 `#boot-loading`）：JS 下載完成前顯示「載入中…」。靜態文字、沒有動畫、固定定位不佔版面；深淺色依 App 儲存的主題，沒有設定時跟隨系統。放在 `#root` 之外，因為啟動保護以「`#root` 是不是空的」判斷失敗；React 第一次掛載後由根層錯誤邊界移除。首屏的樣式檔會擋住第一次繪製，所以它要等樣式檔到了才看得到。
+- **啟動失敗**（`mobile.html` 的 inline script，只能用 ES5，整頁只留這一段）：React 掛載前出錯時顯示說明、［重新整理］與錯誤內容，並移除載入畫面。JS 檔下載失敗是資源錯誤，不會冒泡到 `window.onerror`，所以在 capture 階段監聽。
 - **區塊**（`route-error-boundary.tsx`）：分頁與面板各自一個邊界，出錯時只換掉該區塊。模組沒有載入時寫「載入失敗，請檢查網路後重試」，重試過一次仍失敗才多一個［重新整理頁面］；畫面本身出錯和網路無關，直接給［重新整理頁面］，並提醒剛才若有送單要先核對。
 - **根層**（`root-error-boundary.tsx`，`main.tsx`）：狀態列、通知、確認面板、分頁列等共用元件出錯時顯示全頁說明與［重新整理］。不嘗試自行恢復；已送出的委託不受影響，請使用者重新整理後到「委託」頁核對。
 - **紀錄**（`lib/error-record.ts`）：錯誤文字存在本機 `sj-mobile-ui-errors`，最多 5 筆、不上傳；引號內的伺服器內容、含三個以上連續數字的字串與主機名稱先遮掉。
@@ -1892,4 +1894,4 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
 
 **第二輪候選（需各自原型與實機驗證）**：面板內容捲到頂再下拉接手（非被動 touchmove，只在 10px 門檻內且 cancelable 時 preventDefault）；長按 ContextMenu（只開面板）；FLIP 版面動畫；交易頁 ☆ 加入自選；自選列日內區間條（`src/lib/day-range.ts`，不發請求）；委託與持倉下拉更新（僅 iOS 16＋與 Chrome，受 6 秒冷卻）；列水平滑動揭示按鈕（不做滑到底執行）。
 
-**不做**：一鍵／閃電下單、圖上拖曳改價、價格拖曳調整（scrub）、在手機瀏覽器內執行的觸價／括號／條件單（伺服器條件單見 §7.6）、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，§7.7、§10 S10）、背景執行、交易頁標頭左右滑切換商品、列滑到底直接執行、無限制的逐列迷你走勢（有限制的版本已依使用者要求實作，§7.2）、修改 `src/lib` 交易邏輯或確認佇列、修改 theme 色票、修改 mobile.html。
+**不做**：一鍵／閃電下單、圖上拖曳改價、價格拖曳調整（scrub）、在手機瀏覽器內執行的觸價／括號／條件單（伺服器條件單見 §7.6）、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，§7.7、§10 S10）、背景執行、交易頁標頭左右滑切換商品、列滑到底直接執行、無限制的逐列迷你走勢（有限制的版本已依使用者要求實作，§7.2）、修改 `src/lib` 交易邏輯或確認佇列、修改 theme 色票。

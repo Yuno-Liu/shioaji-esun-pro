@@ -322,7 +322,7 @@ export default defineConfig(async (env: ConfigEnv) => {
 ### 4.4 `mobile.html` 要點
 
 - `<html lang="zh-Hant">`；`<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`（安全區）。
-- 複製 `index.html` 的 ES5 白畫面防護腳本（舊 WebView 解析失敗時顯示錯誤，而非空白頁）。
+- ES5 啟動保護腳本（改自 `index.html`）：JS 下載失敗或啟動出錯時顯示說明與［重新整理］，而非空白頁；JS 下載完成前顯示載入畫面（`mobile-design.md` §6.15）。
 - **不載入 Google Fonts**，使用系統字型（減少外部請求）。
 - `<meta name="theme-color">` 依深淺主題設定；P2 再加 `manifest`。
 
