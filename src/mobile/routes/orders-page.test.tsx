@@ -88,6 +88,7 @@ vi.mock('../components/account-switch-sheet', () => ({
         h.renders.dealItem++;
         return `${a.broker_id}-***${a.account_id.slice(-2)}`;
     },
+    useAccountSwitchLocked: () => false,
 }));
 
 import { SHARED_ORDER_REASON } from '../../lib/shared-order';

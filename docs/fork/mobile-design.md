@@ -1037,6 +1037,8 @@ y=99 ┌ 把手 36×5                                                   ┐ 17
 13. **退場**：BottomSheet 凍結 children 期間，TicketForm 仍掛載；`use-mobile-ticket.ts` 的回饋判斷改為 `alive = mounted.current && !presence.isExiting()`（`SheetPresenceContext` 以 ref getter 提供），退場中的「未送出」改走 `notify`，與卸載後一致（§10 S4 測試）。
 14. **第一列的鎖說明鍵**（第二階段後修正）：IconButton 以負外距不撐高第一列，但第一列緊貼面板 body 頂端，body 又是上內距 0 的捲動容器，往上超出的約 8px 會被裁掉、落在拖曳區，實際可點高度不足 44px。現在 `metaRow` 以同一個 `LOCK_OVERHANG` 當上內距讓出這段（`styles/order-ticket-hit-area.test.ts`）。
 
+15. **再下一筆帶入的說明**（2026-12-24，`ticket/ticket-previous-note.tsx`）：由委託明細的「再下一筆」開啟時，第一列下方說明「前一筆委託價 580、成交均價 579.5（只供參考，價格欄不沿用）」。價格欄照平常的規則取現在的價，取不到就留空。前一筆只有部分成交時，另外說明數量帶入原委託量；下單帳戶和前一筆不同時以 warn 提示。
+
 ### 7.5 確認面板與其他確認類面板
 
 **OrderConfirmSheet**（`order-confirm-sheet.tsx`、`order-confirm.css.ts`）：`BottomSheet detent="fit" layer="confirm"`、tone 依 `request.action`、`footer` 放滑塊與取消。
@@ -1094,6 +1096,11 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - 成交分頁：精簡列＋尾端合計 GroupedSection（遮蔽沿用）。載入 Skeleton（保留「委託載入中…」）；空狀態 EmptyState（`orders-empty` 文字沿用）。
 - 遮蔽金額：委託列、委託明細與成交分頁的委託、成交、剩餘、已取消數量，以及券商訊息裡的張股口元數字，都以 ••••• 顯示；進度條的無障礙名稱不含數量。價格、成交均價不遮蔽。改價、減量、刪單面板與全部刪單、批次刪單是確認用，照實顯示（`OrderLines` 的 `mask` 只由委託頁傳入）；標示「結果未確認，點開處理」的委託，在委託列與明細面板也照實顯示，使用者要拿數量到券商核對是哪一筆。
 - 明細面板：large、GroupedSection＋成交時間軸（圓點＋細線）。
+- **再下一筆**（2026-12-24，`components/reorder-action.tsx`、`lib/reorder.ts`）：在明細面板 footer，委託、成交、已取消的委託都有，和改價／減量／刪單分開一列。
+  - 只開一般的下單面板，帶入商品、方向、原委託數量、單位、信用、當沖先賣、價別、效期、倉別；不帶價格，不送出。
+  - 目前選取的帳戶和原委託不同時先說明，按「切換並開啟」才切換；原本的帳戶不能用時說明後可以「用目前的帳戶開啟」。
+  - 不提供：結果未確認的委託、認不得的狀態或條件、美股、興櫃、定盤、鉅額、借券，以及已從清單消失的委託。
+  - 還有任何委託的結果沒確認，或這一筆正在改單、刪單時停用並說明：前一筆可能已經成立，重下會變兩筆。
 - **名稱規則**（委託列、成交列、委託明細與委託操作面板的摘要、帳戶頁已實現損益列；`lib/contract-names.ts`）：商品一律名稱為主、代碼為次（「名稱 代碼」，aria-label 也含兩者）。名稱來源依序為資料本身的名稱（`trade.contract.name`、損益列或玉山成交明細的 name）→ 全域合約快取（`useContract`）→ 都沒有時以 `ensureContract(code)` 查一次。每個不重複代碼本 session 最多查一次，失敗或查到的名稱就是代碼（例如權證）不重試，只顯示代碼。只讀合約，不訂閱行情、不送委託。委託列與成交列的第一行不換行（`orders.css.ts` 的 FIRST_LINE：`flexWrap: 'nowrap'`）：只有名稱以省略號縮短，代碼、買賣膠囊、徽章與時間不縮，名稱到達時列高不變（`orders-first-line.test.ts`）。
 
 #### 條件單（`#/orders/conditional`，`components/cond/`，2026-12-23）

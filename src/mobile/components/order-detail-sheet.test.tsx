@@ -7,10 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
     privMoney: false,
+    locked: false,
+    accounts: { accounts: [], selectedStock: null, selectedFutures: null } as Record<string, unknown>,
     trades: [] as unknown[],
     meta: new Map<string, unknown>(),
 }));
-const m = vi.hoisted(() => ({ cancelOrder: vi.fn(), updatePrice: vi.fn(), updateQty: vi.fn(), notify: vi.fn(), assertLive: vi.fn(), release: vi.fn() }));
+const m = vi.hoisted(() => ({ cancelOrder: vi.fn(), updatePrice: vi.fn(), updateQty: vi.fn(), notify: vi.fn(), assertLive: vi.fn(), release: vi.fn(), select: vi.fn() }));
 
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => ({ trades: h.trades }),
@@ -40,16 +42,27 @@ vi.mock('./route-badge', () => ({
     useRowRoute: (a: { broker_id: string } | null) => (a ? { broker: a.broker_id.startsWith('884') ? '玉山' : '永豐' } : null),
     routeBadgeText: (r: { broker: string } | null) => (r ? `送往 ${r.broker} 模擬` : '未選擇下單帳戶'),
 }));
-vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: (a: { broker_id: string }) => `${a.broker_id}-***56` }));
+vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: (a: { broker_id: string }) => `${a.broker_id}-***56`, useAccountSwitchLocked: () => h.locked }));
+vi.mock('../../lib/account-store', () => ({
+    useAccounts: () => h.accounts,
+    getAccountState: () => h.accounts,
+    selectAccount: m.select,
+}));
+vi.mock('../../lib/account-tradable', () => ({ canTrade: (a: { signed?: boolean } | null) => a?.signed === true }));
 
 import { esunAggregateDealSeq } from '../../lib/esun/order-mapping';
 import type { AccountedTrade } from '../../lib/types/order';
 import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { resetUnsettledForTest, trackUnsettled } from '../lib/unsettled';
 import { lastDealTs, ORDER_DETAIL_TEXT, OrderDetailSheet, RELEASE_CONFIRM_MS, RELEASE_GUARD_MS } from './order-detail-sheet';
+import { REORDER_TEXT } from './reorder-action';
 
 const sinopac = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
 const esun = { account_type: 'S', broker_id: '8840', account_id: '0099887' };
+
+const mine = { ...sinopac, signed: true };
+const other = { ...esun, signed: true };
 
 type Over = { order?: Record<string, unknown>; status?: Record<string, unknown>; contract?: Record<string, unknown>; account?: typeof sinopac };
 function trade(id: string, over: Over = {}): AccountedTrade {
@@ -87,6 +100,10 @@ beforeEach(() => {
     h.privMoney = false;
     h.trades = [];
     h.meta.clear();
+    h.locked = false;
+    h.accounts = { accounts: [mine, other], selectedStock: mine, selectedFutures: null };
+    m.select.mockImplementation((a: unknown) => { h.accounts = { ...h.accounts, selectedStock: a }; });
+    resetUnsettledForTest();
     resetMobileUiForTest();
     setResumeGateForTest(null);
 });
@@ -344,5 +361,107 @@ describe('OrderDetailSheet — 結果未確認的委託', () => {
         await render('o1');
         expect(byTestId('order-detail-body')).toHaveLength(1);
         expect(byTestId('detail-release-button')).toHaveLength(0);
+    });
+});
+
+describe('OrderDetailSheet — 再下一筆', () => {
+    const press = (id: string) => act(async () => { byTestId(id)[0]!.props.onClick(); });
+    const cancelled = (over: Over = {}) => trade('o1', { ...over, status: { status: 'Cancelled', cancel_quantity: 5, ...over.status } });
+
+    it('同一個帳戶：關閉明細、開一般的下單面板；不帶之前的價、不送任何委託', async () => {
+        h.trades = [cancelled()];
+        await render('o1');
+        await press('detail-reorder-button');
+        expect(onClose).toHaveBeenCalledOnce();
+        const ticket = getMobileUi().ticket!;
+        expect(ticket).toMatchObject({ code: '2330', action: 'Buy', price: null, quantity: 5, priceType: 'LMT', orderType: 'ROD', previous: { price: '委託價 1,080' } });
+        expect(getMobileUi().orderAction).toBeNull();
+        for (const f of [m.cancelOrder, m.updatePrice, m.updateQty, m.select]) expect(f).not.toHaveBeenCalled();
+    });
+
+    it('未成交的委託也有，和改價、減量、刪單分開一列', async () => {
+        h.trades = [trade('o1')];
+        await render('o1');
+        expect(byTestId('detail-cancel-button')).toHaveLength(1);
+        expect(byTestId('detail-reorder-button')).toHaveLength(1);
+    });
+
+    it('帳戶不同：先說明，切換成功才開', async () => {
+        h.accounts = { ...h.accounts, selectedStock: other };
+        h.trades = [cancelled()];
+        await render('o1');
+        await press('detail-reorder-button');
+        expect(getMobileUi().ticket).toBeNull();
+        expect(one('detail-reorder-account')).toContain('這筆是用 永豐 9A95-***56 下的，目前選取的是 玉山 8840-***56');
+        await press('detail-reorder-switch');
+        expect(m.select).toHaveBeenCalledWith(mine);
+        expect(getMobileUi().ticket).toMatchObject({ code: '2330' });
+    });
+
+    it('帳戶沒有切換成功：不開面板', async () => {
+        h.accounts = { ...h.accounts, selectedStock: other };
+        m.select.mockImplementation(() => undefined);
+        h.trades = [cancelled()];
+        await render('o1');
+        await press('detail-reorder-button');
+        await press('detail-reorder-switch');
+        expect(getMobileUi().ticket).toBeNull();
+        expect(text(view!.root)).toContain(REORDER_TEXT.switchFailed);
+    });
+
+    it('原本的帳戶不能用：說明後才能改用目前的帳戶；目前的也不能用就不給', async () => {
+        h.accounts = { accounts: [{ ...mine, signed: false }, other], selectedStock: other, selectedFutures: null };
+        h.trades = [cancelled()];
+        await render('o1');
+        await press('detail-reorder-button');
+        expect(one('detail-reorder-account')).toContain('原本的帳戶 永豐 9A95-***56 現在不能下單。可以改用目前選取的 玉山 8840-***56');
+        expect(byTestId('detail-reorder-switch')).toHaveLength(0);
+        await press('detail-reorder-current');
+        expect(m.select).not.toHaveBeenCalled();
+        expect(getMobileUi().ticket).toMatchObject({ previous: { account: sinopac } });
+
+        resetMobileUiForTest();
+        h.accounts = { accounts: [], selectedStock: null, selectedFutures: null };
+        await act(async () => view!.unmount());
+        view = undefined;
+        await render('o1');
+        await press('detail-reorder-button');
+        expect(one('detail-reorder-account')).toContain(REORDER_TEXT.noAccount);
+        expect(byTestId('detail-reorder-current')).toHaveLength(0);
+    });
+
+    it('下單面板或確認進行中不能切換帳戶', async () => {
+        h.accounts = { ...h.accounts, selectedStock: other };
+        h.locked = true;
+        h.trades = [cancelled()];
+        await render('o1');
+        await press('detail-reorder-button');
+        expect(byTestId('detail-reorder-switch')[0]!.props.disabled).toBe(true);
+    });
+
+    it('結果未確認的委託沒有「再下一筆」；委託已從清單消失也沒有', async () => {
+        h.trades = [trade('o1', { status: { status: 'Inactive' } })];
+        await render('o1');
+        expect(byTestId('detail-reorder-button')).toHaveLength(0);
+        h.trades = [cancelled()];
+        await render('o1');
+        expect(byTestId('detail-reorder-button')).toHaveLength(1);
+        h.trades = [];
+        await render('o1');
+        expect(byTestId('order-detail-body')).toHaveLength(1);
+        expect(byTestId('detail-reorder-button')).toHaveLength(0);
+    });
+
+    it('有任何委託的結果還沒確認，或這一筆正在改單、刪單：停用並說明', async () => {
+        h.trades = [cancelled()];
+        await render('o1');
+        for (const [kind, id] of [['outcome', ''], ['amend', 'o1'], ['cancel', 'o1'], ['qtyConfirm', 'o1']] as const) {
+            let release!: () => void;
+            await act(async () => { release = trackUnsettled(kind, id); });
+            expect(byTestId('detail-reorder-button')[0]!.props.disabled, kind).toBe(true);
+            expect(one('detail-reorder-reason')).toBe(REORDER_TEXT.unsettled);
+            await act(async () => { release(); });
+            expect(byTestId('detail-reorder-button')[0]!.props.disabled, kind).toBeFalsy();
+        }
     });
 });

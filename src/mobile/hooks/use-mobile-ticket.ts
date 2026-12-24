@@ -528,22 +528,22 @@ function initialPriceText(contract: ContractInfo, price: number | null): string 
 }
 
 /**
- * 開啟時的欄位：openTicket 帶入的 lot／cond／daytradeShort 只在這裡帶入一次（股票）。
+ * 開啟時的欄位：openTicket 帶入的 lot／cond／daytradeShort（股票）與數量、價別、效期、倉別（「再下一筆」）只在這裡帶入一次。
  * 帶入值不合規則（例如零股＋融資）時照樣保留，由 ticketProblem 顯示原因並停用預覽，絕不自動換成別的條件。
  * 零股單位只接受限價＋ROD，這兩個本來就是預設值。
  */
-export function initialTicketFields(ticket: Pick<TicketRequest, 'action' | 'lot' | 'cond' | 'daytradeShort'>, contract: ContractInfo, price: number | null): TicketFields {
+export function initialTicketFields(ticket: Pick<TicketRequest, 'action' | 'lot' | 'cond' | 'daytradeShort' | 'quantity' | 'priceType' | 'orderType' | 'octype'>, contract: ContractInfo, price: number | null): TicketFields {
     const stock = !isFuturesContract(contract);
     return {
         action: ticket.action,
-        priceType: 'LMT',
-        orderType: 'ROD',
+        priceType: ticket.priceType ?? 'LMT',
+        orderType: ticket.orderType ?? 'ROD',
         orderLot: stock ? ticket.lot ?? 'Common' : 'Common',
         orderCond: stock ? ticket.cond ?? 'Cash' : 'Cash',
         daytradeShort: stock && ticket.daytradeShort === true,
-        octype: 'Auto',
+        octype: stock ? 'Auto' : ticket.octype ?? 'Auto',
         priceText: initialPriceText(contract, price),
-        quantity: 1,
+        quantity: ticket.quantity ?? 1,
     };
 }
 

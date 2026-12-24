@@ -60,7 +60,7 @@ vi.mock('../components/route-badge', () => ({
     useRowRoute: () => ({ esun: false, broker: '永豐', simulation: true }),
     routeBadgeText: () => '送往 永豐 模擬',
 }));
-vi.mock('../components/account-switch-sheet', () => ({ mobileAccountLabel: (a: { broker_id: string }) => `${a.broker_id}-***` }));
+vi.mock('../components/account-switch-sheet', () => ({ mobileAccountLabel: (a: { broker_id: string }) => `${a.broker_id}-***`, useAccountSwitchLocked: () => false }));
 
 import type { AccountedTrade } from '../../lib/types/order';
 import { OrderActionSheet } from '../components/order-action-sheet';
