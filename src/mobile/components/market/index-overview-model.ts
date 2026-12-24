@@ -53,6 +53,8 @@ export interface BreadthView extends Stamp {
 export interface ContributionView extends Stamp {
     rows: IcRankingEntry[];
     simtrade: boolean;
+    /** 收盤結果，但伺服器沒有給真正的時間（time 填 13:30:00，畫面寫「收盤」） */
+    closed: boolean;
 }
 
 const positive = (v: string | number | null | undefined): number | null => {
@@ -108,15 +110,22 @@ export function breadthView(quotes: readonly (SseIndexQuote | undefined)[]): Bre
     return best;
 }
 
-/** 成分股貢獻：時間用伺服器計算的時間（台北） */
-export function contributionView(state: IcProjectionState | undefined): ContributionView | null {
+/**
+ * 成分股貢獻：時間用伺服器計算的時間（台北）。
+ * 收盤後才查的，伺服器回的時間是當天 00:00:01、試撮（2026-12-24 實測；價格與點數已經是收盤的）。
+ * readyMs＝查到的時間：市場狀態是已收盤、而且是那一天收盤後才查到的，才當作收盤結果；早上查到留著的不算。
+ */
+export function contributionView(state: IcProjectionState | undefined, readyMs?: number): ContributionView | null {
     const ns = parseCalculatedAtNs(state?.calculatedAt);
     const at = state && ns !== null ? stamp(state.date, taipeiClock(Number(ns / 1_000_000n))) : null;
     if (!state || !at) return null;
     const rows = (state.entries ?? []).filter(e => Number.isFinite(e.value) && e.value !== 0).slice(0, CONTRIBUTION_ROWS);
     // 開盤前換了日期、點數還全是 0：不算今天的資料
     if (rows.length === 0 && at.time < OPEN_TIME) return null;
-    return { ...at, rows, simtrade: state.simtrade };
+    const ended = state.marketPhase === 'closed';
+    if (ended && at.time < OPEN_TIME && readyMs !== undefined && isSettled(at.day, readyMs)) return { day: at.day, time: CLOSE_TIME, rows, simtrade: false, closed: true };
+    // 已收盤時伺服器也會標試撮，不是真的試撮
+    return { ...at, rows, simtrade: state.simtrade && !ended, closed: false };
 }
 
 /** 有資料的最新一天；都沒有時 null */

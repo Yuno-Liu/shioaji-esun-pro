@@ -14,6 +14,7 @@
 //      觸發 lib 重新建底；卸載時只減 ref-count、不多送 unsubscribe。
 //    - 不碰其他投影：仍存在的訂閱錯誤提示不會被清掉。
 // 3. 額度用完（429）的時間：lib 要等換交易日的即時資料才再查，App 一直開著時可能是前幾天的事，大盤用它說明是什麼時候。
+// 4. 查到完整資料（ready）的時間：收盤後查的，伺服器把時間寫成 00:00:01，大盤用它認出是收盤結果。
 
 import {
     getIcBootstrapStatus,
@@ -33,6 +34,7 @@ const PROJECTIONS = [GM_AMOUNT, GM_WPERF];
 
 const lastErrorAt = new Map<IcIndexCode, number>();
 const lastQuotaAt = new Map<IcIndexCode, number>();
+const lastReadyAt = new Map<IcIndexCode, number>();
 let watching = false;
 
 /** 開始觀察建底狀態（第一次掛載產業頁時呼叫；之後 session 期間持續，頁面離開時的錯誤也記得到） */
@@ -45,6 +47,7 @@ export function watchSectorBootstrapErrors(): void {
             const status = getIcBootstrapStatus(code).status;
             if (status === 'error' && last.get(code) !== 'error') lastErrorAt.set(code, Date.now());
             if (status === 'quota' && last.get(code) !== 'quota') lastQuotaAt.set(code, Date.now());
+            if (status === 'ready' && last.get(code) !== 'ready') lastReadyAt.set(code, Date.now());
             last.set(code, status);
         }
     });
@@ -52,6 +55,9 @@ export function watchSectorBootstrapErrors(): void {
 
 /** 這個指數最後一次查詢額度用完的時間；沒有記到時 undefined */
 export const icQuotaAt = (code: IcIndexCode): number | undefined => lastQuotaAt.get(code);
+
+/** 這個指數最後一次查到完整成分股的時間；沒有記到時 undefined */
+export const icReadyAt = (code: IcIndexCode): number | undefined => lastReadyAt.get(code);
 
 /** 冷卻結束的時間（codes 中仍在 error 的指數裡最晚的）；沒有冷卻中的指數時 null。大盤只看自己顯示的那個指數 */
 export function sectorCooldownEnd(now = Date.now(), codes: readonly IcIndexCode[] = INDEX_CODES): number | null {
