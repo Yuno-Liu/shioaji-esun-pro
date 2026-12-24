@@ -45,6 +45,14 @@ vi.mock('../components/depth-ladder', async () => {
     return { DepthLadder: ({ code }: { code: string }) => { m.depth.push(code); return h('div', { 'data-testid': 'depth', 'data-code': code }); }, DepthOddToggle: () => null, depthOddCapable: () => false };
 });
 vi.mock('../components/cond/cond-entry', () => ({ CondTradeEntry: () => null }));
+vi.mock('../components/company/load-company-tab', async () => {
+    const { createElement: h } = await import('react');
+    return { loadCompanyTab: async () => ({ CompanyTab: ({ contract }: { contract?: { code: string } }) => h('div', { 'data-testid': 'company', 'data-code': contract?.code }) }) };
+});
+vi.mock('../components/market/load-index-overview', async () => {
+    const { createElement: h } = await import('react');
+    return { loadIndexOverview: async () => ({ IndexPanel: () => h('div', { 'data-testid': 'index-panel' }) }) };
+});
 vi.mock('./load-us-trade-view', async () => {
     const { createElement: h } = await import('react');
     return { loadUsTradeView: async () => ({ UsTradeView: ({ code }: { code: string }) => h('div', { 'data-testid': 'us-page', 'data-code': code }) }) };
@@ -273,6 +281,24 @@ describe('上一檔／下一檔', () => {
         expect(all('depth')).toHaveLength(0);
         await act(async () => { navigate({ name: 'trade', code: '2454' }, { replace: true }); });
         expect(tab('五檔').props['aria-selected']).toBe(true);
+    });
+
+    it('選了公司再換到加權：只有大盤內容，沒有公司區塊；再下一檔股票仍是公司', async () => {
+        m.contracts.set('IX0001', contract('IX0001', { security_type: 'IND', name: '加權指數' }));
+        await open('2330', '2330', 'IX0001', '2317');
+        const tab = (label: string) => view!.root.findAll(n => n.type === 'button' && n.props.role === 'tab').find(n => text(n) === label)!;
+        await act(async () => { tab('公司').props.onClick(); });
+        expect(one('company').props['data-code']).toBe('2330');
+        await press('symbol-next');
+        await wait(SYMBOL_STEP_MS);
+        expect(all('index-panel')).toHaveLength(1);
+        expect(all('trade-company')).toHaveLength(0);
+        expect(all('company')).toHaveLength(0);
+        await press('symbol-next');
+        await wait(SYMBOL_STEP_MS);
+        expect(loc.hash).toBe('#/trade/2317');
+        expect(tab('公司').props['aria-selected']).toBe(true);
+        expect(one('company').props['data-code']).toBe('2317');
     });
 
     it('換到美股、指數：仍有上一檔／下一檔，沒有買賣鍵', async () => {

@@ -842,7 +842,8 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
             {!indexItem && panel === 'depth' && <DepthWithTrades code={sym} contract={contract} oddLot={oddLot} />}
             {/* 明細同公司分頁：第一次切入才掛載，切走只隱藏（不重抓歷史；隱藏時不重繪，TickList 內部處理） */}
             {!indexItem && contract && <TickList code={sym} contract={contract} active={panel === 'ticks'} />}
-            {companyMounted && (
+            {/* 用上一檔／下一檔換到指數時分頁仍記著「公司」（下一檔股票沿用），但指數沒有公司資料 */}
+            {!indexItem && companyMounted && (
                 <div hidden={panel !== 'company'} data-testid='trade-company'>
                     <ModuleErrorBoundary onRetry={resetCompanyTab} fallback={props => <ModuleLoadError {...props} testId='company-load-error' />}>
                         <Suspense fallback={<Skeleton label='公司資料載入中…' rows={5} testId='company-module-loading' />}>
