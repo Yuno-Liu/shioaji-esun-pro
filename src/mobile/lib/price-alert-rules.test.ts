@@ -1,7 +1,7 @@
 // 到價提醒的判斷：方向、已成立的條件不收、只看今天的價、離開期間只算之後新出現的高低點
 import { describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../../lib/types/contract';
-import { alertNotice, crossedSince, inSession, planAlert, reached, seenDay, snapshotIsToday, tickPrices, tradeIsToday, trialSnapshot, type AlertPrices } from './price-alert-rules';
+import { alertNotice, crossedSince, expired, inSession, planAlert, reached, seenDay, snapshotIsToday, tickPrices, tradeIsToday, trialSnapshot, type AlertPrices } from './price-alert-rules';
 import type { PriceAlert } from './price-alerts';
 
 const at = (iso: string) => Date.parse(`${iso}+08:00`);
@@ -20,6 +20,13 @@ describe('設定', () => {
         ['price', '597', '現價就是 597'], ['pct', '1', '已經到了'], ['price', '', '請輸入價格'], ['price', 'abc', '請輸入價格'], ['price', '-5', '請輸入價格'], ['pct', '0', '百分比'], ['pct', '500', '百分比'],
     ] as const)('%s %s 不收：%s', (mode, input, text) => {
         expect(planAlert(stock, mode, input, prices(), NOW)).toMatchObject({ problem: expect.stringContaining(text) });
+    });
+    it('再設一次：價格沒改就維持原本的方向，已經成立就說明；改了價格才由現價決定', () => {
+        const above = { kind: 'above', level: 600 } as const;
+        expect(planAlert(stock, 'price', '600', prices(), NOW, above)).toMatchObject({ draft: { kind: 'above', level: 600 } });
+        for (const price of [600, 605]) expect(planAlert(stock, 'price', '600', prices({ price }), NOW, above)).toEqual({ problem: expect.stringContaining(`現價 ${price}，原本的「漲到 600 以上」已經成立`) });
+        expect(planAlert(stock, 'price', '580', prices({ price: 575 }), NOW, { kind: 'below', level: 580 })).toEqual({ problem: expect.stringContaining('「跌到 580 以下」已經成立') });
+        expect(planAlert(stock, 'price', '602', prices({ price: 605 }), NOW, above)).toMatchObject({ draft: { kind: 'below', level: 602 } });
     });
     it('沒有現價、美股與指數不能設', () => {
         expect(planAlert(stock, 'price', '600', null, NOW)).toEqual({ problem: expect.stringContaining('沒有') });
@@ -64,6 +71,22 @@ describe('只看今天', () => {
         expect(snapshotIsToday(stock, NOW, NOW)).toBe(true);
         expect(trialSnapshot(stock, { datetime: '2026-12-24T08:45:00' })).toBe(true);
         expect(trialSnapshot(stock, { datetime: '2026-12-24T13:30:00' })).toBe(false);
+    });
+    it('最後交易日過了才算到期；連續月份不算', () => {
+        const opt = { ...txf, code: 'TXO23000L6', security_type: 'OPT', target_code: null, last_trading_date: '2026-12-24' } as ContractInfo;
+        expect(expired(opt, at('2026-12-24T23:59:00'))).toBe(false);
+        expect(expired(opt, at('2026-12-25T00:01:00'))).toBe(true);
+        expect(expired({ ...opt, last_trading_date: undefined, expiry_date: '2026/12/24' }, at('2026-12-25T00:01:00'))).toBe(true);
+        expect(expired({ ...opt, code: 'TXOR1', target_code: 'TXOL6' }, at('2026-12-25T00:01:00'))).toBe(false);
+        expect(expired(stock, NOW)).toBe(false);
+    });
+    it('收盤時刻：股票 13:30、期貨日盤 13:45、夜盤 05:00；17:25 開夜盤的日盤到 16:15', () => {
+        const fx = { ...txf, code: 'RHFA7', root: 'RHF', category: 'RHF', underlying_kind: 'E' } as ContractInfo;
+        const edges = (c: ContractInfo, times: string[]) => times.map(t => inSession(c, at(t)));
+        expect(edges(stock, ['2026-12-24T13:29:00', '2026-12-24T13:31:00'])).toEqual([true, false]);
+        expect(edges(txf, ['2026-12-24T13:44:00', '2026-12-24T13:46:00', '2026-12-25T04:59:00', '2026-12-25T05:01:00'])).toEqual([true, false, true, false]);
+        expect(edges({ ...txf, target_code: null, last_trading_date: '2026-12-24' } as ContractInfo, ['2026-12-23T16:00:00', '2026-12-24T13:00:00', '2026-12-24T16:00:00', '2026-12-25T01:00:00'])).toEqual([true, true, false, false]);
+        expect(edges(fx, ['2026-12-24T16:14:00', '2026-12-24T16:16:00', '2026-12-24T17:30:00', '2026-12-25T05:01:00'])).toEqual([true, false, true, false]);
     });
     it('交易時間', () => {
         expect(inSession(stock, NOW)).toBe(true);

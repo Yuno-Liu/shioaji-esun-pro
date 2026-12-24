@@ -48,7 +48,8 @@ const DEFAULT_PCT = '3';
 /** 按一下加減多少百分點 */
 const PCT_STEP = 0.5;
 
-interface FormStart { mode: AlertMode; text: string; replaceId?: string }
+/** again：「再設一次」的那一則 */
+interface FormStart { mode: AlertMode; text: string; again?: PriceAlert }
 
 function AlertForm({ contract, start, onDone }: { contract: ContractInfo; start: FormStart; onDone: () => void }) {
     const quote = usePacedQuote(contract.code, { tickOnly: true, every: ROW_PRICE_MS, same: sameLastTrade });
@@ -69,7 +70,7 @@ function AlertForm({ contract, start, onDone }: { contract: ContractInfo; start:
     }, [known === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
     const text = mode === 'price' ? priceText : pctInput;
-    const plan = planAlert(contract, mode, text, prices, now);
+    const plan = planAlert(contract, mode, text, prices, now, start.again);
     const problem = 'problem' in plan ? plan.problem : null;
     const pct = prices && todayPrices(contract, prices, now).pct;
     const edit = (next: string) => {
@@ -89,11 +90,11 @@ function AlertForm({ contract, start, onDone }: { contract: ContractInfo; start:
         unlockFillAudio(true);
         // 畫面最多半秒更新一次：用最新的成交再判斷一次，方向變了就請使用者重看
         const at = Date.now();
-        const fresh = planAlert(contract, mode, text, currentPrices(contract, pacedFeed(contract.code).get(), snapshot, lastOpen(contract, at), at), at);
+        const fresh = planAlert(contract, mode, text, currentPrices(contract, pacedFeed(contract.code).get(), snapshot, lastOpen(contract, at), at), at, start.again);
         if ('problem' in fresh) { setMessage(fresh.problem); return; }
         if (fresh.draft.kind !== plan.draft.kind) { setMessage('價格剛剛變動，已經過了這個價。請看清楚方向後再按一次。'); return; }
         setBusy(true);
-        const failed = await createAlert(fresh.draft, start.replaceId).catch(() => 'storage' as const);
+        const failed = await createAlert(fresh.draft, start.again?.id).catch(() => 'storage' as const);
         setBusy(false);
         if (failed) setMessage(CREATE_PROBLEM_TEXT[failed]);
         else onDone();
@@ -122,7 +123,7 @@ function AlertForm({ contract, start, onDone }: { contract: ContractInfo; start:
                 : <p className={styles.problem} data-testid='alert-problem'>{problem === NEED_PRICE_TEXT && loading ? '讀取現價中…' : problem}</p>}
             {message && <InlineNote tone='warn' role='alert' testId='alert-message'>{message}</InlineNote>}
             <button type='button' className={controls.button.primary} disabled={problem !== null || busy} onClick={() => { void submit(); }} data-testid='alert-create'>
-                {start.replaceId ? '再設一次' : '設定提醒'}
+                {start.again && ('problem' in plan || plan.draft.kind === start.again.kind) ? '再設一次' : '設定提醒'}
             </button>
         </section>
     );
@@ -146,8 +147,10 @@ function FormFor({ code, ...rest }: { code: string; start: FormStart; onDone: ()
 
 const WATCH_TEXT: Record<AlertWatchState, string> = {
     watching: '提醒中',
-    waiting: '等待行情連線，連上後會補查',
-    failed: '讀不到行情，正在重試',
+    unchecked: '提醒中，但之前漏掉的價格還沒查到，會再查',
+    waiting: '還沒開始提醒：等待商品資料或行情連線，好了會補查',
+    failed: '讀不到這個商品的行情，現在不會提醒；會再試',
+    gone: '已失效：查無這個商品（可能已到期或下市），不會再提醒，請刪除',
 };
 function firedTime(ts: number): string {
     const date = taipeiDate(ts);
@@ -159,12 +162,13 @@ function AlertRow({ alert, watch, onOpen, onAgain }: { alert: PriceAlert; watch:
     const name = alertName(alert);
     const fired = alert.state === 'fired';
     const label = `${name} ${conditionText(alert, contract)}`;
+    const state = watch ?? 'waiting';
     return (
         <li className={styles.item} data-testid='alert-item' data-state={alert.state}>
             <button type='button' className={styles.itemName} onClick={onOpen} aria-label={`開啟 ${name} 的交易頁`} data-testid='alert-open'>{name}</button>
             <p className={styles.condition}>{conditionText(alert, contract)}</p>
-            <p className={styles.state} data-testid='alert-state'>
-                {fired ? `已通知 ${firedTime(alert.firedAt ?? alert.createdAt)} · ${firedText(alert, contract)}` : WATCH_TEXT[watch ?? 'waiting']}
+            <p className={fired || state === 'watching' ? styles.state : styles.stateWarn} data-testid='alert-state'>
+                {fired ? `已通知 ${firedTime(alert.firedAt ?? alert.createdAt)} · ${firedText(alert, contract)}` : WATCH_TEXT[state]}
             </p>
             <div className={styles.actions}>
                 {fired && <button type='button' className={controls.button.neutral} onClick={onAgain} aria-label={`再設一次：${label}`} data-testid='alert-again'>再設一次</button>}
@@ -189,12 +193,20 @@ export function PriceAlertSheet({ view, onClose }: { view: AlertSheetView | null
     const current = form && form.view === shown ? form : null;
     const code = current?.code ?? shown?.code ?? null;
     useEffect(() => { setDone(false); }, [view]);
+    // 「再設一次」可能是從下面的清單按的：捲到表單並移動焦點
+    const formRef = useRef<HTMLDivElement | null>(null);
+    const againKey = current?.start.again ? current.key : 0;
+    useEffect(() => {
+        if (!againKey) return;
+        formRef.current?.scrollIntoView?.({ block: 'start' });
+        formRef.current?.focus({ preventScroll: true });
+    }, [againKey]);
 
     const again = (a: PriceAlert) => {
         setDone(false);
         setForm(f => ({
             view: shown, code: a.code, key: (f?.key ?? 0) + 1,
-            start: { mode: a.kind === 'change' ? 'pct' : 'price', text: String(a.level), replaceId: a.id },
+            start: { mode: a.kind === 'change' ? 'pct' : 'price', text: String(a.level), again: a },
         }));
     };
     const created = () => {
@@ -211,9 +223,13 @@ export function PriceAlertSheet({ view, onClose }: { view: AlertSheetView | null
         <BottomSheet open={view !== null} onClose={onClose} title='到價提醒' testId='price-alert-sheet' detent='large'>
             <div className={styles.sheet}>
                 {done && <InlineNote tone='info' role='status' testId='alert-done'>已設定，可以在下面的清單看到。</InlineNote>}
-                {code && <FormFor key={`${code}|${current?.key ?? 0}`} code={code} start={current?.start ?? { mode: 'price', text: '' }} onDone={created} />}
+                {code && (
+                    <div ref={formRef} className={styles.formArea} tabIndex={-1} role='group' aria-label={againKey ? '再設一次' : '設定提醒'} data-testid='alert-form-area'>
+                        <FormFor key={`${code}|${current?.key ?? 0}`} code={code} start={current?.start ?? { mode: 'price', text: '' }} onDone={created} />
+                    </div>
+                )}
                 <InlineNote tone='info' testId='alert-limits'>
-                    只在這個 App 開著、停留在畫面上時有效。關掉或切到別的 App 時不會通知，回來時會補查當天的價格。只會通知，不會送出任何委託。
+                    只在這個 App 開著、停留在畫面上時有效。關掉或切到別的 App 時不會通知，回來時會補查當天的價格，查不到的會在清單寫明。只會通知，不會送出任何委託。
                 </InlineNote>
                 <section>
                     <h3 className={styles.heading}>全部提醒（{alerts.length}／{MAX_ALERTS}）</h3>

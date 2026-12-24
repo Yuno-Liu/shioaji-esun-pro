@@ -10,6 +10,8 @@ import { NUMERIC, TEXT } from './typography.css';
 const wrap = { minWidth: 0, overflowWrap: 'anywhere' } as const;
 
 export const sheet = style({ display: 'flex', flexDirection: 'column', gap: SPACE.s4, minWidth: 0 });
+/** 「再設一次」時由程式移入焦點，不畫外框 */
+export const formArea = style({ minWidth: 0, outline: 'none' });
 export const form = style({
     display: 'flex', flexDirection: 'column', gap: SPACE.s3, padding: SPACE.s3, borderRadius: RADIUS.lg,
     border: `1px solid ${vars.color.border}`, background: sj.groupedBg, minWidth: 0,
@@ -28,4 +30,6 @@ export const itemName = style([pressable, focusRing, {
 }]);
 export const condition = style({ margin: 0, ...TEXT.body, ...NUMERIC, color: vars.color.foreground, ...wrap });
 export const state = style({ margin: 0, ...TEXT.subhead, ...NUMERIC, color: vars.color.mutedForeground, ...wrap });
+/** 現在沒有完整在提醒：字色加深 */
+export const stateWarn = style([state, { color: vars.color.foreground, fontWeight: 600 }]);
 export const actions = style({ display: 'flex', flexWrap: 'wrap', gap: SPACE.s2, marginTop: SPACE.s2, minWidth: 0 });

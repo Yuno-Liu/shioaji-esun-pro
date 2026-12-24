@@ -148,8 +148,8 @@ async function update<T>(change: (alerts: PriceAlert[]) => { next: PriceAlert[] 
 export type AlertDraft = Pick<PriceAlert, 'code' | 'name' | 'type' | 'kind' | 'level' | 'seen'>;
 export type CreateProblem = 'full' | 'codes' | 'duplicate' | 'storage' | 'invalid';
 export const CREATE_PROBLEM_TEXT: Record<CreateProblem, string> = {
-    full: `已經有 ${MAX_ALERTS} 則提醒，請先刪除不用的（已通知的也算）。`,
-    codes: `最多設定 ${MAX_ALERT_CODES} 個商品，請先刪除其他商品的提醒（已通知的也算）。`,
+    full: `已經有 ${MAX_ALERTS} 則提醒，請先刪除不用的（已通知、已失效的也算）。`,
+    codes: `最多設定 ${MAX_ALERT_CODES} 個商品，請先刪除其他商品的提醒（已通知、已失效的也算）。`,
     duplicate: '已經有一則相同的提醒。',
     storage: '這個瀏覽器存不了資料（可能是無痕模式或空間已滿），提醒沒有設定。',
     invalid: '這個條件不能設定。',

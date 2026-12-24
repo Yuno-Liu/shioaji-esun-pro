@@ -1,7 +1,7 @@
 // 到價提醒面板與掛載點：方向看得見、已成立不收、沒有現價不能設、刪除、再設一次、點名稱只開交易頁；沒有提醒時不載入監看
 import { createElement, Fragment } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../../lib/types/contract';
 
 const m = vi.hoisted(() => ({
@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
     watchStart: vi.fn(() => () => undefined),
     watchLoads: 0,
     watchFails: false,
+    watching: undefined as unknown as ReadonlyMap<string, string>,
 }));
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: () => m.contract,
@@ -30,7 +31,7 @@ vi.mock('../lib/hash-router', () => ({ navigate: m.navigate }));
 vi.mock('../lib/mobile-store', () => ({ openTicket: m.openTicket }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../lib/price-alert-watch', () => ({
-    getAlertWatchStates: () => WATCHING, subscribeAlertWatchStates: () => () => undefined, startPriceAlertWatch: m.watchStart,
+    getAlertWatchStates: () => m.watching, subscribeAlertWatchStates: () => () => undefined, startPriceAlertWatch: m.watchStart,
 }));
 vi.mock('../lib/deferred-modules', () => ({
     loadPriceAlertSheet: () => import('./price-alert-sheet'),
@@ -53,11 +54,13 @@ const all = (id: string) => view!.root.findAll(n => n.props['data-testid'] === i
 const one = (id: string) => all(id)[0]!;
 const click = (id: string) => act(async () => { one(id).props.onClick(); await vi.advanceTimersByTimeAsync(0); });
 const type = (value: string) => act(async () => { one('alert-value').props.onChange({ target: { value } }); });
-async function mount(code: string | null | undefined) {
-    await act(async () => { view = create(createElement(PriceAlertHost)); });
+async function mount(code: string | null | undefined, createNodeMock?: (el: { props: unknown }) => unknown) {
+    await act(async () => { view = create(createElement(PriceAlertHost), createNodeMock && { createNodeMock }); });
     if (code !== undefined) await act(async () => { openPriceAlerts(code); await vi.dynamicImportSettled(); await vi.advanceTimersByTimeAsync(0); });
 }
 
+// 面板第一次載入要編譯，慢的機器會超過一個測試的時限
+beforeAll(() => import('./price-alert-sheet'), 60_000);
 let data: Map<string, string>;
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -65,7 +68,7 @@ beforeEach(() => {
     data = new Map();
     vi.stubGlobal('localStorage', { getItem: (k: string) => data.get(k) ?? null, setItem: (k: string, v: string) => { data.set(k, v); } });
     vi.stubGlobal('navigator', {});
-    Object.assign(m, { contract: stock, contractFails: false, quote: trade('597'), fresh: undefined, snapshot: undefined, watchLoads: 0, watchFails: false });
+    Object.assign(m, { contract: stock, contractFails: false, quote: trade('597'), fresh: undefined, snapshot: undefined, watchLoads: 0, watchFails: false, watching: WATCHING });
     for (const f of [m.navigate, m.unlock, m.openTicket, m.notify, m.watchStart]) f.mockClear();
 });
 afterEach(async () => {
@@ -150,6 +153,47 @@ describe('清單', () => {
         expect(getAlerts()).toHaveLength(1);
         expect(getAlerts()[0]!.state).toBe('active');
         expect(all('alert-form')).toHaveLength(0);
+    });
+    it('再設一次時價格已經超過：說明已成立，不會變成相反的方向；改了價格才能設，按鈕也不同', async () => {
+        m.quote = trade('605');
+        await mount(null);
+        await click('alert-again');
+        expect(text(one('alert-problem'))).toContain('現價 605，原本的「漲到 600 以上」已經成立');
+        expect(one('alert-create').props.disabled).toBe(true);
+        await type('602');
+        expect(text(one('alert-sentence'))).toContain('跌到 602 以下');
+        expect(text(one('alert-create'))).toBe('設定提醒');
+        await type('610');
+        expect(text(one('alert-create'))).toBe('再設一次');
+        await click('alert-create');
+        expect(getAlerts()).toMatchObject([{ kind: 'above', level: 610, state: 'active' }]);
+    });
+    it('再設一次：按下的當下價格已經超過，不設相反的方向', async () => {
+        await mount(null);
+        await click('alert-again');
+        m.fresh = trade('605');
+        await click('alert-create');
+        expect(getAlerts()).toMatchObject([{ kind: 'above', level: 600, state: 'fired' }]);
+        expect(text(one('alert-message'))).toContain('已經成立');
+    });
+    it('再設一次：捲到表單並移入焦點；一般打開時不捲', async () => {
+        const area = { scrollIntoView: vi.fn(), focus: vi.fn() };
+        const nodes = (el: { props: unknown }) => ((el.props as Record<string, unknown>)['data-testid'] === 'alert-form-area' ? area : null);
+        await mount('2330', nodes);
+        expect(area.scrollIntoView).not.toHaveBeenCalled();
+        await click('alert-again');
+        expect(area.scrollIntoView).toHaveBeenCalledOnce();
+        expect(area.focus).toHaveBeenCalledOnce();
+    });
+    it.each([
+        ['unchecked', '還沒查到'], ['waiting', '還沒開始提醒'], ['failed', '現在不會提醒'], ['gone', '已失效'], [undefined, '還沒開始提醒'],
+    ])('沒有完整在提醒（%s）：清單寫明，仍可刪除', async (state, words) => {
+        await createAlert({ code: '2317', name: '鴻海', type: 'STK', kind: 'above', level: 300, seen: null });
+        m.watching = new Map(state ? [['2317', state]] : []);
+        await mount(null);
+        expect(text(all('alert-state')[0]!)).toContain(words);
+        await click('alert-delete');
+        expect(getAlerts().map(a => a.code)).toEqual(['2330']);
     });
     it('刪除；點名稱只開交易頁', async () => {
         await mount(null);

@@ -3,7 +3,7 @@
 // 只看現在這個交易時段的真實成交：前一個交易日的價、開盤前的試撮一律不判。
 // 「離開期間曾到價」看當日最高、最低，只有上次檢查之後才出現的新高、新低才算（同一天更早的高低點不算）。
 
-import { taipeiParts } from '../../lib/conditional/session';
+import { lastDayTo1330, taipeiInstant, taipeiParts } from '../../lib/conditional/session';
 import { marketTime } from '../../lib/display-book';
 import { lastOpen, limitsCurrent, nextOpen, quoteReference } from '../../lib/limit-state';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -31,11 +31,23 @@ export const snapshotIsToday = (c: ContractInfo, at: number, now: number): boole
 /** 開盤前半小時內的快照：可能是試撮價，不當現價 */
 export const trialSnapshot = (c: ContractInfo, s: Pick<Snapshot, 'datetime'>): boolean => { const at = marketTime(s.datetime); return nextOpen(c, at) - at <= TRIAL_MS; };
 
-/** 交易時間內（粗略）：日盤 5 小時多，夜盤 14 小時 */
+/** 交易時間內（國定假日不知道，照平日算）：股票到 13:30；期貨選擇權日盤到 13:45，夜盤 17:25 才開的到 16:15；夜盤到隔天 05:00（最後交易日 13:30 就結束的，當天沒有夜盤） */
 export function inSession(c: ContractInfo, now: number): boolean {
     const open = lastOpen(c, now);
-    const hours = taipeiParts(open).h >= 15 ? 14 : 5.1;
-    return now - open < hours * 3600_000;
+    const p = taipeiParts(open);
+    const close = (h: number, mi: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, h, mi);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    if (p.h >= 15) return now < close(5, 0, 1) && lastDayTo1330(c) !== `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
+    if (c.security_type !== 'FUT' && c.security_type !== 'OPT') return now < close(13, 30);
+    return now < (taipeiParts(nextOpen(c, open)).h === 17 ? close(16, 15) : close(13, 45));
+}
+
+/** 已經過了最後交易日（或交割日、權證到期日）的商品。連續月份會換月，不算 */
+export function expired(c: ContractInfo, now: number): boolean {
+    if (c.target_code && c.target_code !== c.code) return false;
+    const last = (c.last_trading_date || c.delivery_date || c.expiry_date || '').replace(/\D/g, '').slice(0, 8);
+    const p = taipeiParts(now);
+    return last.length === 8 && Number(last) < p.y * 10000 + p.mo * 100 + p.d;
 }
 
 const positive = (v: string | number | null | undefined): number | null => (Number(v) > 0 && Number.isFinite(Number(v)) ? Number(v) : null);
@@ -131,8 +143,11 @@ export interface AlertPlan {
 export const NEED_PRICE_TEXT = '還沒有這個時段的成交價，看不出要漲到還是跌到，暫時不能設定。有成交後就可以設。';
 const signed = (pct: number) => `${pct > 0 ? '+' : ''}${pctText(pct)}%`;
 
-/** 把輸入變成一則提醒；方向由現價決定。不能設時回說明（atPrice：和現價相同，剛打開表單時就是這樣，不標成錯誤） */
-export function planAlert(c: ContractInfo, mode: AlertMode, input: string, p: AlertPrices | null, now: number): AlertPlan | { problem: string; atPrice?: true } {
+/**
+ * 把輸入變成一則提醒；方向由現價決定。不能設時回說明（atPrice：和現價相同，剛打開表單時就是這樣，不標成錯誤）。
+ * again：「再設一次」原本的條件。價格沒改時方向也不變；現在已經成立就說明，不會變成相反的方向。
+ */
+export function planAlert(c: ContractInfo, mode: AlertMode, input: string, p: AlertPrices | null, now: number, again?: Condition): AlertPlan | { problem: string; atPrice?: true } {
     if (!alertableType(c.security_type)) return { problem: '這個商品不能設定到價提醒。' };
     if (!p) return { problem: NEED_PRICE_TEXT };
     const value = Number(input.replaceAll(',', '').trim());
@@ -149,6 +164,9 @@ export function planAlert(c: ContractInfo, mode: AlertMode, input: string, p: Al
         };
     }
     if (!(value > 0) || value > 10_000_000) return { problem: '請輸入價格。' };
+    if (again && again.kind !== 'change' && value === again.level && reached(again, p.price, null)) {
+        return { problem: `現價 ${formatQuotePrice(c, p.price)}，原本的「${conditionText(again, c)}」已經成立。請改價格再設。` };
+    }
     const level = roundToTick(c, value);
     if (!(level > 0)) return { problem: '請輸入價格。' };
     if (level === p.price) return { problem: `現價就是 ${formatQuotePrice(c, level)}，請輸入高於或低於現價的價格。`, atPrice: true };

@@ -9,11 +9,17 @@ const m = vi.hoisted(() => ({
     tick: null as ((t: SseTick) => void) | null,
     held: [] as string[],
     subscribeFails: false,
-    registered: new Set<string>(),
+    /** 訂閱成功登記的，用當初訂閱的代碼當 key；同一個實際代碼只登記一次（和 quote-ownership 一樣） */
+    registered: new Map<string, { code: string; target_code: string | null; quote_type: string; intraday_odd: boolean }>(),
     resend: vi.fn(async () => undefined),
     snapshots: vi.fn(),
     contracts: new Map<string, unknown>(),
     contractFails: false,
+    /** 還沒讀過的商品：ensureContract 不是馬上有 */
+    uncached: new Set<string>(),
+    ensure: vi.fn(),
+    quota: 'left' as 'left' | 'used',
+    quotaReset: null as (() => void) | null,
     notify: vi.fn(),
     sound: vi.fn(),
     needed: vi.fn(),
@@ -22,7 +28,7 @@ vi.mock('../../lib/stream', () => ({
     ensureStream: () => undefined,
     getStreamStatus: () => m.status,
     subscribeStatusStore: (l: () => void) => { m.statusListeners.add(l); return () => { m.statusListeners.delete(l); }; },
-    getRegisteredSubscription: (code: string) => (m.registered.has(code) ? {} : undefined),
+    getRegisteredSubscriptions: () => [...m.registered.values()],
     onAnyTick: (l: (t: SseTick) => void) => { m.tick = l; return () => { m.tick = null; }; },
 }));
 vi.mock('../../lib/quote-ownership', async () => {
@@ -30,7 +36,10 @@ vi.mock('../../lib/quote-ownership', async () => {
     return {
         retainQuote: (c: ContractInfo) => {
             m.held.push(c.code);
-            if (!m.subscribeFails) m.registered.add(c.code);
+            const target = c.target_code || c.code;
+            const shared = [...m.registered.values()].some(s => (s.target_code || s.code) === target);
+            if (shared) return () => { m.held.splice(m.held.indexOf(c.code), 1); };
+            if (!m.subscribeFails) m.registered.set(c.code, { code: c.code, target_code: c.target_code, quote_type: 'Tick', intraday_odd: false });
             setQuoteFeed(c, 'Tick', false, 'open');
             return () => { m.held.splice(m.held.indexOf(c.code), 1); m.registered.delete(c.code); setQuoteFeed(c, 'Tick', false, 'closed'); };
         },
@@ -39,15 +48,27 @@ vi.mock('../../lib/quote-ownership', async () => {
 });
 vi.mock('../../lib/shioaji', () => ({ fetchSnapshots: m.snapshots }));
 vi.mock('../../lib/contracts-cache', () => ({
-    ensureContract: async (code: string) => { if (m.contractFails) throw new Error('404'); return m.contracts.get(code); },
-    getCachedContract: (code: string) => m.contracts.get(code),
+    ensureContract: m.ensure,
+    getCachedContract: (code: string) => (m.uncached.has(code) ? undefined : m.contracts.get(code)),
 }));
+vi.mock('../../lib/quote-quota', async importOriginal => {
+    const real = await importOriginal<typeof import('../../lib/quote-quota')>();
+    return {
+        ...real,
+        confirmEmpty: async <T,>(answer: Promise<T>, isEmpty: (v: T) => boolean) => {
+            const value = await answer;
+            if (isEmpty(value) && m.quota === 'used') throw new real.EmptyAnswerError('used');
+            return value;
+        },
+        onQuotaReset: (run: () => void) => { m.quotaReset = run; return () => { m.quotaReset = null; }; },
+    };
+});
 vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('./fill-audio', () => ({ playAlertSound: m.sound, setAlertSoundNeeded: m.needed }));
 
-import { markOldFrame, noteAllFeedsBroken } from '../../lib/book-continuity';
+import { markOldFrame, noteAllFeedsBroken, setQuoteFeed } from '../../lib/book-continuity';
 import { claimFired, createAlert, getAlerts, removeAlert, type AlertDraft } from './price-alerts';
-import { CHECK_RETRY_MS, getAlertWatchStates, MAINTAIN_MS, QUIET_MS, startPriceAlertWatch } from './price-alert-watch';
+import { CHECK_RETRY_MS, getAlertWatchStates, LOOKUP_TIMEOUT_MS, MAINTAIN_MS, OPEN_WAIT_MS, QUIET_MS, startPriceAlertWatch } from './price-alert-watch';
 
 const NOW = Date.parse('2026-12-24T10:00:00+08:00');
 const contract = (code: string, over = {}) => ({ code, name: code, security_type: 'STK', exchange: 'TSE', target_code: null, reference: 590, limit_up: 649, limit_down: 531, update_date: '2026/12/24', ...over });
@@ -73,6 +94,14 @@ beforeEach(() => {
     m.held = [];
     m.registered.clear();
     m.subscribeFails = m.contractFails = false;
+    m.uncached.clear();
+    m.quota = 'left';
+    m.quotaReset = null;
+    m.ensure.mockReset().mockImplementation(async (code: string) => {
+        if (m.contractFails) throw new Error('500');
+        m.uncached.delete(code);
+        return m.contracts.get(code);
+    });
     m.contracts = new Map(['2330', '2317', '2454', '2303'].map(c => [c, contract(c)]));
     m.snapshots.mockReset().mockImplementation(async (list: { code: string }[]) => list.map(c => snap(597, { code: c.code })));
     for (const f of [m.notify, m.sound, m.needed, m.resend]) f.mockClear();
@@ -120,6 +149,84 @@ describe('訂閱', () => {
         expect(getAlertWatchStates().get('2330')).toBe('failed');
         await run(MAINTAIN_MS);
         expect(m.resend).toHaveBeenCalled();
+    });
+    it('訂閱一直失敗、商品一直讀不到：越試越慢', async () => {
+        m.subscribeFails = true;
+        m.contracts.delete('2317');
+        m.ensure.mockImplementation(async (code: string) => { if (code === '2317') throw Object.assign(new Error('500'), { status: 500 }); return m.contracts.get(code); });
+        await createAlert(draft());
+        await createAlert(draft({ code: '2317' }));
+        await start();
+        await run(30 * 60_000);
+        const lookups = () => m.ensure.mock.calls.filter(c => c[0] === '2317').length;
+        const [resends, asked] = [m.resend.mock.calls.length, lookups()];
+        expect(resends).toBeGreaterThan(3);
+        expect(resends).toBeLessThan(12); // 每 15 秒一次的話是 120 次
+        expect(asked).toBeGreaterThan(3);
+        expect(asked).toBeLessThan(12);
+        await run(30 * 60_000);
+        expect(m.resend.mock.calls.length - resends).toBeLessThanOrEqual(4);
+        expect(lookups() - asked).toBeLessThanOrEqual(4);
+        expect([...getAlertWatchStates().values()]).toEqual(['failed', 'failed']);
+    });
+    it('連續月份和實際月份共用同一份訂閱：算在提醒中，不重送訂閱', async () => {
+        const fut = { security_type: 'FUT', exchange: 'TAIFEX', root: 'TXF', category: 'TXF', underlying_kind: 'I', tick: 1 };
+        m.contracts.set('TXFR1', contract('TXFR1', { ...fut, target_code: 'TXFA7' }));
+        // 交易頁先訂了 TXFA7
+        m.registered.set('TXFA7', { code: 'TXFA7', target_code: null, quote_type: 'Tick', intraday_odd: false });
+        setQuoteFeed({ code: 'TXFA7', target_code: null }, 'Tick', false, 'open');
+        await createAlert(draft({ code: 'TXFR1', type: 'FUT', level: 24000 }));
+        await start();
+        await run(MAINTAIN_MS * 3);
+        expect(getAlertWatchStates().get('TXFR1')).toBe('watching');
+        expect(m.resend).not.toHaveBeenCalled();
+        setQuoteFeed({ code: 'TXFA7', target_code: null }, 'Tick', false, 'closed');
+    });
+    it('查無商品（404）：標成已失效，不再查；別的畫面又讀到時恢復', async () => {
+        m.uncached.add('2330');
+        m.ensure.mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
+        await createAlert(draft());
+        await start();
+        expect(getAlertWatchStates().get('2330')).toBe('gone');
+        await run(MAINTAIN_MS * 20);
+        visibility('hidden');
+        visibility('visible');
+        await run(MAINTAIN_MS * 2);
+        expect(m.ensure).toHaveBeenCalledOnce();
+        expect(m.held).toEqual([]);
+        expect(getAlerts()).toHaveLength(1);
+        m.uncached.clear();
+        m.ensure.mockImplementation(async (code: string) => m.contracts.get(code));
+        await run(MAINTAIN_MS + 3_000);
+        expect(getAlertWatchStates().get('2330')).toBe('watching');
+    });
+    it('App 開著時過了最後交易日：放掉訂閱，標成已失效，不再查', async () => {
+        const opt = { security_type: 'OPT', exchange: 'TAIFEX', root: 'TXO', category: 'TXO', underlying_kind: 'I', tick: 1, last_trading_date: '2026-12-24' };
+        m.contracts.set('TXO23000L6', contract('TXO23000L6', opt));
+        await createAlert(draft({ code: 'TXO23000L6', type: 'OPT' }));
+        await start();
+        expect(getAlertWatchStates().get('TXO23000L6')).toBe('watching');
+        vi.setSystemTime(Date.parse('2026-12-25T10:00:00+08:00'));
+        await run(MAINTAIN_MS * 2);
+        expect(getAlertWatchStates().get('TXO23000L6')).toBe('gone');
+        expect(m.held).toEqual([]);
+        const calls = [m.snapshots.mock.calls.length, m.ensure.mock.calls.length];
+        await run(QUIET_MS * 3);
+        expect([m.snapshots.mock.calls.length, m.ensure.mock.calls.length]).toEqual(calls);
+    });
+    it('第一檔的商品資料一直沒回應：其他檔照樣訂閱、補查', async () => {
+        m.uncached.add('2330');
+        m.ensure.mockImplementation((code: string) => (code === '2330' ? new Promise(() => undefined) : Promise.resolve(m.contracts.get(code))));
+        m.snapshots.mockImplementation(async (list: { code: string }[]) => list.map(c => snap(603, { code: c.code })));
+        await createAlert(draft());
+        await createAlert(draft({ code: '2317' }));
+        await start();
+        expect(m.held).toEqual(['2317']);
+        expect(getAlertWatchStates().get('2330')).toBe('waiting');
+        await run(OPEN_WAIT_MS);
+        expect(m.notify.mock.calls[0]![0].alerts).toMatchObject([{ code: '2317' }]);
+        await run(LOOKUP_TIMEOUT_MS);
+        expect(getAlertWatchStates().get('2330')).toBe('failed');
     });
     it('沒有連線時不說在提醒中', async () => {
         m.status = 'down';
@@ -251,6 +358,89 @@ describe('補查', () => {
         expect(m.notify).not.toHaveBeenCalled();
         await run(CHECK_RETRY_MS + 1_000);
         expect(m.notify).toHaveBeenCalledOnce();
+    });
+    it('快照回空的：不算查過，寫出來並再試；越試越慢', async () => {
+        m.snapshots.mockResolvedValue([]);
+        await createAlert(draft());
+        await start();
+        expect(getAlertWatchStates().get('2330')).toBe('unchecked');
+        for (let i = 0; i < 30; i++) { tick(597); await run(60_000); }
+        expect(m.snapshots.mock.calls.length).toBeGreaterThan(3);
+        expect(m.snapshots.mock.calls.length).toBeLessThan(12);
+        expect(getAlertWatchStates().get('2330')).toBe('unchecked');
+        m.snapshots.mockImplementation(async () => [snap(597, { high: 604 })]);
+        for (let i = 0; i < 11; i++) { tick(597); await run(60_000); }
+        expect(m.notify.mock.calls[0]![0].body).toContain('離開期間曾到價（604）');
+    });
+    it('快照少了一檔：只有那一檔不算查過', async () => {
+        m.snapshots.mockImplementation(async (list: { code: string }[]) => list.filter(c => c.code !== '2317').map(c => snap(597, { code: c.code })));
+        await createAlert(draft());
+        await createAlert(draft({ code: '2317' }));
+        await start();
+        expect([getAlertWatchStates().get('2330'), getAlertWatchStates().get('2317')]).toEqual(['watching', 'unchecked']);
+        m.snapshots.mockClear().mockImplementation(async () => [snap(603, { code: '2317' })]);
+        await run(CHECK_RETRY_MS + 1_000);
+        expect(m.snapshots.mock.calls.map(c => c[0].map((x: ContractInfo) => x.code))).toEqual([['2317']]);
+        expect(m.notify.mock.calls[0]![0].alerts).toMatchObject([{ code: '2317' }]);
+    });
+    it('查詢流量用完：不再查，寫出來；恢復後再查', async () => {
+        m.quota = 'used';
+        m.snapshots.mockResolvedValue([]);
+        await createAlert(draft());
+        await start();
+        await run(20 * 60_000);
+        expect(m.snapshots).toHaveBeenCalledOnce();
+        expect(getAlertWatchStates().get('2330')).toBe('unchecked');
+        // 等恢復的期間才設的，也還沒查過
+        await createAlert(draft({ code: '2317' }));
+        await run(2_000);
+        expect(getAlertWatchStates().get('2317')).toBe('unchecked');
+        m.quota = 'left';
+        m.snapshots.mockImplementation(async (list: { code: string }[]) => list.map(c => snap(603, { code: c.code })));
+        m.quotaReset!();
+        await run(5_000);
+        expect(m.notify.mock.calls[0]![0].alerts).toHaveLength(2);
+    });
+    it('補查還沒回來就又離開、回來：再查一次', async () => {
+        await createAlert(draft());
+        let answer!: (list: Snapshot[]) => void;
+        m.snapshots.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+        await start();
+        visibility('hidden');
+        await run(3_000);
+        visibility('visible');
+        m.snapshots.mockImplementation(async () => [snap(603)]);
+        answer([snap(597)]);
+        await run(5_000);
+        expect(m.snapshots).toHaveBeenCalledTimes(2);
+        expect(m.notify).toHaveBeenCalledOnce();
+    });
+    it.each([['查得到', false], ['查不到', true]])('好幾檔先後安靜下來（%s）：合起來 3 分鐘最多查一次', async (_n, fails) => {
+        const codes = ['2330', '2317', '2454', '2303'];
+        for (const code of codes) await createAlert(draft({ code }));
+        await start();
+        // 四檔最後一筆成交各差 20 秒
+        for (const code of codes) { tick(597, { code }); await run(20_000); }
+        const asked: number[] = [];
+        m.snapshots.mockClear().mockImplementation(async (list: { code: string }[]) => {
+            asked.push(Date.now());
+            if (fails) throw new Error('500');
+            return list.map(c => snap(597, { code: c.code }));
+        });
+        await run(30 * 60_000);
+        expect(asked.length).toBeGreaterThan(1);
+        for (let i = 1; i < asked.length; i++) expect(asked[i]! - asked[i - 1]!).toBeGreaterThanOrEqual(QUIET_MS);
+        if (fails) expect(asked.length).toBeLessThan(6); // 3、6、10、10 分鐘
+    });
+    it('股票 13:30 收盤後不再定時查', async () => {
+        vi.setSystemTime(Date.parse('2026-12-24T13:20:00+08:00'));
+        await createAlert(draft());
+        await start();
+        await run(10 * 60_000);
+        const calls = m.snapshots.mock.calls.length;
+        expect(calls).toBeGreaterThan(1);
+        await run(40 * 60_000);
+        expect(m.snapshots).toHaveBeenCalledTimes(calls);
     });
     it('很久沒有成交時補查；快照有更新的成交就重新訂閱', async () => {
         await createAlert(draft());
