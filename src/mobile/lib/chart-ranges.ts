@@ -14,7 +14,9 @@
 // | ≤60 分  | 20 天  | 10 天 |
 // | ≤120 分 | 40 天  | 15 天 |
 // | ≤240 分 | 60 天  | 20 天 |
-// | 日      | 120 天 | 20 天 |
+// | 日      | 120 天 | 35 天 |
+//
+// 日 K 另可往左載入更早的資料（chart-daily-older.ts）：每段天數同上表，股票最多到 1,095 天前、期權 365 天前。
 
 import { DEFAULT_CHART_FAVORITES, intervalLabel, intervalMinutes, isChartInterval, type ChartInterval } from '../../lib/chart-interval';
 import type { SecurityType } from '../../lib/types/contract';
@@ -72,7 +74,7 @@ export function isFuturesLike(secType: SecurityType): boolean {
 /** [分鐘數上限, 天數]：取第一個不小於 N 的；日 K 是最後一級 */
 export type RangeTiers = readonly (readonly [minutes: number, days: number])[];
 const STOCK_DAYS: RangeTiers = [[1, 1], [5, 5], [15, 10], [30, 15], [60, 20], [120, 40], [240, 60], [1440, 120]];
-const FUTURES_DAYS: RangeTiers = [[1, 1], [5, 3], [15, 5], [30, 8], [60, 10], [120, 15], [240, 20], [1440, 20]];
+const FUTURES_DAYS: RangeTiers = [[1, 1], [5, 3], [15, 5], [30, 8], [60, 10], [120, 15], [240, 20], [1440, 35]];
 
 export function tierDays(tiers: RangeTiers, minutes: number): number {
     return (tiers.find(([max]) => minutes <= max) ?? tiers[tiers.length - 1]!)[1];
@@ -86,6 +88,11 @@ export function isChartPeriod(v: unknown): v is ChartPeriod {
 export function mobileRangeDays(period: ChartPeriod, secType: SecurityType): number {
     if (period === 'line') return 0;
     return tierDays(isFuturesLike(secType) ? FUTURES_DAYS : STOCK_DAYS, intervalMinutes(period));
+}
+
+/** 日 K 往左最多載入到幾個日曆日前 */
+export function dailyLimitDays(secType: SecurityType): number {
+    return isFuturesLike(secType) ? 365 : 1095;
 }
 
 /** 歷史查詢（fetchMobileChartHistory）的起訖日（台灣日期 YYYY-MM-DD） */

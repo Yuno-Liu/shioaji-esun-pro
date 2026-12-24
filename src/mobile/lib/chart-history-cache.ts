@@ -3,14 +3,16 @@
 // src/lib/chart-history.ts 的 fetchChartHistory() 以 (apiBase, contract, 起訖, revision) 為 key 永久保存每份回應，
 // 要累積到 100 份才淘汰最舊的，且沒有清除 API。手機每次回前景、離開交易頁逾 60 秒再回來、補抓缺口都會換新
 // revision 背景重抓（chart-history-freshness.ts），舊 revision 之後再也用不到，記憶體會隨使用時間階梯式成長
-// （日 K 股票一份約 1–2 MB）。手機因此不經過那份快取，改在這裡直接呼叫 fetchKbars()：
+// （日 K 一份約 2–3 MB：股票 120 天約 2.2 萬根、期權 35 天約 2.9 萬根 1 分 K）。手機因此不經過那份快取，改在這裡直接呼叫 fetchKbars()：
 //   - 依 (apiBase, 商品, 起訖) 分組；每組只保留「最新一份成功的回應」＋進行中的查詢。
 //   - revision 單調遞增（nextChartHistoryRevision）。要求的 revision ≤ 已成功的 revision 時直接給較新的那份
 //     （沿用快取的語意本來就是「至少這麼新」）；更大的 revision 才發出查詢。
 //   - 查詢成功後丟掉同組較舊的那份；失敗只丟掉這次的查詢（保留上一份成功的，背景重抓失敗時畫面仍可沿用）。
 //   - 最多保留 MAX_HISTORY_GROUPS 組（最近使用者優先）。
-// 記憶體上限：MAX_HISTORY_GROUPS ×（1 份成功回應＋最多 1 份進行中），日 K 股票最壞約 8 × 2 × 2 MB ≈ 32 MB，
+// 記憶體上限：MAX_HISTORY_GROUPS ×（1 份成功回應＋最多 1 份進行中），全部是日 K 時最壞約 8 × 2 × 3 MB ≈ 48 MB，
 // 實際通常只有目前與最近幾個 (商品, 週期) 各一份；不再隨 revision 次數成長。
+// 日 K 往左載入的更早資料不進這份快取（chart-daily-older.ts）：每段收到後聚合成日 K 就丟掉分鐘資料，
+// 同時最多一段在處理（約 3 MB），留下的日 K 最多 12 檔、每檔約 730 根，合計約 1 MB。
 // 美股（region US）：不呼叫 fetchKbars（台股 kbars 含美股就丟錯），改走 fetchUsKbars（只有 1 分 K、一次 30 天自動分段）
 // → usCandlesToKbars（紐約牆鐘、台股 kbars 欄位形狀）；分組另加 region 與 usExtended（含盤前盤後與一般盤分開快取）。
 // 每日查詢流量用完（#650）時查詢回空、沒有錯誤，或只回得到伺服器本機存過的那幾天：回空、或最後一根比上一份成功的還舊時先問流量，
