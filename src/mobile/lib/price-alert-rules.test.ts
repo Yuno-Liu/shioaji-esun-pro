@@ -88,6 +88,12 @@ describe('只看今天', () => {
         expect(edges({ ...txf, target_code: null, last_trading_date: '2026-12-24' } as ContractInfo, ['2026-12-23T16:00:00', '2026-12-24T13:00:00', '2026-12-24T16:00:00', '2026-12-25T01:00:00'])).toEqual([true, true, false, false]);
         expect(edges(fx, ['2026-12-24T16:14:00', '2026-12-24T16:16:00', '2026-12-24T17:30:00', '2026-12-25T05:01:00'])).toEqual([true, false, true, false]);
     });
+    it('最後交易日的臺指選擇權、期貨：13:30 就結束；前一天照常到 13:45', () => {
+        for (const over of [{ code: 'TXO23000L6', security_type: 'OPT' }, { code: 'TXFL6' }]) {
+            const c = { ...txf, target_code: null, last_trading_date: '2026/12/24', ...over } as ContractInfo;
+            expect(['2026-12-23T13:44:00', '2026-12-24T13:29:00', '2026-12-24T13:31:00', '2026-12-24T13:44:00'].map(t => inSession(c, at(t)))).toEqual([true, true, false, false]);
+        }
+    });
     it('交易時間', () => {
         expect(inSession(stock, NOW)).toBe(true);
         expect(inSession(stock, at('2026-12-24T18:00:00'))).toBe(false);

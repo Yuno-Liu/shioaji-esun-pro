@@ -31,14 +31,15 @@ export const snapshotIsToday = (c: ContractInfo, at: number, now: number): boole
 /** 開盤前半小時內的快照：可能是試撮價，不當現價 */
 export const trialSnapshot = (c: ContractInfo, s: Pick<Snapshot, 'datetime'>): boolean => { const at = marketTime(s.datetime); return nextOpen(c, at) - at <= TRIAL_MS; };
 
-/** 交易時間內（國定假日不知道，照平日算）：股票到 13:30；期貨選擇權日盤到 13:45，夜盤 17:25 才開的到 16:15；夜盤到隔天 05:00（最後交易日 13:30 就結束的，當天沒有夜盤） */
+/** 交易時間內（國定假日不知道，照平日算）：股票到 13:30；期貨選擇權日盤到 13:45，夜盤 17:25 才開的到 16:15；夜盤到隔天 05:00。最後交易日 13:30 就結束的，那天到 13:30、沒有夜盤 */
 export function inSession(c: ContractInfo, now: number): boolean {
     const open = lastOpen(c, now);
     const p = taipeiParts(open);
     const close = (h: number, mi: number, days = 0) => taipeiInstant(p.y, p.mo, p.d + days, h, mi);
     const pad = (n: number) => String(n).padStart(2, '0');
-    if (p.h >= 15) return now < close(5, 0, 1) && lastDayTo1330(c) !== `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
-    if (c.security_type !== 'FUT' && c.security_type !== 'OPT') return now < close(13, 30);
+    const lastDay = lastDayTo1330(c) === `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
+    if (p.h >= 15) return now < close(5, 0, 1) && !lastDay;
+    if (lastDay || (c.security_type !== 'FUT' && c.security_type !== 'OPT')) return now < close(13, 30);
     return now < (taipeiParts(nextOpen(c, open)).h === 17 ? close(16, 15) : close(13, 45));
 }
 
