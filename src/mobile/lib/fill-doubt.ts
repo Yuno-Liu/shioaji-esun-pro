@@ -99,8 +99,10 @@ export function fillDoubt(trading: Doubted, account: Account | null, read: OwnOr
     const reasons = q?.reasons ?? [];
     const esun = isEsunAccount(account);
     // 永豐沒訂閱到回報：之後的成交收不到，重讀委託也不夠；委託頁的「更新」會重新訂閱。玉山的回報走自己的串流，不受影響。
-    // 只看委託：lib 訂閱失敗時兩邊一起記，只剩持倉有就是委託頁已經更新成功（訂閱到了），再按同一個鍵也解不掉，改走重讀
+    // 委託頁的更新只解除委託的原因；只剩持倉有時要到持倉頁更新（同樣會重新訂閱）。單獨更新持倉也可能訂閱失敗，
+    // 所以不能當成已經訂閱到了而改走重讀
     if (!esun && reasons.includes('not-subscribed')) return say(`${what}，因為回報沒有訂閱成功，請到委託頁按「更新」`);
+    if (!esun && trading.queries?.positions?.reasons?.includes('not-subscribed')) return say(`${what}，因為回報沒有訂閱成功，請到持倉頁按右上角的更新鈕`);
     // 第一次讀取還沒做完（做完但沒讀好會留下這幾種原因）
     if (!ordersRead && !reasons.some(r => r === 'query-failed' || r === 'snapshot-boundary' || r === 'not-subscribed')) return say(`${what}，請到委託頁按「更新」`);
     if (!live) {
