@@ -8,6 +8,8 @@
 // - 交割款不足提醒（lib/settlement-shortfall.ts）：逐日比對交割戶餘額與 T+1、T+2 淨額；只用已讀到的資料，不多查。
 //   資料缺、過期、跨日、成交後未更新或模擬環境時不下結論；一律列出餘額與交割款的資料時間。
 //   「成交後未更新」除了持倉簽章，也看委託的成交量（當沖買賣同量時持倉不變）。
+//   玉山另外兩點：交割款可能是 25 秒內的快取，時間算查詢前 25 秒；餘額要由帳務概覽確認「最新、欄位存在」才採信，
+//   概覽只在按「更新交割款」或展開概覽時讀，還沒讀就說無法判斷。
 // - 餘額與保證金隨帳務同步更新，不另外輪詢（§9.1）。
 // - 永豐交割款查詢的暫時性／未開放失敗（account-query-notice.tsx）與 lib 已分類的期貨保證金失敗（AccountFunds.errorKind）
 //   以中性說明呈現並附原始訊息；其他錯誤照舊警示。證券餘額 lib 不分類（不經這些後台），維持原樣。
@@ -15,7 +17,7 @@
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { useAccounts } from '../../../lib/account-store';
-import { isEsunAccount } from '../../../lib/esun';
+import { isEsunAccount, useEsunEnvironment, type EsunAccountOverview } from '../../../lib/esun';
 import { accountMatches } from '../../../lib/flash-account';
 import {
     isPriorTaipeiDay,
@@ -28,19 +30,21 @@ import {
 } from '../../../lib/position-value';
 import { maskMoney, usePrivacyMoney } from '../../../lib/privacy';
 import { orderRowId } from '../../../lib/shared-order';
-import { refreshTradingState, useTradingState } from '../../../lib/trading-state';
+import { refreshTradingState, useTradingState, type TradingState } from '../../../lib/trading-state';
 import type { AccountedTrade } from '../../../lib/types/order';
 import type { Account, AccountFunds, AccountedPosition } from '../../../lib/types/portfolio';
 import { useOrderRoute } from '../route-badge';
 import { accountKeyOf, formatClock, formatTaipeiDateTime, formatTwd, signDir } from '../../lib/account-format';
 import { marginLooksBlank, marginRisk, settlementSlots, stockAssetSummary, stockPositionKind, type RiskLevel } from '../../lib/account-funds';
-import { settlementCooldownMs, useSettlements, type SettlementState } from '../../lib/account-settlements';
+import { useOnDemand, type OnDemandState } from '../../lib/account-on-demand';
+import { ESUN_SETTLEMENT_CACHE_MS, fillsSeenAt, settlementCooldownMs, useSettlements, type SettlementState } from '../../lib/account-settlements';
 import { settlementShortfall } from '../../lib/settlement-shortfall';
 import { settleDateLabel } from '../../../lib/settle-date';
 import * as styles from '../../styles/account.css';
 import { ProgressBar, type BarTone } from '../../ui/bars';
 import { InlineNote } from '../../ui/inline-note';
 import { AccountQueryError, rawReplyText } from './account-query-notice';
+import { esunOverviewKey, loadEsunOverview } from './esun-overview-card';
 import { brokerName, Card, Item, RefreshButton, useNow, type Tone } from './account-ui';
 
 function fundsFor(funds: AccountFunds[] | undefined, account: Account | null): AccountFunds | undefined {
@@ -67,6 +71,30 @@ export function balanceDataAt(funds: AccountFunds | undefined, account: Account 
     if (readAt === null || !account || !isEsunAccount(account)) return readAt;
     const at = Date.parse(funds?.balance?.date ?? '');
     return Number.isFinite(at) ? Math.min(readAt, at) : readAt;
+}
+
+/** 玉山 bridge 的餘額快取時間 */
+const ESUN_BALANCE_CACHE_MS = 180_000;
+
+/**
+ * 玉山餘額能不能採信：帳戶資金只有金額（缺欄位會變成 0），沒有「是不是最新」，要用帳務概覽的同一份餘額確認。
+ * 金額或更新時間不同、或資金是在那份快取過期後才讀的，就不是同一份，算還沒確認。
+ */
+export function esunBalanceDoubt(funds: AccountFunds | undefined, overview: OnDemandState<EsunAccountOverview>): string | null {
+    const detail = overview.data?.balance;
+    const unconfirmed = '還沒確認玉山餘額是不是最新資料，請按「更新交割款」';
+    if (!detail || overview.loading || overview.error || overview.attemptedAt === null) return unconfirmed;
+    const cacheEnd = overview.attemptedAt + ESUN_BALANCE_CACHE_MS - (detail.cacheAgeSec === null ? ESUN_BALANCE_CACHE_MS : detail.cacheAgeSec * 1000);
+    if (!(Date.parse(funds?.balance?.date ?? '') === Date.parse(detail.updatedAt)) || !((funds?.updatedAt ?? Infinity) <= cacheEnd)) return unconfirmed;
+    if (detail.availableBalance === null) return '玉山沒有回傳可用餘額';
+    if (detail.availableBalance !== funds?.balance?.acc_balance) return unconfirmed;
+    if (detail.isLatestData === true) return null;
+    return detail.isLatestData === false ? '交割戶餘額不是最新資料' : '玉山沒有說明餘額是不是最新資料';
+}
+
+/** 委託或持倉有沒讀完整、可能漏掉成交的情況（成本估算除外，和有沒有成交無關） */
+export function mayMissFills(queries: TradingState['queries'] | undefined): boolean {
+    return [queries?.orders, queries?.positions].some(q => q?.reasons?.some(r => r !== 'cost-estimate') ?? false);
 }
 
 const RISK_TONE: Record<RiskLevel, Tone> = { none: 'muted', danger: 'bad', warn: 'warn', safe: 'normal' };
@@ -218,28 +246,42 @@ function FuturesFunds({ fut, futFunds }: { fut: Account; futFunds: AccountFunds 
     );
 }
 
+/** 交割款的資料時間：玉山 bridge 可能回快取又不附年齡，一律算查詢前 25 秒 */
+export function settlementDataAt(settle: Pick<SettlementState, 'at' | 'askedAt'>, account: Account | null): number | null {
+    if (!isEsunAccount(account)) return settle.at;
+    return settle.askedAt === null ? null : settle.askedAt - ESUN_SETTLEMENT_CACHE_MS;
+}
+
 interface ShortfallNoteProps {
     stock: Account;
     funds: AccountFunds | undefined;
     settle: SettlementState;
-    stale: boolean;
+    /** 交割款不能採信的原因 */
+    doubt: string | null;
     now: number;
 }
 
 /** 交割款夠不夠：結論（或無法判斷的原因）＋依據的餘額與兩個資料時間 */
-function ShortfallNote({ stock, funds, settle, stale, now }: ShortfallNoteProps) {
+function ShortfallNote({ stock, funds, settle, doubt, now }: ShortfallNoteProps) {
     const { money } = useMoney();
     const route = useOrderRoute(stock);
+    const esun = isEsunAccount(stock);
+    const { environment } = useEsunEnvironment();
+    const overview = useOnDemand<EsunAccountOverview>(esun ? esunOverviewKey(environment, stock) : null);
     // 模擬環境沒有真正的交割戶；環境還不知道時也不下結論
     if (route?.simulation !== false) return null;
     const balance = funds?.balance;
-    const cash = balance && !balance.errmsg?.trim() && !funds?.error ? balance.acc_balance : null;
+    const read = balance && !balance.errmsg?.trim() && !funds?.error ? balance.acc_balance : null;
+    const balanceDoubt = esun && read !== null ? esunBalanceDoubt(funds, overview) : null;
+    // 玉山缺欄位時讀到的 0 不是餘額
+    const cash = read === 0 && balanceDoubt ? null : read;
     const balanceAt = balanceDataAt(funds, stock);
-    const result = settlementShortfall({ rows: settle.rows, settledAt: settle.at, cash, balanceAt, stale, now });
+    const result = settlementShortfall({ rows: settle.rows, settledAt: settlementDataAt(settle, stock), cash, balanceAt, balanceDoubt, settleDoubt: doubt, now });
     const time = (at: number | null) => (at === null ? '—' : isPriorTaipeiDay(at, now) ? formatTaipeiDateTime(new Date(at).toISOString()) : formatClock(at));
     const basis = (
         <p className={styles.note} data-testid='settle-check-basis'>
-            依據：交割戶餘額 {cash === null ? '—' : money(cash)}（{time(balanceAt)}）、交割款（{time(settle.at)}）。不含還沒成交的委託；按「更新交割款」會一併重讀餘額。
+            依據：交割戶餘額 {cash === null ? '—' : money(cash)}（{time(balanceAt)}）、交割款（{time(settle.at)}{esun ? ' 查詢，內容最多可能早 25 秒' : ''}）。不含還沒成交的委託；按「更新交割款」會一併重讀餘額。
+            {esun && '玉山餘額最多每 3 分鐘更新一次，剛轉入的款項可能還沒反映，請先看餘額的時間，不要重複轉帳。'}
         </p>
     );
     if (settle.loading || result.status === 'none') return null;
@@ -247,7 +289,7 @@ function ShortfallNote({ stock, funds, settle, stale, now }: ShortfallNoteProps)
         return (
             <>
                 <p className={styles.note} role='status' data-testid='settle-check' data-status='unknown'>
-                    無法判斷餘額夠不夠付交割款：{result.reasons.join('、')}。
+                    無法判斷餘額夠不夠付交割款：{result.reasons.join('；')}。
                 </p>
                 {basis}
             </>
@@ -283,8 +325,8 @@ function ShortfallNote({ stock, funds, settle, stale, now }: ShortfallNoteProps)
 interface SettlementCardProps {
     stock: Account | null;
     funds: AccountFunds | undefined;
-    /** 交割款不足提醒用：持倉或成交量在交割款取得後有變，或委託還沒讀到 */
-    checkStale: boolean;
+    /** 交割款不足提醒用：交割款不能採信的原因（可能漏掉成交）；沒有為 null */
+    settleDoubt: string | null;
     settle: SettlementState & { refresh: () => void };
     pending: number | null;
     settlementsStale: boolean;
@@ -292,8 +334,9 @@ interface SettlementCardProps {
     now: number;
 }
 
-function SettlementCard({ stock, funds, checkStale, settle, pending, settlementsStale, priorDay, now }: SettlementCardProps) {
+function SettlementCard({ stock, funds, settleDoubt, settle, pending, settlementsStale, priorDay, now }: SettlementCardProps) {
     const { money } = useMoney();
+    const { environment } = useEsunEnvironment();
     // 冷卻以發出查詢的時間計算（失敗也算）；now 只會落後真實時間，畫面不會比 hook 早放行
     const cooldownSec = Math.ceil(settlementCooldownMs(settle.attemptedAt, now) / 1000);
     const canRefresh = !!stock && !settle.loading && cooldownSec === 0;
@@ -323,13 +366,13 @@ function SettlementCard({ stock, funds, checkStale, settle, pending, settlements
                             {pending === null ? '待確認' : money(pending, true)}
                         </Item>
                     </dl>
-                    <ShortfallNote stock={stock} funds={funds} settle={settle} stale={checkStale} now={now} />
+                    <ShortfallNote stock={stock} funds={funds} settle={settle} doubt={settleDoubt} now={now} />
                     {settlementsStale && <p className={styles.warning} role='status' data-testid='settle-stale'>成交後交割款尚未更新，請按「更新交割款」。</p>}
                     {priorDay && settle.rows && <p className={styles.warning} role='status' data-testid='settle-prior-day'>交割戶餘額或交割款為前一日資料，請更新。</p>}
                     {isEsunAccount(stock) && <p className={styles.note}>玉山：盤中交割款為試算，21:00 帳務更新後為正確 T+2 金額。</p>}
                     {settle.error && <AccountQueryError what='交割' error={settle.error} account={stock} testId='settle-error' />}
                     <div className={styles.actions}>
-                        <span className={styles.note}>資料時間 {formatClock(settle.at)}</span>
+                        <span className={styles.note}>{isEsunAccount(stock) ? '查詢時間' : '資料時間'} {formatClock(settle.at)}</span>
                         <RefreshButton
                             label='更新交割款'
                             loading={settle.loading}
@@ -339,6 +382,8 @@ function SettlementCard({ stock, funds, checkStale, settle, pending, settlements
                                 settle.refresh();
                                 // 餘額跟著重讀，兩邊的時間才接近；同一個 30 秒間隔，只在按下時讀。讀取失敗由資金卡顯示
                                 void refreshTradingState('account').catch(() => undefined);
+                                // 玉山：同一份餘額是不是最新、欄位在不在，只有帳務概覽看得到
+                                if (isEsunAccount(stock)) void loadEsunOverview(environment, stock);
                             }}
                             testId='funds-settle-refresh'
                         />
@@ -364,9 +409,19 @@ export function FundsSections() {
         `mobile-settlements:${accountKeyOf(stock)}`, settle.at, settle.loading, stockPositionsSignature(rows),
     );
     const ordersRead = typeof trading.queries?.orders?.updatedAt === 'number';
+    const fills = stockFillsSignature(trading.trades, stock);
     const fillsChanged = !!stock && ordersRead && settlementsOlderThanPositions(
-        `mobile-settlement-fills:${accountKeyOf(stock)}`, settle.at, settle.loading, stockFillsSignature(trading.trades, stock),
+        `mobile-settlement-fills:${accountKeyOf(stock)}`, settle.at, settle.loading, fills,
     );
+    // 玉山：交割款可能是 25 秒內的快取，這些成交要在那之前就看到才確定已算進去
+    const fillsSeen = ordersRead ? fillsSeenAt(accountKeyOf(stock), fills, Date.now()) : null;
+    const settledAt = settlementDataAt(settle, stock);
+    const cacheMayMiss = isEsunAccount(stock) && fills !== '' && fillsSeen !== null && settledAt !== null && fillsSeen > settledAt;
+    const settleDoubt = !ordersRead ? '委託還沒讀到'
+        : mayMissFills(trading.queries) ? '回報曾中斷，或委託、持倉沒有讀完整，可能有還沒讀到的成交'
+        : settlementsStale || fillsChanged ? '成交後交割款尚未更新'
+        : cacheMayMiss ? '玉山交割款可能是 25 秒前的資料，不一定包含最近的成交，請稍後按「更新交割款」'
+        : null;
     const balanceAt = typeof stockFunds?.updatedAt === 'number' && Number.isFinite(stockFunds.updatedAt) ? stockFunds.updatedAt : null;
     const pending = balanceAt === null ? null : pendingSettlementAmount(settle.rows ?? undefined, balanceAt);
     const priorDay = (balanceAt !== null && isPriorTaipeiDay(balanceAt, now)) || (settle.rows !== null && isPriorTaipeiDay(settle.at, now));
@@ -392,7 +447,7 @@ export function FundsSections() {
                 )}
                 <p className={styles.note}>餘額與保證金隨帳務同步更新，不另外輪詢（避免觸及券商查詢頻率限制）。</p>
             </Card>
-            <SettlementCard stock={stock} funds={stockFunds} checkStale={settlementsStale || !ordersRead || fillsChanged} settle={settle} pending={pending} settlementsStale={settlementsStale} priorDay={priorDay} now={now} />
+            <SettlementCard stock={stock} funds={stockFunds} settleDoubt={settleDoubt} settle={settle} pending={pending} settlementsStale={settlementsStale} priorDay={priorDay} now={now} />
         </>
     );
 }

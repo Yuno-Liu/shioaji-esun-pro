@@ -5,20 +5,23 @@
 // - 交割日就是餘額那天的列（多半是 T+0）查不出來扣款了沒有，所以「已入扣」「還沒入扣」兩種都算：
 //   兩種都不夠＝不足；只有一種不夠＝可能不足；兩種都夠才說足夠。
 // - 資料缺、過期、跨日、有成交後還沒更新：不下結論，只說原因（不可誤報足夠，也不可誤報不足）。
+// - 交割款可信而且沒有應付款時，餘額是多少都不影響，直接回 none。
 
 import type { Settlement } from '../../lib/shioaji';
 import { taipeiToday } from '../../lib/option-expiry';
 
 export interface ShortfallInput {
     rows: readonly Settlement[] | null;
-    /** 交割款取得時間 */
+    /** 交割款的資料時間（玉山可能是快取：用最早的可能時間） */
     settledAt: number | null;
     /** 交割戶餘額；未取得、查詢失敗、模擬環境為 null */
     cash: number | null;
     /** 餘額的資料時間 */
     balanceAt: number | null;
-    /** 交割款取得之後又有成交 */
-    stale: boolean;
+    /** 餘額不能採信的原因；沒有為 null */
+    balanceDoubt: string | null;
+    /** 交割款不能採信的原因（例如取得之後又有成交）；沒有為 null */
+    settleDoubt: string | null;
     now: number;
 }
 
@@ -47,22 +50,23 @@ function lowest(start: number, rows: readonly { date: string; amount: number }[]
 }
 
 export function settlementShortfall(input: ShortfallInput): ShortfallResult {
-    const { rows, settledAt, cash, balanceAt, stale, now } = input;
+    const { rows, settledAt, cash, balanceAt, balanceDoubt, settleDoubt, now } = input;
     const today = taipeiToday(now);
     const reasons: string[] = [];
-    if (cash === null || !Number.isFinite(cash) || balanceAt === null) reasons.push('交割戶餘額尚未取得');
-    else if (taipeiToday(balanceAt) !== today) reasons.push('交割戶餘額不是今天的資料');
     if (rows === null || settledAt === null) reasons.push('交割款尚未取得');
     else if (taipeiToday(settledAt) !== today) reasons.push('交割款不是今天的資料');
     else if (![1, 2].every(t => rows.some(r => r.T === t))) reasons.push('T+1 或 T+2 的交割款沒有資料');
     else if (rows.some(r => dayOf(r.date) === null || !Number.isFinite(r.amount))) reasons.push('交割款資料無法辨識');
-    else if (stale) reasons.push('成交後交割款尚未更新');
+    else if (settleDoubt) reasons.push(settleDoubt);
+    if (reasons.length === 0 && !rows!.some(r => r.amount < 0 && dayOf(r.date)! >= today)) return { status: 'none' };
+    if (balanceDoubt) reasons.unshift(balanceDoubt);
+    else if (cash === null || !Number.isFinite(cash) || balanceAt === null) reasons.unshift('交割戶餘額尚未取得');
+    else if (taipeiToday(balanceAt) !== today) reasons.unshift('交割戶餘額不是今天的資料');
     if (reasons.length > 0) return { status: 'unknown', reasons };
 
     const dated = rows!.map(r => ({ date: dayOf(r.date)!, amount: r.amount })).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     const later = dated.filter(r => r.date > today);
     const open = dated.filter(r => r.date >= today);
-    if (!open.some(r => r.amount < 0)) return { status: 'none' };
     const deducted = lowest(cash!, later);
     const notYet = lowest(cash!, open);
     if (deducted && notYet) return { status: 'short', ...deducted };

@@ -457,7 +457,9 @@ describe('AccountPage funds and settlements', () => {
         it.each([
             ['餘額查詢失敗', { funds: [{ account: stock, balance: { acc_balance: 1, date: '', errmsg: '' }, error: '餘額查詢失敗', updatedAt: Date.now() }] }, '交割戶餘額尚未取得'],
             ['餘額是前一天的', { funds: [{ account: stock, balance: { acc_balance: 1, date: '', errmsg: '' }, updatedAt: Date.now() - 86_400_000 }] }, '交割戶餘額不是今天的資料'],
-            ['委託還沒讀到', { queries: { orders: { updatedAt: null } } }, '成交後交割款尚未更新'],
+            ['委託還沒讀到', { queries: { orders: { updatedAt: null } } }, '委託還沒讀到'],
+            ['讀過委託但回報中斷', { queries: { orders: { updatedAt: Date.now(), needsReconcile: true, reasons: ['disconnect'] } } }, '可能有還沒讀到的成交'],
+            ['持倉讀取失敗', { queries: { orders: { updatedAt: Date.now(), reasons: [] }, positions: { updatedAt: Date.now(), needsReconcile: true, reasons: ['query-failed'] } } }, '可能有還沒讀到的成交'],
         ])('%s：不說足夠、也不說不足', async (_name, extra, reason) => {
             use(200_000, slots(0, -250_000, 0), extra);
             await render();
@@ -476,6 +478,95 @@ describe('AccountPage funds and settlements', () => {
             };
             await rerender();
             expect(byTestId('settle-check').props['data-status']).toBe('unknown');
+        });
+
+        it('只有成本估算待確認：和漏掉成交無關，照常判斷', async () => {
+            use(200_000, slots(0, -50_000, 0), { queries: { orders: { updatedAt: Date.now(), reasons: [] }, positions: { updatedAt: Date.now(), needsReconcile: true, reasons: ['cost-estimate'] } } });
+            await render();
+            expect(byTestId('settle-check').props['data-status']).toBe('ok');
+        });
+
+        describe('玉山', () => {
+            const T = Date.UTC(2026, 10, 9, 2, 0, 0); // 台北 10:00
+            const filled = (n: number) => [{ account: esunStock, contract: { code: '2330' }, order: { id: 'O1' }, status: { status: 'Filled', deal_quantity: n, deals: [] } }];
+            const status = () => byTestId('settle-check').props['data-status'];
+            /** 餘額與概覽是同一份資料 */
+            function useEsun(cash: number, rows: unknown[], detail: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
+                const date = new Date(T - 60_000).toISOString();
+                const read = () => [{ account: esunStock, balance: { acc_balance: cash, date, errmsg: '' }, updatedAt: Date.now() }];
+                m.accounts = { ...m.accounts, selectedStock: esunStock };
+                use(cash, rows, { funds: read(), ...extra });
+                m.refreshTradingState.mockImplementation(async () => { m.trading = { ...m.trading, funds: read() }; });
+                m.fetchAccountOverview.mockResolvedValue({ balance: { availableBalance: cash, isLatestData: true, updatedAt: date, cached: false, cacheAgeSec: 0, ...detail }, tradeStatus: {}, marketStatus: null });
+            }
+            /** 等冷卻過後按一次「更新交割款」 */
+            async function update() {
+                await act(async () => { await vi.advanceTimersByTimeAsync(SETTLEMENT_REUSE_MS + 5_000); });
+                await click('funds-settle-refresh');
+                await rerender();
+            }
+            beforeEach(() => { vi.useFakeTimers({ now: T }); });
+            afterEach(async () => { await act(async () => view?.unmount()); m.refreshTradingState.mockReset().mockResolvedValue(undefined); vi.useRealTimers(); });
+
+            it('還沒確認餘額是最新：不說足夠；按一次更新、概覽確認後才下結論，不自動查詢', async () => {
+                useEsun(200_000, slots(0, -50_000, 0));
+                await render();
+                expect(status()).toBe('unknown');
+                expect(textOf(byTestId('settle-check'))).toContain('還沒確認玉山餘額');
+                expect(m.fetchAccountOverview).not.toHaveBeenCalled();
+                await update();
+                expect(m.fetchAccountOverview).toHaveBeenCalledTimes(1);
+                expect(status()).toBe('ok');
+                const basis = textOf(byTestId('settle-check-basis'));
+                expect(basis).toContain('內容最多可能早 25 秒');
+                expect(basis).toContain('玉山餘額最多每 3 分鐘更新一次');
+            });
+
+            it('券商說不是最新資料：不說足夠', async () => {
+                useEsun(200_000, slots(0, -50_000, 0), { isLatestData: false });
+                await render();
+                await update();
+                expect(status()).toBe('unknown');
+                expect(textOf(byTestId('settle-check'))).toContain('交割戶餘額不是最新資料');
+            });
+
+            it('回應沒有餘額欄位：0 不當成餘額，不說不足', async () => {
+                useEsun(0, slots(0, -50_000, 0), { availableBalance: null });
+                await render();
+                expect(allByTestId('settle-short')).toHaveLength(0);
+                await update();
+                expect(allByTestId('settle-short')).toHaveLength(0);
+                expect(textOf(byTestId('settle-check'))).toContain('玉山沒有回傳可用餘額');
+                expect(textOf(byTestId('settle-check-basis'))).toContain('交割戶餘額 —');
+            });
+
+            it('概覽確認的不是同一份餘額（資金在快取過期後重讀）：回到無法判斷', async () => {
+                useEsun(200_000, slots(0, -50_000, 0));
+                await render();
+                await update();
+                expect(status()).toBe('ok');
+                const funds = m.trading.funds as { updatedAt: number }[];
+                m.trading = { ...m.trading, funds: [{ ...funds[0]!, updatedAt: Date.now() + 181_000 }] };
+                await rerender();
+                expect(status()).toBe('unknown');
+            });
+
+            it('查詢前 25 秒內的成交可能不在快取裡：沒有應付款也要說；過後再更新才下結論', async () => {
+                useEsun(200_000, slots(0, 0, 0), {}, { trades: filled(1) });
+                await render();
+                expect(status()).toBe('unknown');
+                expect(textOf(byTestId('settle-check'))).toContain('玉山交割款可能是 25 秒前的資料');
+                await update();
+                expect(allByTestId('settle-check')).toHaveLength(0);
+                // 更新前 10 秒又有成交：剛查到的仍可能是成交前的快取
+                await act(async () => { await vi.advanceTimersByTimeAsync(SETTLEMENT_REUSE_MS - 5_000); });
+                m.trading = { ...m.trading, trades: filled(2) };
+                await rerender();
+                await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+                await click('funds-settle-refresh');
+                await rerender();
+                expect(textOf(byTestId('settle-check'))).toContain('玉山交割款可能是 25 秒前的資料');
+            });
         });
 
         it('玉山的餘額用券商給的更新時間；昨天的餘額不下結論', async () => {
