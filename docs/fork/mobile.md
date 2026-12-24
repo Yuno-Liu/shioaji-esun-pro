@@ -125,6 +125,11 @@ WEB_SERVER_NAMES=trade.lan
   `Permissions-Policy`（停用相機、麥克風、定位、付款、USB；**不**限制螢幕常亮 `screen-wake-lock`）。
   `/mobile.html` 另加 `Cross-Origin-Opener-Policy: same-origin`。有自己 `add_header` 的 location 都重新 include 安全標頭
   （nginx 的 `add_header` 不繼承外層）。
+- **手機頁的內容安全政策**：建置時由 `vite.fork.config.ts` 把 `Content-Security-Policy` 寫進 `mobile.html`（緊接在 charset 之後），
+  桌面頁與開發伺服器沒有。只能執行自己的程式，加上頁面內那段開機檢查（以 sha256 雜湊放行，不開放 inline 與 eval）；對外只能連
+  `https://sinotrade.github.io`（公司資料與標誌），圖片另外允許 `data:`。樣式保留 `'unsafe-inline'`，因為 React 與圖表套件會直接設定元素的 style。
+  手機頁新增外部來源時，要同時改 `vite.fork.config.ts` 的 `withMobileCsp`，否則瀏覽器會擋掉。
+  畫面少了資料或圖片時，先看瀏覽器主控台有沒有 `Content Security Policy` 的訊息。
 - **HSTS 只送給 `*.ts.net`**（`max-age=31536000`，不含 `includeSubDomains`、`preload`）。
   ⚠️ 瀏覽器收過一次後，一年內都會把 `http://<機器>.<tailnet>.ts.net:8080` 這類網址強制改成 HTTPS，請一律用 `https://` 開啟。
   localhost、區網主機名不送 HSTS。

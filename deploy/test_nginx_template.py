@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import re
 import unittest
@@ -537,6 +539,22 @@ class BuildOutputLongCacheTest(unittest.TestCase):
                     self.assertTrue(os.path.isfile(os.path.join(self.dist, rel)), rel)
                 for rel in hashed:
                     self.assertRegex("/" + rel, self.regex, rel)
+
+    def test_only_mobile_page_has_csp_matching_its_inline_scripts(self) -> None:
+        # vite.fork.config.ts 在建置時寫入；雜湊不符時瀏覽器會擋掉開機錯誤提示
+        for page in self.pages:
+            html = _read(page)
+            policies = re.findall(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"', html)
+            with self.subTest(page=os.path.basename(page)):
+                if not page.endswith("mobile.html"):
+                    self.assertEqual(policies, [])
+                    continue
+                self.assertEqual(len(policies), 1)
+                self.assertRegex(html, r'<meta charset="UTF-8" />\s*<meta http-equiv="Content-Security-Policy"')
+                bodies = re.findall(r"<script>(.*?)</script>", html, re.S)
+                self.assertTrue(bodies)
+                hashes = ["'sha256-" + base64.b64encode(hashlib.sha256(b.encode("utf-8")).digest()).decode() + "'" for b in bodies]
+                self.assertIn(f"script-src 'self' {' '.join(hashes)};", policies[0])
 
     def test_unhashed_outputs_are_not_long_cached(self) -> None:
         public = _public_files()
