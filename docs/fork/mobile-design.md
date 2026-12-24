@@ -518,6 +518,8 @@ backdrop  data-testid=`${testId}-backdrop`（退場中 `${testId}-closing-backdr
 
 **持續狀態就地化**（「結果未知」的長效提示不靠通知）：委託分頁徽章在 `useTradingState().queries.orders.needsReconcile` 為真時加 8px amber 點（aria-label 補「，待對帳」）；委託頁對帳 banner 常駐直到對帳完成（沿用 `orders-page.tsx:237-246`）。
 
+**帶著委託的通知**（2026-12-24，離開期間的整理，§7.1）：內文逐行列出，下面有「查看委託」鍵（≥44px）；底部模式點卡片任何一處也會打開。停留 9 秒。頂部精簡模式照舊先展開，展開後才有「查看委託」。
+
 ### 6.5 StatusStrip v2 與 RouteBadge
 
 `components/status-bar.tsx`、`styles/status-bar.css.ts`；純函式 `connectionLight()`、`statusBarAccount()` 與所有 data-testid、aria-label 不變。
@@ -656,6 +658,12 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
   - 空狀態「沒有通知」；［全部清除］兩段式（第一次按變成「確定清除 N 則通知」，再按才清除；關閉面板或有新通知時回到第一段），因為清除無法復原，紀錄可能含待核對的結果未知。
   - 面板樣式用 inline style（顏色沿用 toast.css），不另開 `.css.ts`，避免首屏預載對照表多一個檔名。
 - 字級大時狀態列各段左右內距 0.5rem → 0.25rem；寬 ≤400px 且字級大時隱藏路由的 ⌄（純裝飾）；路由膠囊先縮帳號、再縮券商名，環境膠囊不縮。
+- **離開期間的整理**（2026-12-24，使用者同意；`lib/away-summary.ts`、`lib/away-notice.ts`、`components/away-summary-host.tsx`、`away-summary-sheet.tsx`）：離開 5 秒以上再回來，把期間成交與被拒的委託整理成一則通知，例如「離開期間：3 筆委託有成交、1 筆被拒」。
+  - 離開時記下每筆委託的成交量與是否被拒，回來重讀完委託後比一次。比數量不比時間，因為玉山的成交不一定有時間。不多發請求。
+  - 只在同步完成（`ready`）後下結論；`stale-data` 時有看到變動才通知，並寫「部分委託還沒讀到，可能還有其他變動」。結果未知的委託不說被拒。
+  - 回到畫面後已跳過通知的回報會扣掉；畫面隱藏時收到的不扣，因為使用者沒看到。
+  - 頁面被系統丟掉也能接著比：離開時的紀錄存在 localStorage `sj-mobile-away-v1`，只有委託編號與帳戶的雜湊、成交量、是否被拒、委託日與環境名稱，讀出後立即移除。沒有紀錄（第一次開）就不整理。模擬／正式或伺服器不同也不比。
+  - 點通知：一筆直接開委託明細，多筆先列清單。通知中心逐筆列成按鈕。改單、刪單仍走原本的滑動確認。
 - 前景憑證到期提醒（`lib/ca-expiry-check.ts`，與通知中心同一個延遲載入 chunk，殼層閒置預載的最後一項載入後執行一次；省流量時也執行）：
   - 每個台北日最多一次。App 一直開著時，回到前景且台北日期已換就再查一次（等 10 秒讓連線先恢復）（localStorage `sj-mobile-ca-check-date` 只存日期，請求發出前寫入）。帳戶載入完成才判斷，最多等 60 秒。
   - 永豐：GET `/api/v1/health` 的 `ca_expires_in_days`／`ca_expired`（帳戶頁伺服器卡 60 秒內讀過或讀取中就沿用同一個 promise）；玉山：每位 person_id 一次 `fetchCaExpire`（GET `/esun/ca_expiretime`）。
@@ -1230,6 +1238,15 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
   - 瀏覽器假資料實測（360 寬字級 1.3）：玉山新單 3 張 @1,050 → 部分成交 1 張 @1,045 → 刪單，估算剩餘依序 $5,000,000 → $1,850,000 → $1,855,000 → $3,955,000，每步回報後 63～109ms 更新，期間額度查詢 0 次；永豐首次查詢後 7.9 秒的事件在 10.0 秒重查（最短間隔），21.9／22.9／23.9 秒的連續事件合併成 26.0 秒一次；送單、改單、刪單 0 次，無水平溢出。首屏 JS +12 bytes（`order-mapping` 多匯出 2 個既有函式與延遲 chunk 改名，程式碼都在延遲載入的帳戶、持倉、下單 chunk）。
 - 從持倉頁額度列跳來（`openTodayLimits()`）：卡片掛載時消化跳轉請求，把捲動與聚焦延到 `queueMicrotask`，在殼層 `ScrollRestorer` 還原記住的捲動位置之後才 `scrollIntoView` 並聚焦（`preventScroll`），StrictMode 下只執行一次（`account-page.test.tsx`）。不發額外請求。
 - 已實現損益列的商品名稱：名稱為主、代碼為次，規則同 §7.6 末的「名稱規則」；玉山列直接用成交明細的名稱，不查詢。名稱與下方的代碼、日期完整顯示，放不下時換行（2026-11-11 使用者要求；原本單行省略號，右側數值欄較寬或字級大時長名稱只剩約四個字）。成交明細的列與統整列共用同一個樣式（`account.css.ts` 的 `pnlName`／`pnlMeta`）。
+- 帳號列放不下時整項換行，帳號不省略（2026-12-24；360 寬＋字級大時原本只剩一個字）。
+- **交割款不足提醒**（2026-12-24，使用者同意；`lib/settlement-shortfall.ts`、`funds-section.tsx` `ShortfallNote`，只在正式環境）：逐日累計應付款，和交割戶餘額比。後一天的應收不能抵前一天的應付。
+  - 結果分五種：不夠付（寫日期與最多差多少）、可能不夠（今天的款項不知道入扣了沒有，兩種算法結果不同）、足夠到哪一天、無法判斷（附原因）、沒有應付款（不顯示）。
+  - 缺 T+1 或 T+2、餘額或交割款不是今天的、委託還沒讀到、成交後交割款還沒更新：一律「無法判斷」，不說足夠也不說不足。
+  - 一律附餘額與交割款的資料時間；玉山餘額用券商給的更新時間。金額依「遮蔽金額」遮蔽。不含還沒成交的委託。
+  - 不自動查詢；按「更新交割款」會同時重讀一次餘額，兩邊時間才接近。
+- **已實現損益統計**（2026-12-24，使用者同意；`lib/realized-stats.ts`、`components/account/realized-stats-view.tsx`）：查詢後在明細上方顯示涵蓋期間、勝率、平均賺、平均賠、每日長條與依商品加總，都由已讀到的明細計算，不多發請求。
+  - 勝率＝賺的列 ÷ 計入的列（打平算在分母，同桌面）。一次賣出可能分成好幾列，畫面有說明。期貨用扣掉手續費與期交稅的淨額；缺費稅的列不計入並寫出筆數。明細和券商合計對不上時寫「統計只含查到的明細」。
+  - 每日長條只列有損益的日期，零線以上是賺、以下是賠，顏色跟著漲跌色設定。點、左右拖或用左右鍵看某一天；另有每日清單。圖上沒有金額刻度，遮蔽金額時選到的金額、清單與無障礙文字都遮蔽，只剩長條的相對高低。
 
 **已實現損益的手續費退佣與依券商的交易成本設定**（2026-11-10，使用者要求「已實現損益增加退費後的損益與退手續費合計」；以程式碼為準）：
 
@@ -1406,6 +1423,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 | 持倉選取模式（選取、勾選、全選、取消、開關預覽） | 滑動前不送單、不開下單面板與委託面板；送出只在預覽滑動後經 `runBatchExit` → `executeClose`（S10） | `positions-page.test.tsx` |
 | 帳戶 › 連線「交易環境」（選項、確認面板、滑動、確定、取消）與狀態列［玉山模擬／正式切換］ | 只呼叫 `esunTradeService.switchEnvironment()` 與切換後的 `invalidateAllQueries`／`refreshTradingStateForModeChange`；不呼叫永豐或玉山的送單、改單、刪單，也不開下單或委託面板 | `env-switch-section.test.tsx`、`account-switch-env-link.test.tsx` |
 | 通知中心（狀態列鈴、面板、［全部清除］兩段、SheetLoadError 重試） | 只開唯讀面板與清除記憶體通知紀錄 | `status-bar-notices.test.tsx`、`notice-center-sheet.test.tsx` |
+| 離開期間的整理（toast 的［查看委託］、通知中心的委託列、清單面板） | 只打開委託明細，不呼叫送單、改單、刪單 | `away-summary.test.ts`、`away-summary-sheet.test.tsx`、`toast-host.test.tsx`、`notice-center-sheet.test.tsx` |
 | 漲停／跌停標示（報價列、交易頁主價）、盤中異動名稱查詢、產業說明面板成分股（排序、點列） | 只改顯示；名稱只讀合約（`ensureContract`）；成分股只 retain／release 群組內排行投影，點列只關面板並 `navigate` 到交易頁 | `quote-row.test.tsx`、`trade-page.test.tsx`、`market-signals.test.tsx`、`sector-page.test.tsx`（S1） |
 | 已實現損益自訂區間（期間膠囊、起日／迄日、查詢） | 只改起訖日（模組層）或發出唯讀損益查詢（`fetchProfitLoss`／`fetchProfitLossSummary`），不呼叫送單、改單、刪單，也不開下單或委託面板 | `account-page.test.tsx`、`account-pnl.test.ts`、`account-on-demand.test.ts` |
 | 帳戶 › 成交明細（期間膠囊、起日／迄日、查詢、［明細｜依股票｜依日期］、再顯示） | 只改起訖日（模組層）、檢視與顯示筆數，或發出唯讀查詢（`esunTradeService.fetchTransactions`）；永豐不發請求；不呼叫送單、改單、刪單，也不開下單或委託面板 | `account-page.test.tsx`、`fill-history.test.ts` |
@@ -1492,6 +1510,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
   - K 線、報價訂閱、快照 0；送單、改單、刪單 0。產業流向分段的請求同原本「每次進入產業頁」，只在該分段顯示時發生。
 - 排行新種類只在使用者切到那一種時讀同一個 scanner 端點（同快取與冷卻）；篩選、日內區間小條、指標範本新增請求 0；☆ 只在點擊時走既有的自選新增／移除流程。
 - 前景憑證到期提醒（每個台北日最多一次，請求發出前記下日期）：GET `/api/v1/health` ≤1（有永豐帳戶時；帳戶頁 60 秒內讀過或讀取中就沿用）；GET `/esun/ca_expiretime` 每位玉山 person_id ≤1；失敗不通知、當天不重試。通知中心本身新增請求 0。
+- 離開期間的整理、已實現損益統計：新增請求 0（統計列沒有名稱時的合約查詢和明細列共用）。交割款不足提醒：自動請求 0；按一次「更新交割款」多一次帳戶資金讀取。
 - 新版檢查：回到前景（間隔 ≥1 分鐘）、可見時每 30 分鐘、延遲載入失敗（間隔 ≥5 秒）各 GET `/mobile.html` 1 次；找到新版後 0。
 - 低階 Android 預設降低透明度；Chrome DevTools 4× CPU 降速下面板拖曳、滑塊、自選 200 列捲動 p95 幀時間 ≤16.7ms、無 >50ms long task；實機 30 分鐘記憶體不持續成長。
 - 首屏 JS（gzip）增量估計：spring＋tween 0.9、gesture 0.9、prefs／haptics／ui-settings 0.5、sheet-stack＋sheet-context 0.5、BottomSheet v2 增量 2.0、SlideToConfirm v2 增量 0.6、ToastHost v2 增量 0.9、殼層（slots、捲動記憶、html 屬性、狀態列）0.9、Segmented＋IconButton＋PageHeader 0.7、新增 lucide 圖示約 9 個 1.5 → **合計約 9.4 KiB**（目標首屏 ≤218 KiB，上限增量 10 KiB）。Stepper、DirectionToggle、QuickChips、PopUpButton、Grouped、InlineNote 等落在既有 lazy chunk。CSS（gzip）增量 ≤12 KiB。
