@@ -175,6 +175,27 @@ describe('交易頁的權證資料', () => {
         expect(m.cache.get('030157')).toMatchObject({ reference: 0.12, limit_up: 6.25 });
     });
 
+    it('快取裡的參考價與漲跌停是 0 或前一天的：清單有今天的就換上，沒有就不動；今天的不蓋掉', async () => {
+        const held = { ...bare, name: '台積電永豐64購16', underlying_code: '2330', update_date: '2026-12-24', limit_up: 0, limit_down: 0 };
+        // 只有前一天的清單
+        await loadWarrants('2330');
+        m.cache.set('030157', held);
+        primeKnownWarrant('030157');
+        expect(m.prime).not.toHaveBeenCalled();
+        resetStockDerivsForTest();
+        m.warrants.mockResolvedValueOnce(WARRANTS_2330.map(w => ({ ...w, update_date: '2026-12-25' })));
+        await loadWarrants('2330');
+        for (const old of [held, { ...held, reference: 0.2, limit_up: 7, limit_down: 0.01 }]) {
+            m.cache.set('030157', old);
+            primeKnownWarrant('030157');
+            expect(m.cache.get('030157')).toMatchObject({ reference: 0.12, limit_up: 6.25, update_date: '2026-12-25' });
+        }
+        m.prime.mockClear();
+        m.cache.set('030157', { ...held, update_date: '2026-12-25', reference: 0.13, limit_up: 6.3 });
+        primeKnownWarrant('030157');
+        expect(m.prime).not.toHaveBeenCalled();
+    });
+
     it('重新整理後從本機紀錄取回；壞掉的紀錄略過；股票代碼不處理', async () => {
         await loadWarrants('2330');
         primeKnownWarrant('030157');

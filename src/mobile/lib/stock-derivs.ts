@@ -212,12 +212,15 @@ function saveSeen(w: Seen): void {
 
 /**
  * 交易頁載入權證之前：合約快取裡沒有、或只有代碼時，用這裡讀過的資料放進去，才有名稱、履約價與標的。
+ * 快取裡有名稱、但參考價與漲跌停不是今天的（前一天的，或換日時清成 0），這裡有今天的才換上；今天的不蓋掉。
  * 一次只放畫面上的這一檔：合約變更時，快取裡的每一檔都會重讀。股期不必，只憑代碼就查得到。
  */
 export function primeKnownWarrant(code: string, now = Date.now()): void {
     if (!isWarrantCode(code)) return;
     const held = getCachedContract(code);
-    if (held && !(held.security_type === 'WRT' && held.name === held.code)) return;
+    if (held && held.security_type !== 'WRT') return;
+    const named = !!held && !!held.name && held.name !== held.code;
+    if (named && limitsCurrent(held, now)) return;
     let known: Seen | undefined;
     for (const { stock, rows } of warrants.values()) {
         const found = rows.find(w => w.code === code);
@@ -227,8 +230,10 @@ export function primeKnownWarrant(code: string, now = Date.now()): void {
     known ??= readSeen().find(w => w.code === code);
     if (!known) return;
     const c = warrantContract(known, known.stock);
+    const current = limitsCurrent(c, now);
+    if (named && !current) return;
     // 不是今天的參考價與漲跌停：當成不知道，不能拿來限制今天的價格（同 lib/contracts-cache）
-    primeContract(limitsCurrent(c, now) ? c : { ...c, reference: 0, limit_up: 0, limit_down: 0 });
+    primeContract(current ? c : { ...c, reference: 0, limit_up: 0, limit_down: 0 });
 }
 
 // ---- 有沒有股期或權證（交易頁要不要顯示入口） ----
