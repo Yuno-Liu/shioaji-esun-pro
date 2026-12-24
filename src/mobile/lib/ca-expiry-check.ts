@@ -2,8 +2,9 @@
 //
 // 觸發：殼層閒置預載序列的最後一項（app.tsx DEFERRED_MODULES；省流量時也執行）import 通知中心面板的 chunk
 // （components/notice-center-sheet 轉出本檔的 runCaExpiryCheck）並呼叫一次。不在首屏。
+// App 一直開著時，回到前景且台北日期已經換了就再查一次（等 RESUME_DELAY_MS，讓連線先恢復）。
 // 次數與快取（請求紀律）：
-// - 每次開啟 App 最多跑一次（模組層 started）；每個台北日曆日最多一次：localStorage 只存日期字串
+// - 每個台北日曆日最多一次（同一次開啟用模組層 startedOn 記日期）：localStorage 只存日期字串
 //   （CA_CHECK_DATE_KEY，不存任何身分證字號、帳號或結果；讀寫失敗只吞掉）。
 // - 帳戶載入完成才判斷（最多等 ACCOUNTS_WAIT_MS，等不到就放棄、不記日期）；沒有帳戶不發任何請求。
 // - 發出請求「之前」就記下日期：當天之後的開啟不再查（失敗也一樣），所以每天最多
@@ -48,6 +49,8 @@ export const CA_CHECK_DATE_KEY = 'sj-mobile-ca-check-date';
 export const CA_WARN_DAYS = 30;
 /** ≤ 這麼多天或已過期為錯誤（err） */
 export const CA_DANGER_DAYS = 7;
+/** 回前景後多久才查：先讓連線與委託同步完成 */
+export const RESUME_DELAY_MS = 10_000;
 /** 等帳戶載入的上限 */
 export const ACCOUNTS_WAIT_MS = 60_000;
 
@@ -173,14 +176,23 @@ async function readHealth(): Promise<Health> {
     return shareHealth(fetchHealth());
 }
 
-let started = false;
+/** 這次開啟最近一次執行的台北日期 */
+let startedOn: string | null = null;
+let resumeTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** 每次開啟 App 最多執行一次；任何失敗都不通知、不丟出 */
+function onVisibility(): void {
+    clearTimeout(resumeTimer);
+    if (document.visibilityState === 'hidden' || taipeiDate(Date.now()) === startedOn) return;
+    resumeTimer = setTimeout(() => { void runCaExpiryCheck(); }, RESUME_DELAY_MS);
+}
+
+/** 同一個台北日最多執行一次；任何失敗都不通知、不丟出 */
 export async function runCaExpiryCheck(): Promise<void> {
-    if (started) return;
-    started = true;
+    const today = taipeiDate(Date.now());
+    if (startedOn === today) return;
+    if (startedOn === null && typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+    startedOn = today;
     try {
-        const today = taipeiDate(Date.now());
         if (readCheckedDate() === today) return;
         const state = await accountsLoaded();
         if (!state) return;
@@ -214,6 +226,8 @@ export async function runCaExpiryCheck(): Promise<void> {
 
 /** 測試用：回到尚未執行、清掉 health 共用 */
 export function resetCaExpiryCheckForTest(): void {
-    started = false;
+    startedOn = null;
+    clearTimeout(resumeTimer);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     lastHealth = null;
 }

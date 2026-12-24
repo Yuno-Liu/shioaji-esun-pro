@@ -32,6 +32,7 @@ import {
     esunFinding,
     HEALTH_FRESH_MS,
     parseExpireDate,
+    RESUME_DELAY_MS,
     resetCaExpiryCheckForTest,
     runCaExpiryCheck,
     shareHealth,
@@ -215,6 +216,32 @@ describe('執行與請求紀律', () => {
         await runCaExpiryCheck();
         expect(m.notify).toHaveBeenCalledTimes(1);
         expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', body: expect.stringContaining('永豐憑證剩 5 天（2026-11-13 到期）') });
+    });
+
+    it('App 一直開著：回到前景時台北日期已換才再查一次；同一天切換不查', async () => {
+        const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        vi.stubGlobal('document', doc);
+        const show = async (state: string) => {
+            doc.visibilityState = state;
+            doc.dispatchEvent(new Event('visibilitychange'));
+            await vi.advanceTimersByTimeAsync(RESUME_DELAY_MS);
+        };
+        await runCaExpiryCheck();
+        await show('hidden');
+        await show('visible');
+        expect(m.fetchHealth).toHaveBeenCalledTimes(1);
+        // 台北隔天 00:00；背景時不查
+        await show('hidden');
+        vi.setSystemTime(Date.parse('2026-11-09T00:00:00+08:00'));
+        m.fetchHealth.mockResolvedValue({ status: 'healthy', ca_expires_in_days: 30, ca_expired: false });
+        await show('hidden');
+        expect(m.fetchHealth).toHaveBeenCalledTimes(1);
+        await show('visible');
+        expect(m.fetchHealth).toHaveBeenCalledTimes(2);
+        expect(m.notify).toHaveBeenCalledTimes(1);
+        await show('hidden');
+        await show('visible');
+        expect(m.fetchHealth).toHaveBeenCalledTimes(2);
     });
 
     it('沒有帳戶：0 次請求、不記日期', async () => {

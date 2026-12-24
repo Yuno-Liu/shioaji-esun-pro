@@ -2,7 +2,7 @@
 
 - 存放位置：`docs/fork/mobile-design.md`
 - 適用範圍：`src/mobile/**`、`docs/fork/**`
-- 不可修改：`src/theme.css.ts`、`src/lib/**`、`src/components/**`、`mobile.html`（只能讀取與重用）
+- 不可修改：`src/theme.css.ts`、`src/lib/**`、`src/components/**`、`mobile.html`（只能讀取與重用；`mobile.html` 的載入畫面與啟動失敗畫面後來由使用者同意修改，見 §6.15）
 - 基準：2026-11-06 工作樹。本文行號已重新定位；施工前仍須以 Grep 再確認（工作樹持續變動）。
 - 使用者需求：「介面 UIUX 及操作我希望可以設計更現代化」；既有決定：下單面板依買賣整面著色、五檔買賣同列、字級預設小、紅綠大按鈕、禁止頁面手勢縮放與選取文字（圖表可雙指縮放）。
 
@@ -629,6 +629,15 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
 - `pressableRow`（捲動容器內的列）：`::after` foreground 色、opacity 0；`:active::after { opacity: .08; transition: opacity 0s linear 80ms }`（延後 80ms 才亮，開始捲動時瀏覽器取消 :active 就不會閃），放開 150ms 淡出。
 - `srOnly`、`hairlineTop/Bottom`、`focusRing`（2px accent、offset 2px；著色面板與材質上改 foreground）、`fill.{up,down,accent,danger}.{strong,large}`、`island`。
 
+### 6.15 載入畫面、錯誤畫面與新版提示
+
+- **載入畫面**（`mobile.html` 的 `#boot-loading`）：JS 下載完成前顯示「載入中…」。靜態文字、沒有動畫、固定定位不佔版面；深淺色依 App 儲存的主題，沒有設定時跟隨系統。放在 `#root` 之外，因為啟動保護以「`#root` 是不是空的」判斷失敗；React 第一次掛載後由根層錯誤邊界移除。首屏的樣式檔會擋住第一次繪製，所以它要等樣式檔到了才看得到。
+- **啟動失敗**（`mobile.html` 的 inline script，只能用 ES5，整頁只留這一段）：React 掛載前出錯時顯示說明、［重新整理］與錯誤內容，並移除載入畫面。JS 檔下載失敗是資源錯誤，不會冒泡到 `window.onerror`，所以在 capture 階段監聽。
+- **區塊**（`route-error-boundary.tsx`）：分頁與面板各自一個邊界，出錯時只換掉該區塊。模組沒有載入時寫「載入失敗，請檢查網路後重試」，重試過一次仍失敗才多一個［重新整理頁面］；畫面本身出錯和網路無關，直接給［重新整理頁面］，並提醒剛才若有送單要先核對。
+- **根層**（`root-error-boundary.tsx`，`main.tsx`）：狀態列、通知、確認面板、分頁列等共用元件出錯時顯示全頁說明與［重新整理］。不嘗試自行恢復；已送出的委託不受影響，請使用者重新整理後到「委託」頁核對。
+- **新版提示**（`components/update-prompt.tsx`、`lib/app-update.ts`）：回到前景（至少隔 1 分鐘）、可見時每 30 分鐘，或延遲載入的檔案載入失敗時，讀一次 `/mobile.html`（no-cache，沒變時是 304），比對入口 JS 的檔名；不同就在底部配件槽最上面顯示「有新版本，點此更新」。內容、交易鍵列與分頁列的位置不變。只提示，不自行重新整理；有面板開著，或有動作還沒有結果時不顯示，按下當下再檢查一次。還沒有結果的動作（新單、平倉、批次出清、改刪單、條件單寫入）都登記在 `lib/unsettled.ts`；委託結果未知時，之後才開始的委託讀取成功才解除，條件單則是重新讀取成功或離開該畫面。讀取失敗不提示、不重試。
+- **紀錄**（`lib/error-record.ts`）：錯誤文字存在本機 `sj-mobile-ui-errors`，最多 5 筆、不上傳；同一個錯誤只佔一筆，記最近時間與次數；引號內的伺服器內容、含三個以上連續數字的字串與主機名稱先遮掉。
+
 ---
 
 ## 7. 畫面規格（390×844、字級小、safe-top 47、safe-bottom 34）
@@ -642,13 +651,13 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
 - 狀態列依序為連線｜路由｜通知鈴｜風控。鈴是 IconButton（`status-notices`），無障礙名稱「通知」或「通知，N 則未讀」；右上 danger 實心徽章（>99 顯示 99+，aria-hidden）。鈴圖示以 `createLucideIcon` 建立較短的路徑（lucide 目前的 Bell 首屏多約 200 bytes）。
 - 來源是 `src/lib/trade.ts` 的記憶體通知紀錄（最多 200 則，重新整理後清空）。未讀＝ts 晚於上次開啟或關閉通知中心的時間，只存在記憶體；通知內容不寫入任何儲存。
 - 通知中心 `notice-center-sheet`（延遲載入 BottomSheet，第一次開啟才掛載；retryableLazy＋ModuleErrorBoundary＋SheetLoadError）：
-  - 新的在上；每則有時間（今天 HH:mm:ss，其他日期 MM/DD，跨年加年）、種類圖示＋文字（成功／錯誤／待核對／訊息；沿用 toast 的 `noticeToastKind`，「結果未知」為待核對）、標題、內文。
+  - 新的在上；每則有時間（台北時間：今天 HH:mm:ss，其他日期 MM/DD，跨年加年）、種類圖示＋文字（成功／錯誤／待核對／訊息；沿用 toast 的 `noticeToastKind`，「結果未知」為待核對）、標題、內文。
   - 遮蔽與 ToastHost 完全相同（`useRevealTextCompat`），之後才打開隱私開關也會重新遮蔽。
   - 空狀態「沒有通知」；［全部清除］兩段式（第一次按變成「確定清除 N 則通知」，再按才清除；關閉面板或有新通知時回到第一段），因為清除無法復原，紀錄可能含待核對的結果未知。
   - 面板樣式用 inline style（顏色沿用 toast.css），不另開 `.css.ts`，避免首屏預載對照表多一個檔名。
 - 字級大時狀態列各段左右內距 0.5rem → 0.25rem；寬 ≤400px 且字級大時隱藏路由的 ⌄（純裝飾）；路由膠囊先縮帳號、再縮券商名，環境膠囊不縮。
 - 前景憑證到期提醒（`lib/ca-expiry-check.ts`，與通知中心同一個延遲載入 chunk，殼層閒置預載的最後一項載入後執行一次；省流量時也執行）：
-  - 每次開啟 App 最多一次；每個台北日最多一次（localStorage `sj-mobile-ca-check-date` 只存日期，請求發出前寫入）。帳戶載入完成才判斷，最多等 60 秒。
+  - 每個台北日最多一次。App 一直開著時，回到前景且台北日期已換就再查一次（等 10 秒讓連線先恢復）（localStorage `sj-mobile-ca-check-date` 只存日期，請求發出前寫入）。帳戶載入完成才判斷，最多等 60 秒。
   - 永豐：GET `/api/v1/health` 的 `ca_expires_in_days`／`ca_expired`（帳戶頁伺服器卡 60 秒內讀過或讀取中就沿用同一個 promise）；玉山：每位 person_id 一次 `fetchCaExpire`（GET `/esun/ca_expiretime`）。
   - 已過期或剩 ≤30 天時 `notify()` 一則（多個券商合併）：已過期或 ≤7 天為錯誤，其餘為訊息；文字只有券商名、剩餘天數與日期，並指向「帳戶頁」，不含 person_id 或帳號。失敗不通知、當天不重試。
 
@@ -1079,7 +1088,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 
 #### 條件單（`#/orders/conditional`，`components/cond/`，2026-12-23）
 
-條件單由條件單伺服器監看與送單（`conditional-orders.md`），手機只負責設定、查看與確認。這個瀏覽器最近連上過伺服器（`engineSeen()`）才顯示入口；沒有部署時所有畫面不變。
+條件單由條件單伺服器監看與送單（`conditional-orders.md`），手機只負責設定、查看與確認。這個瀏覽器 7 天內連上過伺服器，或上次讀到的條件還在有效期限內（`engineSeen()`）才顯示入口；沒有部署時所有畫面不變。
 
 - **入口**：委託頁標題下的分段［一般委託｜條件單 N］、交易頁部位下方「設條件單」、持倉列「停損停利」（帶入商品、賣出、帳戶）、平倉說明的「這檔有 N 個條件單」。委託頁既有四個分段在 320px 已滿，所以條件單放在上一層分段，不是第五個。切換用 `navigate(replace)`，返回鍵回到上一個分頁（同市場頁）。
 - **清單**：頂部固定列是伺服器狀態、環境標籤與［全部暫停］；下面依序是異常說明、［新增條件單］、「需要你處理」「監看中」「已結束」。測試模式一律顯示「測試中：只記錄，不會送單」。伺服器回報 `ready: false` 或環境未知時，標題是「尚未就緒，沒有在監看」，不用綠色。「監看中」的數量只算真的在監看的，暫停、無法監看、已觸發的另外寫；交易頁與平倉說明也一樣。結束後才發生的事（`plan.alert`）列在「需要你處理」，按「我知道了」清除。
@@ -1090,7 +1099,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - **時間**：到期與倒數用 `condNow()`（伺服器時間校正過），不受手機時鐘影響。
 - **鎖單中按「恢復全部」**：先以紅色說明鎖單只擋這個裝置的新單、伺服器仍會送單，再滑動確認。
 - **滑動確認**：啟用、恢復、恢復全部、確認送出、核對結果不明的委託、刪單、瀏覽器停損停利已不存在。暫停點一下就執行；取消條件再按一次確定。
-- **狀態未知**：連不到時頂部寫「目前狀態未知」，舊清單標示讀取時間、狀態前加「上次：」，停用建立、恢復、確認、核對與刪單；全部暫停、暫停、取消仍可按。寫入結果不明時不重送，先重新讀取，讀到之前鎖住滑動。
+- **狀態未知**：連不到時頂部寫「目前狀態未知」，舊清單標示讀取時間（不是今天就加上日期）、狀態前加「上次：」，停用建立、恢復、確認、核對與刪單；全部暫停、暫停、取消仍可按。有未結束的條件而伺服器連不到、在安全模式或尚未就緒時，每一頁的「委託」分頁右下角都有「?」標記（`CondLink.unwatched`）；背景讀取的模組載入失敗也視為狀態未知，回到前景再試。寫入結果不明時不重送，先重新讀取，讀到之前鎖住滑動。
 - **載入**：首屏只有 `cond-link.ts`（要不要顯示、數字、開面板）；輪詢、清單、建立面板都延遲載入。清單每 5 秒讀一次，離開或切到背景就停止。
 
 ### 7.7 持倉（`positions-page.tsx`、`position-summary.tsx`、`position-esun-details.tsx`、`positions.css.ts`）
@@ -1473,6 +1482,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
   - K 線、報價訂閱、快照 0；送單、改單、刪單 0。產業流向分段的請求同原本「每次進入產業頁」，只在該分段顯示時發生。
 - 排行新種類只在使用者切到那一種時讀同一個 scanner 端點（同快取與冷卻）；篩選、日內區間小條、指標範本新增請求 0；☆ 只在點擊時走既有的自選新增／移除流程。
 - 前景憑證到期提醒（每個台北日最多一次，請求發出前記下日期）：GET `/api/v1/health` ≤1（有永豐帳戶時；帳戶頁 60 秒內讀過或讀取中就沿用）；GET `/esun/ca_expiretime` 每位玉山 person_id ≤1；失敗不通知、當天不重試。通知中心本身新增請求 0。
+- 新版檢查：回到前景（間隔 ≥1 分鐘）、可見時每 30 分鐘、延遲載入失敗（間隔 ≥5 秒）各 GET `/mobile.html` 1 次；找到新版後 0。
 - 低階 Android 預設降低透明度；Chrome DevTools 4× CPU 降速下面板拖曳、滑塊、自選 200 列捲動 p95 幀時間 ≤16.7ms、無 >50ms long task；實機 30 分鐘記憶體不持續成長。
 - 首屏 JS（gzip）增量估計：spring＋tween 0.9、gesture 0.9、prefs／haptics／ui-settings 0.5、sheet-stack＋sheet-context 0.5、BottomSheet v2 增量 2.0、SlideToConfirm v2 增量 0.6、ToastHost v2 增量 0.9、殼層（slots、捲動記憶、html 屬性、狀態列）0.9、Segmented＋IconButton＋PageHeader 0.7、新增 lucide 圖示約 9 個 1.5 → **合計約 9.4 KiB**（目標首屏 ≤218 KiB，上限增量 10 KiB）。Stepper、DirectionToggle、QuickChips、PopUpButton、Grouped、InlineNote 等落在既有 lazy chunk。CSS（gzip）增量 ≤12 KiB。
 - 量測：`pnpm exec vite build --config vite.fork.config.ts` 後依規格 §9.4 加總 `dist/mobile.html` 引用的 script 與 modulepreload gzip 大小，PR 附前後數字。
@@ -1886,4 +1896,4 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
 
 **第二輪候選（需各自原型與實機驗證）**：面板內容捲到頂再下拉接手（非被動 touchmove，只在 10px 門檻內且 cancelable 時 preventDefault）；長按 ContextMenu（只開面板）；FLIP 版面動畫；交易頁 ☆ 加入自選；自選列日內區間條（`src/lib/day-range.ts`，不發請求）；委託與持倉下拉更新（僅 iOS 16＋與 Chrome，受 6 秒冷卻）；列水平滑動揭示按鈕（不做滑到底執行）。
 
-**不做**：一鍵／閃電下單、圖上拖曳改價、價格拖曳調整（scrub）、在手機瀏覽器內執行的觸價／括號／條件單（伺服器條件單見 §7.6）、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，§7.7、§10 S10）、背景執行、交易頁標頭左右滑切換商品、列滑到底直接執行、無限制的逐列迷你走勢（有限制的版本已依使用者要求實作，§7.2）、修改 `src/lib` 交易邏輯或確認佇列、修改 theme 色票、修改 mobile.html。
+**不做**：一鍵／閃電下單、圖上拖曳改價、價格拖曳調整（scrub）、在手機瀏覽器內執行的觸價／括號／條件單（伺服器條件單見 §7.6）、無確認的批次市價平倉（多選市價出清須預覽並滑動一次，§7.7、§10 S10）、背景執行、交易頁標頭左右滑切換商品、列滑到底直接執行、無限制的逐列迷你走勢（有限制的版本已依使用者要求實作，§7.2）、修改 `src/lib` 交易邏輯或確認佇列、修改 theme 色票。

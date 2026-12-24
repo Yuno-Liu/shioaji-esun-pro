@@ -9,7 +9,6 @@ import {
 } from '../../../cond/core/model';
 import type { ContractInfo } from '../../../lib/types/contract';
 import { fmtInt } from '../../lib/num-format';
-import { taipeiClock } from '../../lib/taipei-clock';
 import { reasonText, whenText } from './cond-text';
 
 export interface EngineNote {
@@ -48,7 +47,7 @@ export function envLabel(s: CondSnapshot): string {
 
 
 export function engineNotes(s: CondSnapshot, now: number): EngineNote[] {
-    const at = s.dataAt ? `下面是 ${taipeiClock(s.dataAt)} 讀到的內容，不是現在的狀態。` : undefined;
+    const at = s.dataAt ? `下面是 ${whenText(s.dataAt, now)} 讀到的內容，不是現在的狀態。` : undefined;
     if (failed(s) && s.failure) return [{ key: 'unreachable', tone: 'danger', title: condFailureText(s.failure), body: at }];
     if (!s.status) return [];
     if (s.stale) return [{ key: 'stale', tone: 'warn', title: '正在更新', body: at }];

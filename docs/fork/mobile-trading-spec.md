@@ -322,7 +322,7 @@ export default defineConfig(async (env: ConfigEnv) => {
 ### 4.4 `mobile.html` 要點
 
 - `<html lang="zh-Hant">`；`<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">`（安全區）。
-- 複製 `index.html` 的 ES5 白畫面防護腳本（舊 WebView 解析失敗時顯示錯誤，而非空白頁）。
+- ES5 啟動保護腳本（改自 `index.html`）：JS 下載失敗或啟動出錯時顯示說明與［重新整理］，而非空白頁；JS 下載完成前顯示載入畫面（`mobile-design.md` §6.15）。
 - **不載入 Google Fonts**，使用系統字型（減少外部請求）。
 - `<meta name="theme-color">` 依深淺主題設定；P2 再加 `manifest`。
 
@@ -418,7 +418,7 @@ createRoot(document.getElementById('root')!).render(
 
 - 訂閱 `onNotice()`（`src/lib/trade.ts:44`）顯示 lib 發出的通知。
 - 訂閱 `onOrderEvent()`，以 `describeOrderReport()`（`src/lib/order-report.ts:261`）產生成交／委託回報文字。
-- 成交通知可附音效（P1，需手勢解鎖）與 Android 震動（10 ms）。
+- 成交通知可附音效（P1，需手勢解鎖）與 Android 短震。委託被拒或失敗的回報，以及送出的回應裡就被券商拒絕的新單，用另一組聲音（往下走的兩聲）與連震兩下，開關與「頁面在前景才響」和成交相同；同一筆委託的回應與回報只響一次，送出前的檢查錯誤不響（`hooks/use-fill-sound.ts`）。
 - 遮蔽金額模式（`usePrivacyMoney()`，`src/lib/privacy.ts:80`）下不顯示金額。
 - 位置（雙錨點，實作見 `docs/fork/mobile-design.md` §6.4）：沒有面板時在底部 chrome（分頁列＋交易鍵列或選取工具列）上方 8px，不遮頁首、狀態列與交易鍵列；有面板開啟時改為狀態列區域內的單行膠囊，只顯示前景一則，其餘以「+N」計數，不壓到面板把手與標題。最多 3 則，「結果未知」最後才被淘汰；可往下滑走，按住時暫停計時。
 

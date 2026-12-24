@@ -12,7 +12,6 @@ import { condApi } from '../../../cond/client/api';
 import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import type { PlanView } from '../../../cond/core/model';
 import { useRiskSettings } from '../../../lib/risk';
-import { taipeiClock } from '../../lib/taipei-clock';
 import { EmptyState } from '../../ui/empty-state';
 import { GroupedSection } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
@@ -23,7 +22,7 @@ import { ActionNoteView, useCondAction, type ActionNote } from './cond-action';
 import { CondDetailSheet } from './cond-detail-sheet';
 import { openCondWizard } from './cond-link';
 import { resumeAllNote } from './cond-outcome';
-import { actionText, groupPlans, nameOf, planStatusText, reasonText, rulesText, validityText, type PlanGroup } from './cond-text';
+import { actionText, groupPlans, nameOf, planStatusText, reasonText, rulesText, validityText, whenText, type PlanGroup } from './cond-text';
 import * as s from './cond.css';
 import { createProblem, engineHeadline, engineNotes, engineReady, envLabel, isUnknown, NOT_READY_TITLE, unprotectedText } from './engine-view';
 
@@ -196,7 +195,7 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
                 ? !failed && <div className={s.inset}><Skeleton label='條件單載入中…' rows={4} testId='cond-loading' /></div>
                 : (
                     <>
-                        {failed && total > 0 && <p className={s.foot} data-testid='cond-stale-list'>上次（{taipeiClock(snapshot.dataAt)}）讀到的內容，不是目前狀態：</p>}
+                        {failed && total > 0 && <p className={s.foot} data-testid='cond-stale-list'>上次（{snapshot.dataAt ? whenText(snapshot.dataAt, now) : '—'}）讀到的內容，不是目前狀態：</p>}
                         {total === 0 && !failed && <EmptyState icon={ListChecks} title={COND_PAGE_TEXT.empty} description={COND_PAGE_TEXT.emptyBody} testId='cond-empty' />}
                         {total > 0 && GROUPS.map(g => (groups[g.id].length > 0 || g.empty) && (
                             <GroupedSection key={g.id} header={header(g.id, g.title)} testId={`cond-group-${g.id}`}>

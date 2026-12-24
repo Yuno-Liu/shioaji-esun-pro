@@ -15,6 +15,10 @@ describe('連不到伺服器', () => {
         expect(engineNotes(down, NOW)).toEqual([expect.objectContaining({ key: 'unreachable', title: expect.stringContaining('目前狀態未知'), body: expect.stringContaining('不是現在的狀態') })]);
         expect(createProblem(down)).toContain('狀態未知');
     });
+    it('讀到內容的時間：今天只寫時間，不是今天（台北）就加上日期', () => {
+        expect(engineNotes(down, NOW + 3600_000)[0]!.body).toContain('下面是 10:00 讀到的內容');
+        expect(engineNotes(down, NOW + 24 * 3600_000)[0]!.body).toContain('下面是 12/23 10:00 讀到的內容');
+    });
     it('舊狀態是全部暫停或測試中時，也不沿用', () => {
         expect(keys({ ...down, status: status({ send: 'off', pausedAll: { on: true, reason: 'userPaused', at: NOW } }) })).toEqual(['unreachable']);
     });

@@ -312,6 +312,7 @@ describe('EsunTradeService', () => {
             mockDriver.simulateFailure = '市場已收盤，無法下單';
             await expect(service.placeStockOrder(stockContract, limitBuy(1), simAccount)).rejects.toMatchObject({
                 mutationNotStarted: true,
+                brokerRejected: true,
                 message: expect.stringContaining('市場已收盤'),
             });
         });

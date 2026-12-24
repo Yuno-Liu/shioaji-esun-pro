@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ status: vi.fn(), plans: vi.fn(), closable: vi.fn(), createDraft: vi.fn(), arm: vi.fn() }));
 const m = vi.hoisted(() => ({ pin: vi.fn(), navigate: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
+vi.mock('../../../lib/trading-state', () => ({}));
 vi.mock('../../../cond/client/api', async original => ({ ...await original<typeof import('../../../cond/client/api')>(), condApi: api }));
 vi.mock('../../../cond/client/pin-quotes', () => ({ pinPlanQuotes: m.pin }));
 vi.mock('../../lib/hash-router', async original => ({ ...await original<typeof import('../../lib/hash-router')>(), navigate: m.navigate }));
@@ -31,6 +32,7 @@ import { noteEngineContact, resetEngineLinkForTest } from '../../../cond/client/
 import { resetCondStoreForTest } from '../../../cond/client/store';
 import { FIRST_BATCH_FEATURES, type EngineStatus, type PlanInput, type PlanView } from '../../../cond/core/model';
 import { closeCondWizard, getCondWizardRequest, openCondWizard, resetCondLinkForTest, useCondWizardRequest, type CondWizardRequest } from './cond-link';
+import { anyUnsettled } from '../../lib/unsettled';
 import { fail, NOW, ok, plan, preview, REF, rejected, status, unknownOutcome, unreachable, view } from './cond-test-data';
 import { CondWizardSheet } from './cond-wizard-sheet';
 
@@ -356,11 +358,13 @@ describe('啟用', () => {
         await slide();
         expect(text(one('cond-preview-note'))).toContain('請先不要重複操作');
         expect(slideOff()).toBe(true);
+        expect(anyUnsettled()).toBe(true);
         await flush(20_000);
         expect(api.arm).toHaveBeenCalledTimes(1);
         api.status.mockImplementation(async () => ok(engine.status));
         await click('cond-preview-recheck');
         expect(text(one('cond-preview-note'))).toContain('還沒有啟用');
+        expect(anyUnsettled()).toBe(false);
         expect(api.arm).toHaveBeenCalledTimes(1);
         await slide();
         expect(api.arm).toHaveBeenCalledTimes(2);

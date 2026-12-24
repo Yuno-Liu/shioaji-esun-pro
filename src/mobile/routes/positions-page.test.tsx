@@ -15,6 +15,7 @@ const m = vi.hoisted(() => {
     }
     return {
         OrderConfirmCancelled,
+        rejection: vi.fn(),
         live: true,
         gate: { state: 'ready', since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null } as {
             state: 'ready' | 'resyncing' | 'stale-data' | 'failed'; since: number; checks: null; staleAcknowledged: boolean; resumeSeq: number; message: string | null;
@@ -121,7 +122,9 @@ vi.mock('../../lib/trading-state', () => ({
     refreshTradingState: m.refreshTradingState,
     useTradingState: () => m.trading,
     getTradingState: () => m.trading,
+    subscribeTradingState: () => () => undefined,
 }));
+vi.mock('../hooks/use-fill-sound', () => ({ rejectionFeedback: m.rejection }));
 vi.mock('../components/route-badge', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../components/route-badge')>()),
     RouteBadge: () => null,
@@ -176,6 +179,7 @@ import { BATCH_STOPPED, batchExitAbortReason, decideBatchConfirm, isBatchExitAct
 import { resetTradingLimitsForTest } from '../hooks/use-trading-limits';
 import { POSITIONS_VIEW_KEY, readPositionsView } from '../lib/positions-view';
 import { addOnBlockReason, addOnPlanFor, batchGateProblem, batchLegs, batchSelectReason, closeBeforeSend, closePlanFor, COMPACT_TEXT, executeClose, POSITIONS_TEXT, PositionsPage, REFRESH_COOLDOWN_MS, reconcileText, yesterdayText, type ClosePlan } from './positions-page';
+import { anyUnsettled, resetUnsettledForTest } from '../lib/unsettled';
 import { beginOrderDispatch, ENV_SWITCH_NOT_SENT, orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
 
 const stockAcc = { account_type: 'S', broker_id: '9A95', account_id: '1234567', person_id: 'A', signed: true, username: '' };
@@ -200,7 +204,7 @@ const tradingLimits = (over: Record<string, number> = {}) => ({
 });
 
 function setPositions(positions: AccountedPosition[], query: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) {
-    m.trading = { positions, queries: { positions: { updatedAt: 1, needsReconcile: false, error: null, reasons: [], ...query } }, ...extra };
+    m.trading = { positions, queries: { positions: { updatedAt: 1, needsReconcile: false, error: null, reasons: [], ...query }, orders: { updatedAt: null } }, ...extra };
 }
 
 let view: ReactTestRenderer | undefined;
@@ -224,6 +228,7 @@ const inRow = (code: string, id: string) => rowOf(code).find(n => n.props['data-
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    resetUnsettledForTest();
     m.live = true;
     m.gate = { state: 'ready', since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null };
     m.accounts = { accounts: [stockAcc, stockAcc2, futAcc], selectedStock: stockAcc, selectedFutures: futAcc };
@@ -847,6 +852,8 @@ describe('平倉', () => {
         expect(m.placeQuickOrder).toHaveBeenCalledTimes(1);
         expect(m.notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'err', title: expect.stringContaining('勿重送') }));
         expect(m.reconcileAfterUnknownOutcome).toHaveBeenCalledTimes(1);
+        expect(anyUnsettled()).toBe(true);
+        expect(m.rejection).toHaveBeenCalledWith(expect.objectContaining({ message: 'timeout' }), txf);
         expect(all('position-close-sheet')).toHaveLength(0);
     });
 
@@ -2113,6 +2120,7 @@ describe('多選市價出清（§7.7、§10 S10）', () => {
         expect(m.placeStockExitByShares).toHaveBeenCalledTimes(1);
         expect(m.placeQuickOrder).not.toHaveBeenCalled();
         expect(m.reconcileAfterUnknownOutcome).toHaveBeenCalledTimes(1);
+        expect(anyUnsettled()).toBe(true);
         expect(all('batch-exit-status').map(textOf)[0]).toBe('結果未知（network）');
         expect(m.notify.mock.calls[0]![0]).toMatchObject({ kind: 'err', title: '結果未知：請到委託頁按『更新』核對，勿重送' });
         expect(all('batch-exit-retry')).toHaveLength(0);

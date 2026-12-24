@@ -13,11 +13,12 @@ import { useTradingState } from '../lib/trading-state';
 import { ensureStream } from '../lib/stream';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
-import { closeCondWizard, useCondLink, useCondVisible, useCondWizardRequest } from './components/cond/cond-link';
+import { closeCondWizard, publishCondWatchFailed, useCondLink, useCondVisible, useCondWizardRequest } from './components/cond/cond-link';
 import { OrderConfirmSheet } from './components/order-confirm-sheet';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from './components/route-error-boundary';
 import { StatusBar } from './components/status-bar';
 import { ToastHost } from './components/toast-host';
+import { UpdatePrompt } from './components/update-prompt';
 import { useFillSound } from './hooks/use-fill-sound';
 import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
@@ -207,9 +208,9 @@ export function countWorkingOrders(trades: readonly Trade[]): number {
     return trades.reduce((n, t) => n + (remainingWorkingOrderQuantity(t) > 0 ? 1 : 0), 0);
 }
 
-/** 分頁的無障礙名稱：未成交筆數、需要處理的條件單與待對帳（「結果未知」的長效提示就地化在委託分頁，設計規格 §6.4） */
-export function tabAriaLabel(label: string, badge: number, reconcile: boolean, cond = 0): string {
-    const base = `${badge > 0 ? `${label}（未成交 ${badge} 筆）` : label}${cond > 0 ? `，條件單 ${cond} 筆需要處理` : ''}`;
+/** 分頁的無障礙名稱：未成交筆數、需要處理的條件單、條件單可能沒有在監看與待對帳（「結果未知」的長效提示就地化在委託分頁，設計規格 §6.4） */
+export function tabAriaLabel(label: string, badge: number, reconcile: boolean, cond = 0, unwatched = false): string {
+    const base = `${badge > 0 ? `${label}（未成交 ${badge} 筆）` : label}${cond > 0 ? `，條件單 ${cond} 筆需要處理` : ''}${unwatched ? '，條件單狀態未知，可能沒有在監看' : ''}`;
     return reconcile ? `${base}，待對帳` : base;
 }
 
@@ -228,7 +229,7 @@ function scrollToTop(target: HTMLElement | null): void {
 function TabBar({ active, currentCode, onReselect }: { active: MobileTab; currentCode: string | null; onReselect: () => void }) {
     const trading = useTradingState();
     const working = countWorkingOrders(trading.trades);
-    const { attention } = useCondLink();
+    const { attention, unwatched: condUnwatched = false } = useCondLink();
     // queries 可能尚未提供（測試替身）：當作不需對帳
     const reconcilePending = !!trading.queries?.orders?.needsReconcile;
     return (
@@ -241,6 +242,7 @@ function TabBar({ active, currentCode, onReselect }: { active: MobileTab; curren
                 const cond = tab === 'orders' ? attention : 0;
                 const badge = tab === 'orders' ? working + cond : 0;
                 const reconcile = tab === 'orders' && reconcilePending;
+                const unwatched = tab === 'orders' && condUnwatched;
                 const current = active === tab;
                 return (
                     <a
@@ -248,7 +250,7 @@ function TabBar({ active, currentCode, onReselect }: { active: MobileTab; curren
                         href={formatRoute(route)}
                         className={layout.tab}
                         aria-current={current ? 'page' : undefined}
-                        aria-label={tabAriaLabel(label, badge - cond, reconcile, cond)}
+                        aria-label={tabAriaLabel(label, badge - cond, reconcile, cond, unwatched)}
                         data-testid={`tab-${tab}`}
                         onClick={e => {
                             // 點擊立即切換（瀏覽器改 hash）、無轉場；再點目前分頁則捲回頂端
@@ -261,6 +263,7 @@ function TabBar({ active, currentCode, onReselect }: { active: MobileTab; curren
                             <Icon size={24} strokeWidth={current ? 2.25 : 1.75} aria-hidden='true' focusable='false' />
                             {badge > 0 && <span className={layout.tabBadge} aria-hidden='true' data-testid='tab-badge'>{badge > 99 ? '99+' : badge}</span>}
                             {reconcile && <span className={layout.tabDot[badge > 0 ? 'withBadge' : 'alone']} aria-hidden='true' data-testid='tab-reconcile-dot' />}
+                            {unwatched && <span className={layout.tabUnwatched} aria-hidden='true' data-testid='tab-cond-unwatched'>?</span>}
                         </span>
                         <span>{label}</span>
                     </a>
@@ -287,13 +290,29 @@ function RiskPnlFeed() {
     return null;
 }
 
-/** 條件單待處理數字：連上過條件單伺服器才載入並啟動（沒有部署時不載入、不多發請求）；首屏完成後才開始 */
+/**
+ * 條件單待處理數字：連上過條件單伺服器才載入並啟動（沒有部署時不載入、不多發請求）；首屏完成後才開始。
+ * 模組載入失敗時標示狀態未知（不可看起來像一切正常），下次回到前景再試。
+ */
 function CondWatch() {
     const visible = useCondVisible();
     useEffect(() => {
         if (!visible) return undefined;
-        const timer = setTimeout(() => { void loadCondWatch().then(m => m.startCondWatch()).catch(() => undefined); }, PREFETCH_DELAY_MS);
-        return () => clearTimeout(timer);
+        let failed = false;
+        const load = () => {
+            failed = false;
+            void loadCondWatch().then(m => m.startCondWatch()).catch(() => {
+                failed = true;
+                publishCondWatchFailed();
+            });
+        };
+        const onVisibility = () => { if (failed && document.visibilityState === 'visible') load(); };
+        const timer = setTimeout(load, PREFETCH_DELAY_MS);
+        if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+            clearTimeout(timer);
+            if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
+        };
     }, [visible]);
     return null;
 }
@@ -394,7 +413,9 @@ export function MobileShell() {
                             <div ref={topSlotRef} className={layout.topSlot} data-testid='shell-top-slot' />
                         </div>
                         <div className={layout.bottomStack} data-testid='shell-bottom-stack' {...background}>
-                            <div ref={accessoryRef} className={layout.accessorySlot} data-testid='shell-accessory-slot' />
+                            <div ref={accessoryRef} className={layout.accessorySlot} data-testid='shell-accessory-slot'>
+                                <UpdatePrompt />
+                            </div>
                             <TabBar active={route.name} currentCode={ui.currentCode} onReselect={onReselect} />
                         </div>
                         <ToastHost />

@@ -10,7 +10,7 @@ import { useSyncExternalStore } from 'react';
 export const MOBILE_DEVICE_SETTINGS_KEY = 'sj-mobile-device-v1';
 
 export interface MobileDeviceSettings {
-    /** 成交時短震（只有支援 navigator.vibrate 的瀏覽器有效；iOS Safari 不支援） */
+    /** 成交時短震、委託被拒或失敗時連震（只有支援 navigator.vibrate 的瀏覽器有效；iOS Safari 不支援） */
     vibrate: boolean;
     /** 螢幕常亮（Wake Lock API；頁面可見時才持有） */
     wakeLock: boolean;
@@ -28,6 +28,8 @@ export const DEFAULT_MOBILE_DEVICE_SETTINGS: Readonly<MobileDeviceSettings> = Ob
 
 /** 成交短震的長度（毫秒） */
 export const FILL_VIBRATE_MS = 20;
+/** 委託被拒或失敗：震、停、震（毫秒），和成交的一下短震分得出來 */
+export const ORDER_FAILURE_VIBRATE: readonly number[] = [80, 80, 80];
 
 export function sanitizeMobileDeviceSettings(v: unknown): MobileDeviceSettings {
     const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
@@ -107,15 +109,20 @@ export function wakeLockSupported(n: NavLike = nav()): boolean {
 }
 
 /**
- * 成交短震：設定開啟且瀏覽器支援才震；部分瀏覽器在沒有使用者手勢時會丟例外，一律忽略。
+ * 依「震動」設定震動：設定開啟且瀏覽器支援才震；部分瀏覽器在沒有使用者手勢時會丟例外，一律忽略。
  * 回傳是否有呼叫 navigator.vibrate。
  */
-export function vibrateOnFill(n: NavLike = nav()): boolean {
+function vibrate(pattern: number | readonly number[], n: NavLike): boolean {
     if (!getMobileDeviceSettings().vibrate || !vibrationSupported(n)) return false;
     try {
-        (n as { vibrate: (ms: number) => boolean }).vibrate(FILL_VIBRATE_MS);
+        (n as { vibrate: (p: number | readonly number[]) => boolean }).vibrate(pattern);
         return true;
     } catch {
         return false;
     }
 }
+
+/** 成交短震 */
+export const vibrateOnFill = (n: NavLike = nav()): boolean => vibrate(FILL_VIBRATE_MS, n);
+/** 委託被拒或失敗的震動 */
+export const vibrateOnOrderFailure = (n: NavLike = nav()): boolean => vibrate(ORDER_FAILURE_VIBRATE, n);

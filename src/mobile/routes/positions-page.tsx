@@ -120,6 +120,8 @@ import { readPositionsView, writePositionsView, type PositionsView } from '../li
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { assertResumeReady, getResumeGate, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { assertNoEnvSwitch, beginOrderDispatch, orderDispatchInFlight, useTradingActivity } from '../lib/trading-activity';
+import { holdUntilOrdersRead } from '../lib/unsettled';
+import { rejectionFeedback } from '../hooks/use-fill-sound';
 import * as controls from '../styles/controls.css';
 import { srOnly } from '../styles/primitives.css';
 import * as styles from '../styles/positions.css';
@@ -1313,6 +1315,7 @@ export function PositionsPage() {
             notify({ kind: 'ok', title: POSITIONS_TEXT.closeSent, body: `${code} 市價${closeActionText(plan)} ${secretMoney(qty)}` });
             if (mounted.current) setCloseKey(null);
         } catch (err) {
+            rejectionFeedback(err, plan.contract);
             const outcome = classifyTicketOutcome(err);
             if (outcome === 'cancelled') {
                 if (mounted.current) setCloseFeedback({ kind: 'cancelled', text: POSITIONS_TEXT.cancelled });
@@ -1321,6 +1324,7 @@ export function PositionsPage() {
             } else {
                 // 結果未知：不自動重送、不提供重送鍵；關閉面板並觸發對帳
                 notify({ kind: 'err', title: OUTCOME_UNKNOWN_TITLE, body: `${code} 平倉：${errorText(err)}` });
+                holdUntilOrdersRead();
                 reconcileAfterUnknownOutcome();
                 if (mounted.current) setCloseKey(null);
             }
@@ -1500,6 +1504,7 @@ export function PositionsPage() {
         } catch (err) {
             // 執行器本身出錯（不應發生）：還沒處理的列標未送出；送出中的列結果未知並觸發對帳
             notify({ kind: 'err', title: POSITIONS_TEXT.batchFailed, body: errorText(err) });
+            holdUntilOrdersRead();
             reconcileAfterUnknownOutcome();
             if (mounted.current) {
                 setBatch(b => b && {

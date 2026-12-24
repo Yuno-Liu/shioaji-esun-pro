@@ -572,7 +572,7 @@ export async function placeStockExitByShares(
                 throw new Error((e as { mutationNotStarted?: boolean } | null)?.mutationNotStarted
                     // mutationNotStarted 也包含券商立即回 Failed（已送達但未成立）
                     ? `整張分單已送出，零股分單未成立（未送出或被券商拒絕）：${msg}`
-                    : `整張分單已送出，零股分單結果未知，請核對委託，勿直接重送：${msg}`);
+                    : `整張分單已送出，零股分單結果未知，請核對委託，勿直接重送：${msg}`, { cause: e });
             }
             throw e;
         }
