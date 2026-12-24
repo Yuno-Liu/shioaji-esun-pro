@@ -297,6 +297,21 @@ describe('2 庫存讀取很慢', () => {
         expect(placed()).toEqual([]);
     });
 
+    it('較早開始的庫存讀取晚回來：不會取消「突然變 0」的待確認', async () => {
+        await start();
+        const plan = await rig.arm(input());
+        await rig.trade('2330', 1_000);
+        await run(5_000);
+        const now = rig.clock.now();
+        const rows = structuredClone(rig.sidecar.positions) as never;
+        rig.sidecar.hold(POSITIONS);
+        rig.engine['applyPositions'](plan.env, now, new Map([[plan.account.key, []]]), false);
+        rig.engine['applyPositions'](plan.env, now - 1_000, new Map([[plan.account.key, rows]]), false);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(8_000);
+        expect(placed()).toEqual([]);
+    });
+
     it('回報後的清單剛讀失敗：送出前照樣重讀', async () => {
         await start();
         await rig.arm(input({ quantity: 5 }));

@@ -157,6 +157,8 @@ export class Engine {
     private positionsAt = -Infinity;
     private positionsLater: Promise<void> | null = null;
     private readonly held = new Map<string, number>();
+    /** 每個部位最近一次讀到的內容是何時開始讀的 */
+    private readonly seenAt = new Map<string, number>();
     /** 突然變成 0、還沒確認的部位，與第一次讀到 0 的時間 */
     private readonly doubtful = new Map<string, number>();
     /** 還沒反映在庫存裡的成交回報：`帳戶|商品|買賣` 與時間 */
@@ -512,6 +514,9 @@ export class Engine {
     /** 上一份大於 0、這次突然是 0 而且沒有成交回報：可能只是短暫漏列，再讀一次仍是 0 才相信 */
     private believable({ position, quantity }: PositionSnapshot, startedAt: number): boolean {
         const id = keyOf(position);
+        // 較早開始、較晚回來的：不可蓋掉較新的內容，也不可取消待確認
+        if (startedAt < (this.seenAt.get(id) ?? -Infinity)) return false;
+        this.seenAt.set(id, startedAt);
         const before = this.held.get(id) ?? 0;
         if (quantity === 0 && before > 0) {
             const first = this.doubtful.get(id);
