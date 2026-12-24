@@ -58,6 +58,10 @@ const m = vi.hoisted(() => {
 });
 
 vi.mock('../../lib/risk', () => ({
+    getDailyPnl: () => 0,
+    getDailyPnlKnown: () => false,
+    dailyLossLimitReached: () => false,
+    subscribeRiskSettings: () => () => undefined,
     useRiskSettings: () => useSyncExternalStore(
         (l: () => void) => { m.riskListeners.add(l); return () => { m.riskListeners.delete(l); }; },
         () => m.risk,

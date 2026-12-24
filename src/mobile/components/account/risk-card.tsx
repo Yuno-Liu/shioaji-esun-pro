@@ -5,6 +5,7 @@
 // 在手機啟動時設為開啟並維持（同一瀏覽器開啟的桌面網頁版也會因此開啟）。
 // 鎖定同樣存在這個瀏覽器的 sj-pro-risk：同一瀏覽器的桌面網頁版也會套用，不跨裝置（§10.6）。
 // 鎖單時伺服器條件單會一併暫停（cond/client/risk-lease.ts），這裡顯示結果；解鎖不會自動恢復。
+// 上限下方顯示現在計入的損益、還剩多少與沒有計入的項目（risk-loss-now.tsx；公式不在這裡改）。
 // 當日虧損上限只擋新單、平倉照常，所以不會暫停伺服器條件單（全部暫停會連停損一起停）。
 
 import { Lock, LockOpen } from 'lucide-react';
@@ -18,6 +19,7 @@ import { SlideToConfirm } from '../slide-to-confirm';
 import * as controls from '../../styles/controls.css';
 import * as styles from '../../styles/account.css';
 import { Card, Switch } from './account-ui';
+import { RiskLossNow } from './risk-loss-now';
 
 function parseLimit(raw: string): number | null {
     const s = raw.trim().replace(/,/g, '');
@@ -152,6 +154,7 @@ export function RiskCard() {
                 onCommit={v => setRiskSettings({ maxDailyLoss: v })}
                 testId='risk-max-loss'
             />
+            <RiskLossNow />
             <div className={styles.settingRow} data-testid='risk-manual-confirm'>
                 <span className={styles.settingLabel}>
                     <span>手動下單確認 <span className={styles.lockedOnBadge}><Lock size={12} aria-hidden='true' /> 鎖定開啟</span></span>
