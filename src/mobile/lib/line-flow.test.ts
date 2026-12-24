@@ -16,6 +16,7 @@ vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.listeners.add(fn); return () => { m.listeners.delete(fn); }; },
 }));
 
+import { noteAllFeedsBroken, noteFeedReplayed, setQuoteFeed } from '../../lib/book-continuity';
 import {
     addFlowTick,
     aggregateHistory,
@@ -31,9 +32,11 @@ import {
     newFlowAgg,
     resetLineFlowForTest,
     retainLineFlow,
+    retainVolumeProfile,
     takeAfterJoin,
     tickSecondsOfDay,
 } from './line-flow';
+import ticks2330 from './__fixtures__/ticks-2330-20261224.json';
 import { defaultLineIndicatorSettings, LINE_FLOW_THRESHOLDS, sanitizeLineIndicatorSettings, thresholdIndex, thresholdLabel } from './line-indicators';
 
 const DAY = dayStartUtc('20261105');
@@ -307,6 +310,187 @@ describe('line-flow 快取與即時累加', () => {
             m.used = false;
             vi.useRealTimers();
         }
+    });
+});
+
+// 真實資料：2330，2026-12-24（同價同內外盤的連續成交合併成一筆；開盤、收盤、盤後定價三筆原樣），全天 13,537 張
+const real = (): HistoryTicks => ({
+    datetime: ticks2330.rows.map(r => `${ticks2330.date}T${r[0]}`),
+    close: ticks2330.rows.map(r => Number(r[1])),
+    volume: ticks2330.rows.map(r => Number(r[2])),
+    tick_type: ticks2330.rows.map(r => Number(r[3])),
+    bid_price: [], bid_volume: [], ask_price: [], ask_volume: [],
+});
+
+describe('分價（VolumeProfile）', () => {
+    it('真實資料：每個價位加起來等於當日總量 13,537 張；開盤、收盤集合競價與盤後定價只算進總量', () => {
+        const { profile, agg } = aggregateHistory(real(), dayStartUtc('20261224'));
+        expect(profile.total).toBe(13_537);
+        expect([...profile.prices.values()].reduce((a, p) => a + p.total, 0)).toBe(13_537);
+        expect(profile.prices.size).toBe(10);
+        // 不分內外＝開盤 1,125＋收盤 1,664＋盤後定價 25
+        expect(profile.total - profile.outer - profile.inner).toBe(1125 + 1664 + 25);
+        expect(profile.prices.get(2120)).toEqual({ price: 2120, total: 3990, outer: 1404, inner: 897 });
+        expect(profile.prices.get(2100)!.total).toBe(1954);
+        expect(profile.lastSod).toBe(14.5 * 3600);
+        expect(profile.lastPrice).toBe(2120);
+        // 內外盤和走勢副圖同一個判斷
+        const v = flowView(agg, T500);
+        expect([v.totalBuy, v.totalSell]).toEqual([profile.outer, profile.inner]);
+    });
+
+    it('tick_type 0 只算總量；量或價格不是正數、認不得時間、日期不是那一天的不計', () => {
+        const h = hist([['09:00:05', 100, 5, 1], ['09:10:00', 100, 2, 0], ['09:11:00', 100, 0, 1], ['09:12:00', 0, 3, 1], ['bad', 100, 7, 1], ['09:13:00', 101, 4, 2]]);
+        h.datetime.push('2026-11-04 13:30:00');
+        h.close.push(99);
+        h.volume.push(50);
+        h.tick_type.push(1);
+        const { profile } = aggregateHistory(h, DAY);
+        expect(profile).toMatchObject({ total: 11, outer: 0, inner: 4, amount: 100 * 7 + 101 * 4, lastPrice: 101 });
+        expect([...profile.prices.keys()]).toEqual([100, 101]);
+    });
+});
+
+const feed = (state: 'opening' | 'open' | 'closed', code = '2330') => setQuoteFeed({ code } as never, 'Tick', false, state);
+
+describe('分價與走勢副圖共用一次下載', () => {
+    beforeEach(() => feed('open'));
+    let now = Date.UTC(2026, 10, 5, 2, 0, 0);
+    beforeEach(() => {
+        resetLineFlowForTest();
+        m.fetch.mockReset().mockResolvedValue(hist([['09:00:05', 100, 10, 1], ['09:01:00', 100, 5, 1]]));
+        m.listeners.clear();
+        now = Date.UTC(2026, 10, 5, 2, 0, 0);
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+    });
+    afterEach(() => {
+        vi.restoreAllMocks();
+        resetLineFlowForTest();
+    });
+
+    it.each(['副圖先開', '分價先開'])('%s：只送一次請求，兩邊都有資料；全部關掉再開也不再送', async first => {
+        const open = [() => retainLineFlow(contract, '2026-11-05', () => undefined), () => retainVolumeProfile(contract, '2026-11-05', () => undefined)];
+        if (first === '分價先開') open.reverse();
+        const a = open[0]!();
+        const b = open[1]!();
+        await flush();
+        expect(a.get().status).toBe('ready');
+        expect(b.get().status).toBe('ready');
+        a.release();
+        b.release();
+        now += 600_000;
+        for (const fn of open) fn().release();
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('即時成交接在歷史之後，不重複；收盤集合競價只通知分價，副圖不重畫也不改變', async () => {
+        const onFlow = vi.fn();
+        const onProfile = vi.fn();
+        const flow = retainLineFlow(contract, '2026-11-05', onFlow);
+        const profile = retainVolumeProfile(contract, '2026-11-05', onProfile);
+        emit(live('09:01:00', 100, 5, 1, 15)); // 已在歷史裡
+        emit(live('09:01:10', 101, 3, 2, 18));
+        await flush();
+        expect(profile.get().profile).toMatchObject({ total: 18, outer: 5, inner: 3 });
+        expect(profile.get()).toMatchObject({ liveTotal: 18, busy: false });
+        onFlow.mockClear();
+        onProfile.mockClear();
+        emit(live('13:30:00', 102, 40, 1, 58));
+        emit(live('13:30:00', 102, 9, 1, 58, { simtrade: true }));
+        emit(live('13:30:00', 102, 9, 1, 58, { intraday_odd: true }));
+        expect(onProfile).toHaveBeenCalledTimes(1);
+        expect(onFlow).not.toHaveBeenCalled();
+        expect(profile.get().profile).toMatchObject({ total: 58, outer: 5, inner: 3, lastPrice: 102 });
+        expect(profile.get().liveTotal).toBe(58);
+        expect(flowView(flow.get().agg, T500)).toMatchObject({ totalBuy: 5, totalSell: 3 });
+        emit(live('13:24:00', 101, 1, 1, 58));
+        expect(onFlow).toHaveBeenCalledTimes(1);
+    });
+
+    it('重新讀取：剛讀過回傳還要等多久，不送；時間到才送，期間保留資料；失敗標出來', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        expect(h.reload()).toBe(0); // 正在讀，不另外送
+        await flush();
+        now += 10_000;
+        expect(h.reload()).toBe(FLOW_RETRY_MIN_MS - 10_000);
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        now += FLOW_RETRY_MIN_MS;
+        m.fetch.mockRejectedValueOnce(new Error('timeout'));
+        expect(h.reload()).toBe(0);
+        expect(h.get()).toMatchObject({ status: 'ready', busy: true, profile: { total: 15 } });
+        await flush();
+        expect(h.get()).toMatchObject({ status: 'ready', busy: false, reloadFailed: true, profile: { total: 15 } });
+        now += FLOW_RETRY_MIN_MS;
+        h.reload();
+        await flush();
+        expect(h.get().reloadFailed).toBe(false);
+        expect(m.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('離開期間訂閱中斷過：分價再開時重抓一次；副圖自己再開照舊不重抓；當日結束後才下載的不再重抓', async () => {
+        const day = '2026-11-05';
+        const h = retainVolumeProfile(contract, day, () => undefined);
+        await flush();
+        expect(h.get()).toMatchObject({ complete: true, dayDone: false });
+        h.release();
+        feed('closed');
+        now = Date.UTC(2026, 10, 5, 12, 0, 0); // 台北 20:00
+        feed('open');
+        retainLineFlow(contract, day, () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        const again = retainVolumeProfile(contract, day, () => undefined);
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        expect(again.get().complete).toBe(false); // 換上新的之前，手上的不算完整
+        await flush();
+        expect(again.get()).toMatchObject({ complete: true, dayDone: true });
+        again.release();
+        feed('closed');
+        now += 600_000;
+        retainVolumeProfile(contract, day, () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('開著時斷線：還沒重新訂閱成功前不算接回來也不重抓；接回來時距上次下載夠久才重抓一次，別檔的訂閱變動不觸發', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        await flush();
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        noteAllFeedsBroken();
+        expect(h.get()).toMatchObject({ complete: false, feed: null });
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        m.fetch.mockRejectedValue(new Error('timeout'));
+        noteFeedReplayed({ code: '2330', quote_type: 'Tick' });
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        await flush();
+        expect(h.get()).toMatchObject({ complete: false, reloadFailed: true });
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        feed('open', '2317');
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        h.release();
+    });
+
+    it('中斷後下一筆成交的累計量等於加總：證實沒有漏，不用重抓', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        await flush();
+        emit(live('09:59:00', 100, 1, 1, 16));
+        feed('closed');
+        feed('open');
+        expect(h.get()).toMatchObject({ liveTotal: 16, liveSure: false, complete: false });
+        emit(live('10:00:30', 100, 2, 1, 18));
+        expect(h.get()).toMatchObject({ liveTotal: 18, liveSure: true, complete: true, profile: { total: 18 } });
+        h.release();
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        retainVolumeProfile(contract, '2026-11-05', () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('總量對不上：距上次下載夠久才馬上重抓，否則下次開啟時', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        await flush();
+        h.missing();
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        h.missing();
+        expect(m.fetch).toHaveBeenCalledTimes(2);
     });
 });
 

@@ -70,6 +70,11 @@ vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts })
 vi.mock('../../lib/us/us-indices', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/us/us-indices')>()), ensureUsIndices: async () => undefined }));
 vi.mock('../components/trade-chart', () => ({ TradeChart: (props: unknown) => { m.chartProps.push(props); return null; } }));
 vi.mock('../components/tick-list', () => ({ TickList: (props: { code: string; active?: boolean }) => { m.tickListProps.push(props); return null; } }));
+// 「分價」（延遲載入）：以替身取代，不下載逐筆（內容另見 components/volume-profile.test.tsx）
+vi.mock('../components/load-volume-profile', async () => {
+    const { createElement: h } = await import('react');
+    return { loadVolumeProfile: async () => ({ VolumeProfile: (props: { code: string; active: boolean }) => h('div', { 'data-testid': 'profile-stub' }, `${props.code} ${props.active}`) }) };
+});
 // 「公司」分頁（延遲載入）：以替身取代，不讀 shioaji-data（內容與 S1 另見 components/company/company-tab.test.tsx）
 vi.mock('../components/company/load-company-tab', async () => {
     const { createElement: h } = await import('react');
@@ -141,6 +146,7 @@ import * as segmentedStyles from '../ui/segmented.css';
 import * as tradeInfoStyles from '../styles/trade-info.css';
 import { card as groupedCard } from '../ui/grouped.css';
 import { ShellSlot, ShellSlotsContext } from '../ui/shell-slots';
+import { resetTicksViewForTest } from '../components/ticks-panel';
 import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
 import { dayTradeText, deliveryMonthText, listsWithContract, positionSummaries, watchStarBlocked, watchStarLabel, scrolledPast, sessionText, statKeys, summaryUsesStockUnits, TradePage, workingOrderCount } from './trade-page';
 
@@ -165,6 +171,7 @@ const text = (n: { children?: unknown }): string =>
     ((n.children ?? []) as unknown[]).map(k => (typeof k === 'string' ? k : text(k as { children?: unknown }))).join('');
 
 beforeEach(() => {
+    resetTicksViewForTest();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.useQuote.mockReset().mockReturnValue({ tick: { code: '2330', close: '1085', price_chg: '15', pct_chg: '1.4', total_volume: 23456 } });
     m.useContract.mockReset().mockReturnValue(stock);
@@ -522,14 +529,18 @@ describe('TradePage B3b', () => {
         });
         await render();
         // 先點「五檔」相關按鈕，再切到明細（明細列表已 mock）、再切到公司（公司分頁以替身取代），各自再點一輪（含買賣鍵）
-        const clickAll = async () => {
-            for (const b of buttons().filter(n => !n.props.disabled)) {
+        const clickAll = async (...skip: string[]) => {
+            for (const b of buttons().filter(n => !n.props.disabled && !skip.includes(text(n)))) {
                 if (text(b) === '明細' || text(b) === '公司') continue;
                 await act(async () => { b.props.onClick?.(); });
             }
         };
         await clickAll();
         await act(async () => { btn('明細').props.onClick(); });
+        // 明細內的［分價］也點（內容以替身取代）；切回五檔會收掉這兩顆鍵，最後才點
+        await clickAll('五檔');
+        expect(view!.root.findAllByProps({ 'data-testid': 'profile-stub' })).toHaveLength(1);
+        await act(async () => { btn('五檔').props.onClick(); });
         await clickAll();
         await act(async () => { btn('公司').props.onClick(); });
         expect(view!.root.findAllByProps({ 'data-testid': 'company-stub' })).toHaveLength(1);
@@ -605,6 +616,20 @@ describe('TradePage B3b', () => {
             await act(async () => { btn(i % 2 ? '公司' : '五檔').props.onClick(); });
             expect(m.tickListProps.at(-1)!.active).toBe(false);
         }
+    });
+
+    it('明細分頁內切換分價：不增加分頁；切到其他分頁時分價隱藏，逐筆明細不顯示', async () => {
+        await render();
+        expect(view!.root.findAllByProps({ 'data-testid': 'ticks-view-profile' })).toHaveLength(0);
+        await act(async () => { btn('明細').props.onClick(); });
+        await act(async () => { btn('分價').props.onClick(); });
+        expect(view!.root.findAll(n => n.type === 'div' && n.props.role === 'tablist')).toHaveLength(1);
+        expect(m.tickListProps.at(-1)!.active).toBe(false);
+        expect(text(byId('profile-stub'))).toBe('2330 true');
+        await act(async () => { btn('五檔').props.onClick(); });
+        expect(text(byId('profile-stub'))).toBe('2330 false');
+        expect(m.tickListProps.at(-1)!.active).toBe(false);
+        expect(m.openTicket).not.toHaveBeenCalled();
     });
 
     it('交易鍵列經 ShellSlot bottom：inline 時原地渲染（文字與 testid 不變）；殼層目標未掛上時不落回捲動內容', async () => {
