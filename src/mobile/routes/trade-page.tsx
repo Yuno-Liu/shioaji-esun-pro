@@ -4,6 +4,7 @@
 // │       統計格（股票）開 高 均 總／參 低 單 額（期權無「額」；顏色相對參考價）
 // │       漲跌停價・非「可當沖」的當沖狀態（股票）或到期月份（選擇權）・時段（期權）
 // │       期貨：名稱後接實際交割月份與到期日「202612 · 12/16 到期」（lib/futures-title；連續月看實際合約），資訊列不再重複到期月份
+// │       這一列右側的小鍵（components/derivs/deriv-entry）：股票有股期或權證時［股期・權證］開面板（延遲載入）；股期、權證、指數期貨是［標的］
 // │       當沖資訊列（components/trade-info）：可當沖／先賣・漲跌停狀態・振幅小條・量比・處置 → 唯讀「籌碼與當沖」面板（延遲載入）
 // ├ 週期列（components/chart-period-row；預設［走勢］［1分］［5分］［15分］［60分］［日］，圖表工具列「週期」可改）＋交易圖表（委託線、成本線、漲跌停、參考價）
 // ├ 五檔／明細／公司 Segmented（tabs）＋同列右側［整股｜盤中零股］（股票；明細、公司分頁時隱藏但保留狀態、窄螢幕換行）
@@ -55,6 +56,7 @@ import { ChartPeriodRow } from '../components/chart-period-row';
 import { tradableContract } from '../components/quote-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
 import { CondTradeEntry } from '../components/cond/cond-entry';
+import { DerivEntry, DerivSheetHost } from '../components/derivs/deriv-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import {
     FullscreenPlaceholder,
@@ -90,6 +92,7 @@ import { positionKey } from '../lib/position-close';
 import { positionQtyText } from '../lib/position-text';
 import { recordRecentCode } from '../lib/recent-codes';
 import { usePunishedCodes, usePunishedListLoaded } from '../lib/regulatory-punish';
+import { primeKnownWarrant } from '../lib/stock-derivs';
 import { moveSymbolList } from '../lib/symbol-list';
 import { orderLists } from '../lib/watch-list-order';
 import { useOptionalMobileWatchlist } from '../lib/watchlist-context';
@@ -485,6 +488,7 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
     const changeAbs = chg && contract && price !== null ? changeAbsText(contract, price, chg.change) : null;
     const changeText = chg ? `${arrow}${changeAbs ?? (contract ? formatQuotePrice(contract, Math.abs(chg.change)) : Math.abs(chg.change))}` : null;
     const pctText = chg && chg.pct !== null ? ` (${chg.pct > 0 ? '+' : ''}${chg.pct.toFixed(2)}%)` : null;
+    const stockInfo = isStock && ((!noLimits && (contract.limit_up > 0 || contract.limit_down > 0)) || !!dayTrade);
     const title = `${code}${contract?.name ? ` ${contract.name}` : ''}`;
     const switchLabel = `切換商品，目前 ${title}`;
 
@@ -579,19 +583,23 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
                 </ShellSlot>
             )}
             {contract && <StatsGrid contract={contract} stats={stats} />}
-            {contract && isStock && ((!noLimits && (contract.limit_up > 0 || contract.limit_down > 0)) || dayTrade) && (
+            {contract && stockInfo && (
                 <div className={styles.infoRow} data-testid='trade-info'>
                     {!noLimits && contract.limit_up > 0 && <span className={styles.infoUp}>漲停 {fmt(contract.limit_up)}</span>}
                     {!noLimits && contract.limit_down > 0 && <span className={styles.infoDown}>跌停 {fmt(contract.limit_down)}</span>}
                     {dayTrade && <span>{dayTrade}</span>}
+                    <DerivEntry contract={contract} />
                 </div>
             )}
             {contract && isFop && (
                 <div className={styles.infoRow} data-testid='trade-info'>
                     {delivery && <span>到期 {delivery}</span>}
                     <span>{sessionText(contract.security_type, nowWallClockUtc())}</span>
+                    <DerivEntry contract={contract} />
                 </div>
             )}
+            {/* 權證等沒有上面那一列的商品 */}
+            {contract && !stockInfo && !isFop && <div className={styles.infoRow}><DerivEntry contract={contract} /></div>}
             {/* 當沖資訊列：一般文件流、在統計格與漲跌停列之下；點擊只開唯讀說明面板（S1） */}
             {contract && info && (
                 <TradeInfoStrip
@@ -710,6 +718,8 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
     useEffect(() => {
         let active = true;
         setLoadError(false);
+        // 從權證清單來的（含上一檔／下一檔）：只憑代碼查不到名稱與標的，先放入清單的資料
+        primeKnownWarrant(code);
         ensureContract(code).catch(() => { if (active) setLoadError(true); });
         return () => { active = false; };
     }, [code, retry]);
@@ -856,6 +866,7 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
 
             <TradePositionSummary orderable={orderable} sym={sym} isStock={isStock} />
             <CondTradeEntry contract={contract} />
+            {contract && <DerivSheetHost contract={contract} />}
 
             {infoMounted && contract && (
                 <ModuleErrorBoundary

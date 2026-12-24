@@ -340,6 +340,22 @@ describe('TradePage', () => {
         expect(view!.root.findAllByProps({ 'data-testid': 'trade-daytrade' })).toHaveLength(0);
     });
 
+    it('股期的時段列右側有標的；權證沒有那一列時自成一列；從哪裡來都不開下單面板', async () => {
+        const chip = () => view!.root.findAll(n => n.type === 'button' && n.props['data-testid'] === 'trade-underlying');
+        const future = { ...stock, code: 'CDFA7', security_type: 'FUT', exchange: 'TAIFEX', name: '台積電期貨', underlying_kind: 'S', underlying_code: '2330', delivery_month: '202701', limit_up: 0, limit_down: 0 } as ContractInfo;
+        m.useContract.mockImplementation((code: string) => (code === '2330' ? stock : future));
+        await render('CDFA7');
+        expect(text(byId('trade-info'))).toContain('標的 2330 台積電');
+        await act(async () => { chip()[0]!.props.onClick(); });
+        expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: '2330' });
+        await act(async () => view?.unmount());
+        const warrant = { ...stock, code: '030157', security_type: 'WRT', name: '台積電永豐64購16', underlying_code: '2330', limit_up: 0, limit_down: 0, day_trade: '' } as unknown as ContractInfo;
+        m.useContract.mockImplementation((code: string) => (code === '2330' ? stock : warrant));
+        await render('030157');
+        expect(chip()).toHaveLength(1);
+        expect(m.openTicket).not.toHaveBeenCalled();
+    });
+
     it('成交價等於漲停／跌停價時顯示標籤，主價改實心 up／down 底（inkStrong）；參考價不判斷', async () => {
         const lastPrice = () => view!.root.findAll(n => typeof n.type === 'string' && typeof n.props.className === 'string' && n.props.className.includes(tradeStyles.lastPrice))[0]!;
         m.useQuote.mockReturnValue({ tick: { code: '2330', close: '1175', price_chg: '105', total_volume: 1 } });
