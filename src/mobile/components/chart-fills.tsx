@@ -12,6 +12,7 @@ import { useChartFills } from '../../hooks/use-chart-fills';
 import { useTradingLive } from '../../hooks/use-stream';
 import { useAccounts } from '../../lib/account-store';
 import { canTrade } from '../../lib/account-tradable';
+import { usePrivacyMoney } from '../../lib/privacy';
 import { currentProtectionEnv } from '../../lib/protection-env';
 import { subscribeServerInfo } from '../../lib/server-info-store';
 import type { SessionKind } from '../../lib/intraday-session';
@@ -45,6 +46,7 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
     const live = useTradingLive();
     const env = useSyncExternalStore(subscribeServerInfo, currentProtectionEnv);
     const { accounts } = useAccounts();
+    const privMoney = usePrivacyMoney();
     const scope = useMemo(() => accounts.filter(a => canTrade(a) && a.account_type === market), [accounts, market]);
     const snapshot = useSyncExternalStore(bars.subscribe, bars.get, bars.get);
     const point = useSyncExternalStore(readout.subscribe, readout.get, readout.get);
@@ -63,7 +65,7 @@ export function ChartFills({ chartRef, seriesRef, bars, readout, contract, marke
     const near = point && view.fills.length > 0
         ? fillsNear(view.fills, point.at, time => chartRef.current?.timeScale().timeToCoordinate(time as UTCTimestamp) ?? null)
         : [];
-    const detail = near.length > 0 ? fillDetail(contract, near) : null;
+    const detail = near.length > 0 ? fillDetail(contract, near, privMoney) : null;
     const confirmed = ready && !view.incomplete;
     const note = !confirmed
         ? `${reconcile || view.incomplete ? '待對帳' : '待確認'}${view.retained ? '（顯示上次確認的標記）' : ''}`

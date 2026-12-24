@@ -89,6 +89,12 @@ describe('DisplayCard transparency', () => {
         expect(m.setThemeSettings).not.toHaveBeenCalled();
     });
 
+    it('「遮蔽金額」的說明寫清楚遮蔽什麼、哪些仍會顯示', async () => {
+        await act(async () => { view = create(createElement(DisplayCard)); });
+        const all = textOf(view!.root);
+        for (const word of ['持股、委託、成交、條件單的數量', '圖表上的委託線', '成交回報通知', '送出前的確認畫面']) expect(all).toContain(word);
+    });
+
     it('existing display controls keep their testIds and still write the theme store', async () => {
         await act(async () => { view = create(createElement(DisplayCard)); });
         for (const id of ['display-mode', 'display-convention', 'display-font', 'display-privacy-money', 'display-privacy-account']) {

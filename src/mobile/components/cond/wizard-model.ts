@@ -393,7 +393,7 @@ export function stepProblems(form: WizardForm, step: Step, ctx: CheckContext): P
             const max = ctx.limits?.lotsPerOrder ?? null;
             if (n === null || !Number.isInteger(n) || n < 1) out.lots = '請輸入 1 以上的整數';
             else if (max !== null && n > max) out.lots = `一次最多 ${fmtInt(max)} 張`;
-            else if (form.side === 'Sell' && ctx.closableLots !== null && n > ctx.closableLots) out.lots = `目前可賣的只有 ${fmtInt(ctx.closableLots)} 張`;
+            else if (form.side === 'Sell' && ctx.closableLots !== null && n > ctx.closableLots) out.lots = '超過目前可賣的張數';
         }
         if (form.priceMode === 'offset') {
             const n = parseNumber(form.ticks);

@@ -6,6 +6,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
+    privMoney: false,
     trades: [] as unknown[],
     meta: new Map<string, unknown>(),
 }));
@@ -28,7 +29,11 @@ vi.mock('../../lib/contracts-cache', () => ({ useContract: () => undefined, ensu
 vi.mock('../../lib/esun/account-details', () => ({
     useEsunOrderMeta: (t: { order: { id: string } } | null) => (t ? h.meta.get(t.order.id) ?? null : null),
 }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
+vi.mock('../../lib/privacy', () => ({
+    usePrivacyMode: () => false,
+    usePrivacyMoney: () => h.privMoney,
+    maskMoney: (t: string, priv: boolean) => (priv ? '•••••' : t),
+}));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('./route-badge', () => ({
     useOrderRoute: (a: { broker_id: string } | null) => (a ? { broker: a.broker_id.startsWith('884') ? '玉山' : '永豐' } : null),
@@ -79,6 +84,7 @@ async function render(tradeId: string | null) {
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.clearAllMocks();
+    h.privMoney = false;
     h.trades = [];
     h.meta.clear();
     resetMobileUiForTest();
@@ -124,6 +130,25 @@ describe('OrderDetailSheet', () => {
         expect(deals[1]).toContain('成交 1,075 × 2 張');
         expect(byTestId('detail-no-deals')).toHaveLength(0);
         expect(byTestId('detail-esun')).toHaveLength(0);
+    });
+
+    it('遮蔽金額：所有數量、訊息裡的數量與進度條的名稱都不外露，價格照常', async () => {
+        h.privMoney = true;
+        h.trades = [trade('o1', {
+            order: { quantity: 97 },
+            status: { status: 'PartFilled', deal_quantity: 43, cancel_quantity: 21, msg: '已成交 43 張', deals: [deal('d1', 1080, 31, 1_700_000_100)] },
+        })];
+        await render('o1');
+        for (const id of ['detail-original', 'detail-filled', 'detail-cancelled', 'detail-remaining']) expect(one(id)).toBe('••••• 張');
+        expect(one('detail-price')).toBe('1,080');
+        expect(one('detail-msg')).toBe('已成交 ••••• 張');
+        expect(one('detail-missing')).toBe('另有 ••••• 張 成交，券商未提供逐筆明細');
+        expect(byTestId('detail-deal').map(text)[0]).toContain('成交 1,080 × ••••• 張');
+        const sheet = byTestId('order-detail-sheet')[0]!;
+        expect(text(sheet)).not.toMatch(/(97|43|21|31|33|12) ?(張|／)/);
+        const labels = sheet.findAll(n => typeof n.props?.['aria-label'] === 'string').map(n => n.props['aria-label'] as string);
+        expect(labels).toContain('成交進度');
+        expect(labels.join('｜')).not.toMatch(/97|43|76/);
     });
 
     it('marks E.SUN aggregate deals, shows missing per-deal quantity and E.SUN metadata', async () => {

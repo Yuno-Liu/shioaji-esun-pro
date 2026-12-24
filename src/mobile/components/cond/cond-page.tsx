@@ -11,6 +11,7 @@ import { useEffect, useState } from 'react';
 import { condApi } from '../../../cond/client/api';
 import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import type { PlanView } from '../../../cond/core/model';
+import { usePrivacyMoney } from '../../../lib/privacy';
 import { useRiskSettings } from '../../../lib/risk';
 import { taipeiClock } from '../../lib/taipei-clock';
 import { EmptyState } from '../../ui/empty-state';
@@ -77,6 +78,7 @@ function ResumeAllSheet({ open, snapshot, onClose, onNote }: { open: boolean; sn
 
 function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; onOpen: (id: string) => void }) {
     const { plan } = view;
+    const privMoney = usePrivacyMoney();
     const conflict = plan.reason === 'browserConflict';
     return (
         <li>
@@ -86,7 +88,7 @@ function PlanRow({ view, now, past, ready, onOpen }: { view: PlanView; now: numb
                     <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)}</span>
                 </span>
                 <span className={s.strong}>{rulesText(plan.rule.all)}</span>
-                <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action)}</span>
+                <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action, privMoney)}</span>
                 {plan.reason && <span className={s.strong} data-testid='cond-plan-reason'>{reasonText(plan.reason)}{conflict ? '。點開處理' : ''}</span>}
                 {plan.alert && <span className={s.strong} data-testid='cond-plan-alert'>{reasonText(plan.alert)}</span>}
                 <span className={s.sub}>{validityText(plan.validity, now)}</span>

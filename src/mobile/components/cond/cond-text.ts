@@ -7,6 +7,7 @@ import {
     type Action, type ContractRef, type Leaf, type LeafResult, type OrderRow, type Plan, type PlanStatus, type PlanView,
     type ReasonCode, type ResolvedOrder, type SendIntent, type Validity,
 } from '../../../cond/core/model';
+import { maskMoney } from '../../../lib/privacy';
 import { fmtInt, formatNumber } from '../../lib/num-format';
 import { taipeiClock } from '../../lib/taipei-clock';
 
@@ -107,6 +108,9 @@ export function leafStateText(r: LeafResult | undefined): string {
 }
 
 // ---- 動作、委託 ----
+// mask：遮蔽金額時數量改成遮罩；只有清單與詳細會傳，預覽與確認不傳。
+
+const qtyText = (n: number, mask: boolean) => maskMoney(fmtInt(n), mask);
 
 export function actionPriceText(a: Pick<Action, 'price' | 'side'>): string {
     const p = a.price;
@@ -121,15 +125,15 @@ export function actionPriceText(a: Pick<Action, 'price' | 'side'>): string {
         }
     }
 }
-export const quantityText = (a: Pick<Action, 'quantity' | 'lot'>): string =>
-    (a.quantity === 'allClosable' ? '全部可賣的張數' : `${fmtInt(a.quantity)} ${a.lot === 'Common' ? '張' : a.lot === 'IntradayOdd' ? '股' : '口'}`);
-export const sideQuantityText = (a: Action): string => `${sideWord(a.side)}${a.quantity === 'allClosable' ? '' : ' '}${quantityText(a)}`;
-export const actionText = (a: Action): string => `${sideQuantityText(a)}・${actionPriceText(a)}`;
+export const quantityText = (a: Pick<Action, 'quantity' | 'lot'>, mask = false): string =>
+    (a.quantity === 'allClosable' ? '全部可賣的張數' : `${qtyText(a.quantity, mask)} ${a.lot === 'Common' ? '張' : a.lot === 'IntradayOdd' ? '股' : '口'}`);
+export const sideQuantityText = (a: Action, mask = false): string => `${sideWord(a.side)}${a.quantity === 'allClosable' ? '' : ' '}${quantityText(a, mask)}`;
+export const actionText = (a: Action, mask = false): string => `${sideQuantityText(a, mask)}・${actionPriceText(a)}`;
 
 const TIF_TEXT = { ROD: '當天有效', IOC: '沒成交的部分立即取消', FOK: '不能全部成交就取消' } as const;
-export function orderText(o: ResolvedOrder): string {
+export function orderText(o: ResolvedOrder, mask = false): string {
     const unit = o.lot === 'Common' ? '張' : o.lot === 'IntradayOdd' ? '股' : '口';
-    return `${sideWord(o.side)} ${nameOf(o.contract)} ${fmtInt(o.quantity)} ${unit}・${o.priceType === 'MKT' ? '市價' : `限價 ${priceText(o.price)} 元`}・${TIF_TEXT[o.tif]}`;
+    return `${sideWord(o.side)} ${nameOf(o.contract)} ${qtyText(o.quantity, mask)} ${unit}・${o.priceType === 'MKT' ? '市價' : `限價 ${priceText(o.price)} 元`}・${TIF_TEXT[o.tif]}`;
 }
 
 export interface GuardRow { key: 'min' | 'max'; label: string; value: string; auto: boolean }
@@ -161,7 +165,7 @@ export function validityText(v: Validity, now: number): string {
 }
 
 /** 一筆送出紀錄目前的結果 */
-export function intentText(i: SendIntent): string {
+export function intentText(i: SendIntent, mask = false): string {
     const p = i.progress;
     const unit = i.order.lot === 'Common' ? '張' : i.order.lot === 'IntradayOdd' ? '股' : '口';
     switch (i.dispatch) {
@@ -173,7 +177,7 @@ export function intentText(i: SendIntent): string {
         case 'closedNotSent': return '你已結案：沒有送出';
         case 'shadow': return '測試模式：沒有送單';
         case 'accepted': {
-            const filled = `成交 ${fmtInt(p.filled)}／${fmtInt(i.order.quantity)} ${unit}`;
+            const filled = `成交 ${qtyText(p.filled, mask)}／${qtyText(i.order.quantity, mask)} ${unit}`;
             if (!p.terminal) return p.reserved ? `被收成預約單・${filled}` : `委託中・${filled}`;
             const end = { filled: '全部成交', cancelled: '已刪單', refusedLater: '收單後被拒絕', expired: '收盤失效' }[p.terminalKind ?? 'cancelled'];
             return p.terminalKind === 'filled' ? end : `${end}・${filled}`;

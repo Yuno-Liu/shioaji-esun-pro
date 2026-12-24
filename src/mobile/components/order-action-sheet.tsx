@@ -44,7 +44,7 @@ import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/ord
 import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
-import { usePrivacyMode } from '../../lib/privacy';
+import { maskMoney, usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
@@ -59,6 +59,7 @@ import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/wo
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { instrumentText, useContractName } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
+import { maskBrokerMessage } from '../lib/mask-quantity';
 import { avgFillPrice, avgPriceDigits, fillProgress, orderBadges } from '../lib/order-fills';
 import { closeOrderAction, getMobileUi, useMobileUi, type OrderActionKind } from '../lib/mobile-store';
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
@@ -310,8 +311,8 @@ export function OrderBadges({ trade }: { trade: Trade }) {
     );
 }
 
-/** 成交進度條（成交量 ÷ 減量後的委託量）；數字另有文字。填色以 ProgressBar 的 scaleX 呈現（不做 width 轉場） */
-export function FillBar({ trade }: { trade: Trade }) {
+/** 成交進度條（成交量 ÷ 減量後的委託量）；數字另有文字，mask 時無障礙名稱也不含數量。填色以 ProgressBar 的 scaleX 呈現（不做 width 轉場） */
+export function FillBar({ trade, mask = false }: { trade: Trade; mask?: boolean }) {
     const p = fillProgress(trade);
     const unit = orderUnitOf(trade);
     const pct = Math.round(p.ratio * 100);
@@ -319,7 +320,7 @@ export function FillBar({ trade }: { trade: Trade }) {
         <span
             className={a.progress}
             role='progressbar'
-            aria-label={`成交進度 ${fmtInt(p.filled)}／${fmtInt(p.effective)} ${unit}`}
+            aria-label={mask ? '成交進度' : `成交進度 ${fmtInt(p.filled)}／${fmtInt(p.effective)} ${unit}`}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={pct}
@@ -350,8 +351,11 @@ export function TradeInstrument({ trade, testId = 'order-instrument' }: { trade:
     );
 }
 
-/** 委託內容（委託頁列與操作面板摘要共用；全部用 span，可放在按鈕內） */
-export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta | null }) {
+/**
+ * 委託內容（委託頁列與操作面板摘要共用；全部用 span，可放在按鈕內）。
+ * mask：遮蔽金額時由委託頁傳入。操作面板（改價、減量、刪單）不傳，數量照實顯示。
+ */
+export function OrderLines({ trade, meta, mask = false }: { trade: Trade; meta: EsunOrderMeta | null; mask?: boolean }) {
     const priv = usePrivacyMode();
     const account = tradeAccountOf(trade);
     // 該筆委託帳戶自己的環境（切換後殘留的舊環境委託不標成目前環境）
@@ -365,6 +369,7 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
     const progress = fillProgress(trade);
     const avg = avgFillText(trade);
     const message = orderMessageText(trade);
+    const qty = (n: number) => (mask ? maskMoney(fmtInt(n), true) : fmtInt(n));
     return (
         <>
             <span className={styles.line}>
@@ -373,25 +378,25 @@ export function OrderLines({ trade, meta }: { trade: Trade; meta: EsunOrderMeta 
                 <OrderBadges trade={trade} />
             </span>
             <span className={styles.line}>
-                <span data-testid='order-price'>{orderPriceText(trade)} × {fmtInt(trade.order.quantity)} {unit}</span>
+                <span data-testid='order-price'>{orderPriceText(trade)} × {qty(trade.order.quantity)} {unit}</span>
                 <span className={styles.sub} data-testid='order-fill'>
-                    成交 {fmtInt(trade.status.deal_quantity)} · 剩餘 {fmtInt(remaining)}
+                    成交 {qty(trade.status.deal_quantity)} · 剩餘 {qty(remaining)}
                 </span>
                 {avg && <span className={styles.sub} data-testid='order-avg'>均價 {avg}</span>}
                 <span className={styles.status}>{orderRowStatusLabel(trade)}</span>
             </span>
             {(progress.filled > 0 || progress.cancelled > 0) && (
                 <span className={styles.line}>
-                    {progress.filled > 0 && <FillBar trade={trade} />}
+                    {progress.filled > 0 && <FillBar trade={trade} mask={mask} />}
                     {progress.cancelled > 0 && (
                         <span className={styles.sub} data-testid='order-cancelled'>
-                            已取消 {fmtInt(progress.cancelled)} · 原始委託 {fmtInt(progress.original)} {unit}
-                            {remaining > 0 ? `（減量後 ${fmtInt(progress.effective)}）` : ''}
+                            已取消 {qty(progress.cancelled)} · 原始委託 {qty(progress.original)} {unit}
+                            {remaining > 0 ? `（減量後 ${qty(progress.effective)}）` : ''}
                         </span>
                     )}
                 </span>
             )}
-            {message && <span className={styles.msg} data-testid='order-msg'>訊息：{message}</span>}
+            {message && <span className={styles.msg} data-testid='order-msg'>訊息：{maskBrokerMessage(message, mask)}</span>}
             <span className={styles.line}>
                 <span className={styles.sub} data-testid='order-route'>
                     {route ? routeBadgeText(route) : '帳戶未知'}

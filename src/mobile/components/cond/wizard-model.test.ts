@@ -106,7 +106,7 @@ describe('下單方式與期限的檢查', () => {
         const some = { ...good, all: false };
         expect(stepProblems({ ...some, lots: '0' }, 'action', ctx).lots).toContain('1 以上');
         expect(stepProblems({ ...some, lots: '11' }, 'action', ctx).lots).toContain('最多 10 張');
-        expect(stepProblems({ ...some, lots: '4' }, 'action', ctx).lots).toContain('只有 3 張');
+        expect(stepProblems({ ...some, lots: '4' }, 'action', ctx).lots).toBe('超過目前可賣的張數');
         expect(stepProblems({ ...some, lots: '4' }, 'action', { ...ctx, closableLots: null })).toEqual({});
         expect(stepProblems(good, 'action', { ...ctx, closableLots: 0 }).all).toContain('沒有整張');
     });

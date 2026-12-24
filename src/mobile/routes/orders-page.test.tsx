@@ -88,7 +88,7 @@ import type { AccountedTrade } from '../../lib/types/order';
 import { BottomSheet } from '../components/bottom-sheet';
 import { OrderActionSheet } from '../components/order-action-sheet';
 import { SlideToConfirm } from '../components/slide-to-confirm';
-import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
+import { closeOrderAction, getMobileUi, openOrderAction, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
 import { orderDispatchInFlight, resetTradingActivityForTest, setEnvSwitch } from '../lib/trading-activity';
 import { BULK_ENV_SWITCH_NOT_SENT, ORDERS_REFRESH_COOLDOWN_MS, OrdersPage, resetOrdersRefreshCooldownForTest } from './orders-page';
@@ -539,6 +539,28 @@ function deferred<T>() {
     return { promise, resolve };
 }
 
+describe('OrdersPage — 遮蔽金額', () => {
+    it('委託列的數量遮蔽；操作面板（改價、減量、刪單）照實顯示', async () => {
+        h.privMoney = true;
+        setState([trade('o1', { order: { quantity: 97 }, status: { status: 'PartFilled', deal_quantity: 43, cancel_quantity: 21, msg: '已成交 43 張' } })]);
+        await render();
+        const list = text(byTestId('order-row')[0]!);
+        expect(list).toContain('1,080 × ••••• 張');
+        expect(list).toContain('成交 ••••• · 剩餘 •••••');
+        expect(list).toContain('已取消 ••••• · 原始委託 ••••• 張');
+        expect(list).toContain('訊息：已成交 ••••• 張');
+        expect(list).not.toMatch(/(97|43|21|33|76) ?(張|·|）)/);
+        for (const kind of ['price', 'qty', 'cancel'] as const) {
+            await act(async () => { openOrderAction('o1', kind); });
+            const sheet = text(byTestId('order-action-sheet')[0]!);
+            expect(sheet).toContain('1,080 × 97 張');
+            expect(sheet).toContain('成交 43 · 剩餘 33');
+            expect(sheet).not.toContain('•••••');
+            await act(async () => { closeOrderAction(); });
+        }
+    });
+});
+
 describe('OrdersPage — 委託列新欄位', () => {
     it('shows average fill price, fill progress, cancelled / original quantity, broker message and badges', async () => {
         setState([
@@ -668,7 +690,7 @@ describe('OrdersPage — 成交分頁', () => {
         setState([trade('o1', { status: { status: 'Filled', deal_quantity: 1, deals: [deal('d1', 1080, 1, 1_700_000_100)] } })]);
         await render();
         await press(byTestId('orders-tab-deals')[0]!);
-        expect(text(byTestId('deals-total-buy')[0]!)).toBe('買進 1 筆 · 1 張 · 股票 ••••• 元');
+        expect(text(byTestId('deals-total-buy')[0]!)).toBe('買進 1 筆 · ••••• 張 · 股票 ••••• 元');
     });
 
     it('shows 目前沒有成交 when there are orders but no deals', async () => {

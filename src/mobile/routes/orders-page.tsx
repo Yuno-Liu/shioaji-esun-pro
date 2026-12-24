@@ -23,6 +23,7 @@
 // - 版面（設計規格 §7.6，流程與 testid 不變）：PageHeader＋「⟳ 更新（N）」；Segmented 分頁；PopUpButton 帳戶；
 //   對帳 InlineNote；委託列三行＋列上 Chip（與列主體為兄弟節點，只呼叫 openOrderAction）；
 //   選取模式的工具列與「刪除已選」以 ShellSlot bottom 放在分頁列上方（測試原地渲染）；全部刪單留在列表尾端（不黏住）。
+// - 遮蔽金額：委託列、成交列與合計的數量和金額以 ••••• 顯示；全部刪單、批次刪單面板（確認用）照實顯示。
 // - 成交分頁右上「匯出 CSV」：延遲載入（deals-csv-export.tsx），範圍同畫面的帳戶篩選；資料不完整時說明、不匯出。
 //   載入 Skeleton（保留「委託載入中…」）、空狀態 EmptyState；全部刪單／批次刪單面板為 GroupedSection＋footer 滑塊。
 
@@ -473,6 +474,7 @@ interface OrderRowProps {
 // 沒變的列不重繪。
 const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, onToggle, onOpen }: OrderRowProps) {
     const meta = useEsunOrderMeta(trade);
+    const privMoney = usePrivacyMoney();
     const working = isWorkingTrade(trade);
     const avail = orderActionAvailability(trade, meta);
     const id = orderRowId(trade);
@@ -491,7 +493,7 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
             title={selecting ? (locked ? SHARED_ORDER_REASON : undefined) : '查看委託明細'}
             onClick={() => (selecting ? onToggle(id) : onOpen(id))}
         >
-            <OrderLines trade={trade} meta={meta} />
+            <OrderLines trade={trade} meta={meta} mask={privMoney} />
             {/* 更新委託後仍沒有結果：明細面板提供「我已核對，釋放股數」 */}
             {!selecting && canReleaseOrder(trade) && <span className={styles.msg} data-testid='order-unconfirmed'>結果未確認，點開處理</span>}
         </button>
@@ -532,6 +534,7 @@ const DealsList = memo(function DealsList({ rows, onOpen }: { rows: DealRow[]; o
     const privMoney = usePrivacyMoney();
     const totals = useMemo(() => dealTotals(rows), [rows]);
     const money = (n: number) => maskMoney(fmtInt(Math.round(n)), privMoney);
+    const quantities = (q: Record<string, number>) => quantitiesText(q, n => maskMoney(fmtInt(n), privMoney));
     const anyUntimed = rows.some(r => r.ts <= 0);
     return (
         <>
@@ -547,11 +550,11 @@ const DealsList = memo(function DealsList({ rows, onOpen }: { rows: DealRow[]; o
                 <div className={styles.totals} data-testid='deals-totals'>
                     <span className={styles.totalsHead} data-testid='deals-total-count'>合計 {fmtInt(totals.count)} 筆</span>
                     <span data-testid='deals-total-buy'>
-                        <span className={styles.side.Buy}>買進</span> {fmtInt(totals.Buy.count)} 筆 · {quantitiesText(totals.Buy.quantities, fmtInt)}
+                        <span className={styles.side.Buy}>買進</span> {fmtInt(totals.Buy.count)} 筆 · {quantities(totals.Buy.quantities)}
                         {totals.Buy.stockAmount > 0 && ` · 股票 ${money(totals.Buy.stockAmount)} 元`}
                     </span>
                     <span data-testid='deals-total-sell'>
-                        <span className={styles.side.Sell}>賣出</span> {fmtInt(totals.Sell.count)} 筆 · {quantitiesText(totals.Sell.quantities, fmtInt)}
+                        <span className={styles.side.Sell}>賣出</span> {fmtInt(totals.Sell.count)} 筆 · {quantities(totals.Sell.quantities)}
                         {totals.Sell.stockAmount > 0 && ` · 股票 ${money(totals.Sell.stockAmount)} 元`}
                     </span>
                     {(totals.hasDerivatives || totals.amountIncomplete) && (
@@ -575,6 +578,7 @@ function sameDealRow(a: DealRow, b: DealRow): boolean {
 
 const DealItem = memo(function DealItem({ row, onOpen }: { row: DealRow; onOpen: (id: string) => void }) {
     const priv = usePrivacyMode();
+    const privMoney = usePrivacyMoney();
     const t = row.trade;
     const account = tradeAccountOf(t);
     const sideText = t.order.action === 'Buy' ? '買' : '賣';
@@ -597,7 +601,7 @@ const DealItem = memo(function DealItem({ row, onOpen }: { row: DealRow; onOpen:
                 </span>
                 <span className={styles.line}>
                     <span data-testid='deal-price'>
-                        {row.price === null ? '價格未提供' : fmtPrice(row.price)} × {fmtInt(row.quantity)} {row.unit}
+                        {row.price === null ? '價格未提供' : fmtPrice(row.price)} × {maskMoney(fmtInt(row.quantity), privMoney)} {row.unit}
                     </span>
                     {row.aggregate && <span className={styles.sub}>{row.deal ? '（彙總）' : '（無逐筆明細）'}</span>}
                     {untimed && <span className={styles.sub} data-testid='deal-untimed'>（券商未提供成交時間）</span>}

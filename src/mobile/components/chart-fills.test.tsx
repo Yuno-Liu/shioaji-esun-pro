@@ -19,6 +19,7 @@ vi.mock('../../lib/server-info-store', () => ({ subscribeServerInfo: () => () =>
 vi.mock('../../lib/contracts-cache', () => ({ ensureContract: vi.fn(), getCachedContract: () => undefined }));
 
 import { createBarStore } from '../lib/chart-fill-view';
+import { setPrivacyMoney } from '../../lib/privacy';
 import { createReadoutStore, type ChartReadout } from '../lib/chart-readout';
 import { ChartFills } from './chart-fills';
 
@@ -102,6 +103,17 @@ describe('ChartFills', () => {
         expect(text('chart-fill-detail')).toBe('我的成交 09:01買 3張 1,085買 1張 1,090');
         await act(async () => readout.set({ at: wall('09:10') } as ChartReadout));
         expect(text('chart-fill-detail')).toBeNull();
+    });
+
+    it('遮蔽金額：明細的數量遮蔽，價格照常', async () => {
+        setPrivacyMoney(true);
+        try {
+            await render(state([trade('a', sino, [deal('1', at('09:00:30'), 1085, 3)])]));
+            await act(async () => readout.set({ at: wall('09:01') } as ChartReadout));
+            expect(text('chart-fill-detail')).toContain('買 •••••張 1,085');
+        } finally {
+            await act(async () => setPrivacyMoney(false));
+        }
     });
 
     it('待對帳：保留上次確認的淡色標記並說明；不列明細', async () => {

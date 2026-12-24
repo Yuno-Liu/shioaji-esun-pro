@@ -11,6 +11,7 @@ import { condApi } from '../../../cond/client/api';
 import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import { MAX_LEAVES, type EngineStatus } from '../../../cond/core/model';
 import { ensureContract, useContract } from '../../../lib/contracts-cache';
+import { maskMoney, usePrivacyMoney } from '../../../lib/privacy';
 import { navigate } from '../../lib/hash-router';
 import { fmtInt } from '../../lib/num-format';
 import { InlineNote } from '../../ui/inline-note';
@@ -121,6 +122,12 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
         return () => abort.abort();
     }, [closableKey]); // eslint-disable-line react-hooks/exhaustive-deps
     const closableNow = closable && closable.key === closableKey ? closable : null;
+    // 可賣張數等於持股量：遮蔽金額時這一步不顯示，最後的預覽（啟用前）照實顯示
+    const privMoney = usePrivacyMoney();
+    const closableHint = closableNow === null ? '正在讀取可賣張數…'
+        : closableNow.lots === null ? '目前讀不到可賣張數，會在送出前再確認。'
+            : privMoney ? `目前可賣 ${maskMoney('', true)} 張，預覽時會顯示`
+                : `目前可賣 ${fmtInt(closableNow.lots)} 張${closableNow.odd > 0 ? `；另有 ${closableNow.odd} 股零股不會賣出` : ''}`;
 
     const features = status.features;
     const ctx: CheckContext = { now: condNow(), contract, limits: status.limits ?? null, closableLots: closableNow?.lots ?? null, last };
@@ -181,7 +188,8 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
 
     const idle = status.pausedAll.on ? '目前全部暫停中：啟用後不會開始監看，要到條件單清單按「恢復全部」。'
         : !engineReady(status) ? '伺服器尚未就緒：啟用後要等它就緒才會開始監看。' : null;
-    const notes = hints(form, current, ctx);
+    // 全部可賣的「大約 N 元」由可賣張數算出：遮蔽金額時一起略過
+    const notes = hints(form, current, privMoney ? { ...ctx, closableLots: null } : ctx);
     const today = taipeiDate(ctx.now);
     const days = { min: today, max: addDays(today, status.limits?.validityDays ?? 30) };
     const modes = priceModes(!sell);
@@ -271,7 +279,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
                         </Field>
                     )}
                     {sell && (
-                        <Field label='賣多少' problem={problems.all} hint={closableNow === null ? '正在讀取可賣張數…' : closableNow.lots === null ? '目前讀不到可賣張數，會在送出前再確認。' : `目前可賣 ${fmtInt(closableNow.lots)} 張${closableNow.odd > 0 ? `；另有 ${closableNow.odd} 股零股不會賣出` : ''}`}>
+                        <Field label='賣多少' problem={problems.all} hint={closableHint}>
                             {() => <Segmented items={[{ value: 'all', label: '全部可賣的' }, { value: 'some', label: '指定張數' }]} value={form.all ? 'all' : 'some'} onChange={v => patch({ all: v === 'all' })} semantics='toggle' ariaLabel='賣多少' testId='cond-all' />}
                         </Field>
                     )}

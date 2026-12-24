@@ -30,6 +30,7 @@ vi.mock('../depth-ladder', async original => ({
 import { noteEngineContact, resetEngineLinkForTest } from '../../../cond/client/engine-link';
 import { resetCondStoreForTest } from '../../../cond/client/store';
 import { FIRST_BATCH_FEATURES, type EngineStatus, type PlanInput, type PlanView } from '../../../cond/core/model';
+import { setPrivacyMoney } from '../../../lib/privacy';
 import { closeCondWizard, getCondWizardRequest, openCondWizard, resetCondLinkForTest, useCondWizardRequest, type CondWizardRequest } from './cond-link';
 import { fail, NOW, ok, plan, preview, REF, rejected, status, unknownOutcome, unreachable, view } from './cond-test-data';
 import { CondWizardSheet } from './cond-wizard-sheet';
@@ -76,6 +77,7 @@ beforeEach(() => {
 afterEach(async () => {
     await act(async () => tree?.unmount());
     tree = undefined;
+    setPrivacyMoney(false);
     resetCondStoreForTest();
     resetCondLinkForTest();
     vi.useRealTimers();
@@ -83,6 +85,21 @@ afterEach(async () => {
 });
 
 describe('流程', () => {
+    it('遮蔽金額：填寫時不顯示可賣張數（說明與錯誤都是）；啟用前的預覽全部照實顯示', async () => {
+        setPrivacyMoney(true);
+        api.closable.mockResolvedValue(ok({ ...preview().closable!, held: 47_030, available: 47_000, oddShares: 30 }));
+        await start();
+        await click('cond-next');
+        expect(text(one('cond-wizard'))).toContain('目前可賣 ••••• 張，預覽時會顯示');
+        expect(text(one('cond-wizard'))).not.toMatch(/47|30 股|大約/);
+        await toPreview();
+        const last = text(one('cond-wizard'));
+        expect(text(one('cond-worst'))).toBe('2,700,000 元');
+        expect(last).toContain('3 張');
+        expect(last).not.toContain('•••••');
+        expect(all('cond-arm-slide-handle')).toHaveLength(1);
+    });
+
     it('持倉帶入：從條件開始，預設停損到價、全部可賣、市價；滑動前不啟用', async () => {
         await start();
         expect(step()).toBe('rules');
