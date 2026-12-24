@@ -122,7 +122,7 @@ export function DeviceSettingsSection() {
         <Card title='本裝置' testId='account-device'>
             <SettingRow
                 label='成交音效'
-                hint='成交時播放提示音（與桌面版在同一瀏覽器共用此開關）。iPhone 需先觸控畫面一次才會出聲，靜音模式下不響；頁面在背景時不播。'
+                hint='成交時播放提示音，委託被拒或失敗時是往下的兩聲（與桌面版在同一瀏覽器共用此開關）。iPhone 需先觸控畫面一次才會出聲，靜音模式下不響；頁面在背景時不播。'
                 testId='device-sound-row'
             >
                 <button
@@ -140,7 +140,7 @@ export function DeviceSettingsSection() {
             <SettingRow
                 label='成交震動'
                 hint={canVibrate
-                    ? '成交時短震一下（只作輔助，仍以通知與音效為主）。'
+                    ? '成交時短震一下，委託被拒或失敗時連震兩下（只作輔助，仍以通知與音效為主）。'
                     : '此瀏覽器不支援震動（iPhone／iPad 的 Safari 不支援），成交仍有通知與音效。'}
                 testId='device-vibrate-row'
             >

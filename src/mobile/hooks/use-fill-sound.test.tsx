@@ -1,4 +1,4 @@
-// 成交回饋：onOrderEvent 的成交（deal）→ 音效＋震動；委託回報不觸發；開關關閉、頁面隱藏時不觸發；卸載解除訂閱
+// 成交回饋：onOrderEvent 的成交（deal）→ 音效＋震動；被拒或失敗（err）→ 另一組音效＋震動；一般委託回報不觸發；開關關閉、頁面隱藏時不觸發；卸載解除訂閱
 import { createElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
     sound: true,
     listener: null as ((ev: { kind: string }) => void) | null,
     oscillators: 0,
+    freqs: [] as number[],
 }));
 vi.mock('../../lib/sounds', () => ({ soundEnabled: () => m.sound, setSoundEnabled: (on: boolean) => { m.sound = on; } }));
 vi.mock('../../lib/stream', () => ({
@@ -16,11 +17,11 @@ vi.mock('../../lib/stream', () => ({
     },
 }));
 vi.mock('../../lib/order-report', () => ({
-    describeOrderReport: (ev: { kind: string }) => ({ kind: ev.kind === 'deal' ? 'deal' : 'info', title: '', lines: [] }),
+    describeOrderReport: (ev: { kind: string }) => ({ kind: ev.kind === 'deal' || ev.kind === 'err' ? ev.kind : 'info', title: '', lines: [] }),
 }));
 
 import { resetFillAudioForTest } from '../lib/fill-audio';
-import { FILL_VIBRATE_MS, resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
+import { FILL_VIBRATE_MS, ORDER_FAILURE_VIBRATE, resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
 import { useFillSound } from './use-fill-sound';
 
 class FakeAudioContext {
@@ -32,7 +33,7 @@ class FakeAudioContext {
     createBufferSource() { return { buffer: null as unknown, connect: () => undefined, start: () => undefined }; }
     createOscillator() {
         m.oscillators++;
-        return { type: '', frequency: { value: 0 }, connect: (g: unknown) => g, start: () => undefined, stop: () => undefined };
+        return { type: '', frequency: { set value(v: number) { m.freqs.push(v); } }, connect: (g: unknown) => g, start: () => undefined, stop: () => undefined };
     }
     createGain() {
         const f = () => undefined;
@@ -65,6 +66,7 @@ beforeEach(() => {
     resetFillAudioForTest();
     m.sound = true;
     m.oscillators = 0;
+    m.freqs = [];
     vibrate.mockClear();
 });
 afterEach(async () => {
@@ -80,6 +82,27 @@ describe('useFillSound', () => {
         await emit('deal');
         expect(m.oscillators).toBe(2);
         expect(vibrate).toHaveBeenCalledWith(FILL_VIBRATE_MS);
+    });
+
+    it('委託被拒或失敗：每筆回報一次，聲音往下走、震動和成交不同', async () => {
+        await mount();
+        await emit('err');
+        expect(m.freqs).toHaveLength(2);
+        expect(m.freqs[1]!).toBeLessThan(m.freqs[0]!);
+        expect(vibrate.mock.calls).toEqual([[ORDER_FAILURE_VIBRATE]]);
+    });
+
+    it('委託失敗沿用同一組開關與前景限制', async () => {
+        m.sound = false;
+        setMobileDeviceSettings({ vibrate: false });
+        await mount();
+        await emit('err');
+        m.sound = true;
+        setMobileDeviceSettings({ vibrate: true });
+        vi.stubGlobal('document', { visibilityState: 'hidden' });
+        await emit('err');
+        expect(m.oscillators).toBe(0);
+        expect(vibrate).not.toHaveBeenCalled();
     });
 
     it('ignores order reports that are not deals', async () => {

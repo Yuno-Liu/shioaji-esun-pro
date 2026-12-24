@@ -1,4 +1,4 @@
-// src/mobile/lib/fill-audio.ts — 手機成交音效播放器（含 iOS 手勢解鎖）
+// src/mobile/lib/fill-audio.ts — 手機成交與委託失敗音效播放器（含 iOS 手勢解鎖）
 //
 // 為什麼不直接呼叫 src/lib/sounds.ts 的 playDeal()：
 // - iOS／iPadOS Safari 的 AudioContext 必須在使用者手勢（touchend／click 等）內 resume，之後才會出聲。
@@ -14,6 +14,7 @@
 // 某次無關的觸控解鎖時才補響，使用者會誤以為那時才成交。只有 resume 在 RESUME_GRACE_MS 內完成（例如「試聽」
 // 在同一次點擊內先解鎖再播放）才補播；逾時就直接略過這一聲。
 // 監聽只掛一次（armFillAudioUnlock 冪等）。頁面隱藏時不播。
+// 委託被拒或失敗用另一組音（往下走的兩聲、三角波），和成交（往上走）聽得出差別；開關、解鎖與補播規則相同。
 
 import { soundEnabled } from '../../lib/sounds';
 
@@ -101,14 +102,14 @@ export function armFillAudioUnlock(target: EventTarget | undefined = typeof wind
     return disarm;
 }
 
-function tone(ac: AudioContext, freq: number, startAt: number, duration: number, volume = 0.12): void {
+function tone(ac: AudioContext, freq: number, startAt: number, duration: number, type: OscillatorType = 'sine'): void {
     const osc = ac.createOscillator();
     const gain = ac.createGain();
-    osc.type = 'sine';
+    osc.type = type;
     osc.frequency.value = freq;
     const t0 = ac.currentTime + startAt;
     gain.gain.setValueAtTime(0, t0);
-    gain.gain.linearRampToValueAtTime(volume, t0 + 0.01);
+    gain.gain.linearRampToValueAtTime(0.12, t0 + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
     osc.connect(gain).connect(ac.destination);
     osc.start(t0);
@@ -124,13 +125,19 @@ function playChime(ac: AudioContext): void {
     tone(ac, 1320, 0.09, 0.18);
 }
 
+/** 委託被拒或失敗：往下走的兩聲（手機喇叭放不出桌面 playError 的 180 Hz） */
+function playFailure(ac: AudioContext): void {
+    tone(ac, 523, 0, 0.16, 'triangle');
+    tone(ac, 349, 0.2, 0.3, 'triangle');
+}
+
 /**
- * 成交音效（與桌面 playDeal 同音色）。音效關閉、頁面隱藏或沒有 Web Audio 時不播。
+ * 播放一組音。音效關閉、頁面隱藏或沒有 Web Audio 時不播。
  * context 不是 running（iOS 未有手勢、回前景後被暫停）時不排程：嘗試 resume 並重新掛上解鎖監聽，
  * resume 在 RESUME_GRACE_MS 內完成才補播，否則這一聲略過（不會在之後解鎖時補響）。
  * 回傳是否已立即排程音訊（非 running 時回傳 false）。
  */
-export function playFillSound(): boolean {
+function play(cue: (ac: AudioContext) => void): boolean {
     if (!soundEnabled() || pageHidden()) return false;
     const ac = ensureContext();
     if (!ac) return false;
@@ -141,7 +148,7 @@ export function playFillSound(): boolean {
                 if (!isRunning(ac) || pageHidden() || !soundEnabled()) return;
                 if (now() - requestedAt > RESUME_GRACE_MS) return;
                 try {
-                    playChime(ac);
+                    cue(ac);
                 } catch {
                     // 補播失敗：略過這一聲
                 }
@@ -149,12 +156,17 @@ export function playFillSound(): boolean {
             armFillAudioUnlock();
             return false;
         }
-        playChime(ac);
+        cue(ac);
         return true;
     } catch {
         return false;
     }
 }
+
+/** 成交音效（與桌面 playDeal 同音色） */
+export const playFillSound = (): boolean => play(playChime);
+/** 委託被拒或失敗的音效 */
+export const playOrderFailureSound = (): boolean => play(playFailure);
 
 /** 測試用：丟掉 context 並移除監聽 */
 export function resetFillAudioForTest(): void {
