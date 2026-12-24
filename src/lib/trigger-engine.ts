@@ -61,7 +61,7 @@ import { getPrivacyMode, maskAccountId, secretMoney } from './privacy';
 import { ORDER_CONTRACT_WAIT_MS, readWithin } from './cancel-verification';
 import { ensureContract, getCachedContract } from './contracts-cache';
 import { flattenClose, flattenLastDay, lastDayTo1330, sameSession, sessionOver } from './conditional/session';
-import { hasNightSession, supportsSessionSplit } from './intraday-session';
+import { futuresHours } from './futures-hours';
 import { actionLabel, conditionLabel, contractLabel, endedReasonText, exitStyleLabel, kindLabel as pendingKindLabel } from './pending-trigger-view';
 import { claimExecutor, createCommandBus, isExecutor, isMainWindow } from './main-window-commands';
 import { closeSend, isRefusalReport, isResultUnknown, openSendsLike, ordersLike, sentOrderOf, unknownOrderId, type SentOrder } from './order-refusal';
@@ -1881,14 +1881,13 @@ const reserveKeyFor = (t: Pick<TriggerOrder, 'env' | 'account' | 'orderCode' | '
 
 /** Whether the futures product's day session runs to 16:15. */
 function isLongDay(orderCode: string, code = orderCode): boolean {
-    const contract = getCachedContract(code) ?? getCachedContract(orderCode) ?? { security_type: 'FUT' as const, root: orderCode.slice(0, 3) };
-    return hasNightSession(contract.security_type) && !supportsSessionSplit(contract);
+    return futuresHours(getCachedContract(code) ?? getCachedContract(orderCode) ?? { code: orderCode }).dayClose === 16 * 60 + 15;
 }
 
 /** An unresolved exit reserves its lots only in the session it was sent in:
  * every exit is IOC or a day order, so none is still working after it, also
  * when its end was never reported. (`at` is never before the sending.) */
-const holdsLots = (e: ExitRecord) => !isResolved(e)
+export const holdsLots = (e: ExitRecord) => !isResolved(e)
     && !sessionOver(e.at, Date.now(), e.market, e.market === 'futures' && isLongDay(e.orderCode));
 
 /** A futures exit placed as 平倉 (a flash panel stop / take, or one put back
