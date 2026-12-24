@@ -1,4 +1,6 @@
-// src/mobile/lib/line-flow.ts — 走勢副圖「分時買賣力」「大單／小單買賣力」的逐筆彙總（設計規格 §7.3）
+// src/mobile/lib/line-flow.ts — 走勢副圖「分時買賣力」「大單／小單買賣力」與「分價」的逐筆彙總（設計規格 §7.3）
+//
+// 副圖（retainLineFlow）與分價量表（retainVolumeProfile）共用同一次下載、同一次接合、同一份快取：先開哪一個都只送一次請求。
 //
 // 範圍：股票＋ETF（security_type STK；權證、指數、期貨、選擇權不提供：lineFlowSupported）。
 //
@@ -15,6 +17,9 @@
 // - 大單：單筆成交金額 ≥ 門檻（LINE_FLOW_THRESHOLDS 每個門檻各記一份，改門檻不必重抓）；其餘為小單。
 //   這是依單筆金額的估算，不是實際的投資人身分。
 //
+// 分價（VolumeProfile）：每個價位的總量、外盤量、內盤量。總量包含開盤與收盤集合競價、盤後定價，加起來等於當日總量；
+// 這些成交的 tick_type 只是標記，所以只算進總量，不算外盤或內盤（算不算內外盤與副圖用同一個判斷：addFlowTick）。
+//
 // 歷史與即時的接合（不重複、不漏）：
 // - 第一次 retain 時就開始收即時成交；請求進行中先緩衝。歷史回來後，緩衝裡只接「晚於最後一筆歷史」的成交：
 //   時間（到微秒）早於最後一筆歷史的略過；與最後一筆歷史同一時間的，略過與歷史同時間筆數相同的筆數，其餘接上。
@@ -25,6 +30,7 @@
 // - 以「代碼＋日期」為鍵存在記憶體（最多 MAX_FLOW_ENTRIES 份，先清沒人在看、最久沒用的）；
 //   換檔、換週期再回到走勢沿用。正常情況每檔每日 1 次請求；只有偵測到漏量才再抓。
 // - 失敗不自動重試：下次 retain（重新開關指標、重新進入走勢）且距失敗 ≥ FLOW_RETRY_MIN_MS 才重抓。
+// - 分價面板另有［重新讀取］：距上次下載 ≥ FLOW_RETRY_MIN_MS 就重抓。
 // - 每日查詢流量用完（#650，回空、沒有錯誤）：當成失敗並附說明（quota），有人在看時流量恢復後重抓一次。
 
 import { isWarrantContract } from '../../lib/contract-market';
@@ -139,15 +145,68 @@ export function addFlowTick(agg: FlowAgg, dayUtc: number, sod: number, price: nu
     return true;
 }
 
+// ---- 分價 ----
+
+export interface PriceVolume {
+    price: number;
+    /** 總量（張），含集合競價與盤後定價 */
+    total: number;
+    outer: number;
+    inner: number;
+}
+
+export interface VolumeProfile {
+    prices: Map<number, PriceVolume>;
+    total: number;
+    outer: number;
+    inner: number;
+    /** Σ 價格 × 量（均價用） */
+    amount: number;
+    /** 最後一筆成交的時間（當日秒數）與價格；還沒有成交時 -Infinity、null */
+    lastSod: number;
+    lastPrice: number | null;
+}
+
+export function newVolumeProfile(): VolumeProfile {
+    return { prices: new Map(), total: 0, outer: 0, inner: 0, amount: 0, lastSod: -Infinity, lastPrice: null };
+}
+
+/** 一筆成交計入分價；side：1 外盤、2 內盤、0 只算總量。回傳是否計入 */
+export function addProfileTick(p: VolumeProfile, sod: number, price: number, volume: number, side: number): boolean {
+    if (!(volume > 0) || !(price > 0) || !Number.isFinite(sod)) return false;
+    let row = p.prices.get(price);
+    if (!row) {
+        row = { price, total: 0, outer: 0, inner: 0 };
+        p.prices.set(price, row);
+    }
+    row.total += volume;
+    p.total += volume;
+    p.amount += price * volume;
+    if (side === 1) {
+        row.outer += volume;
+        p.outer += volume;
+    } else if (side === 2) {
+        row.inner += volume;
+        p.inner += volume;
+    }
+    if (sod >= p.lastSod) {
+        p.lastSod = sod;
+        p.lastPrice = price;
+    }
+    return true;
+}
+
 /** 接合點：最後一筆歷史的時間（當日秒數），以及與它同時間的歷史筆數（緩衝裡同時間的要略過這麼多筆） */
 export interface FlowJoin {
     lastSod: number;
     sameCount: number;
 }
 
-/** 一次 O(n) 彙總歷史逐筆 */
-export function aggregateHistory(h: HistoryTicks, dayUtc: number): { agg: FlowAgg; join: FlowJoin } {
+/** 一次 O(n) 彙總歷史逐筆（副圖與分價一起算） */
+export function aggregateHistory(h: HistoryTicks, dayUtc: number): { agg: FlowAgg; join: FlowJoin; profile: VolumeProfile } {
     const agg = newFlowAgg();
+    const profile = newVolumeProfile();
+    const digits = dateDigits(dateOfWallClock(dayUtc));
     const join: FlowJoin = { lastSod: -Infinity, sameCount: 0 };
     const n = h.datetime?.length ?? 0;
     for (let i = 0; i < n; i++) {
@@ -159,9 +218,15 @@ export function aggregateHistory(h: HistoryTicks, dayUtc: number): { agg: FlowAg
             join.lastSod = sod;
             join.sameCount = 1;
         } else if (sod === join.lastSod) join.sameCount += 1;
-        addFlowTick(agg, dayUtc, sod, Number(h.close[i]), Number(h.volume[i]), Number(h.tick_type[i]));
+        const price = Number(h.close[i]);
+        const volume = Number(h.volume[i]);
+        const type = Number(h.tick_type[i]);
+        const sided = addFlowTick(agg, dayUtc, sod, price, volume, type);
+        // 日期不是查詢的那一天：不放進這一天的分價（總量對不上時畫面會說少了幾張）
+        const day = dateDigits(dt);
+        if (day === '' || day === digits) addProfileTick(profile, sod, price, volume, sided ? type : 0);
     }
-    return { agg, join };
+    return { agg, join, profile };
 }
 
 /** 緩衝裡的這筆（時間 sod）是否要接在歷史之後；會消耗 join.sameCount */
@@ -180,8 +245,12 @@ function liveTickUsable(tk: SseTick): boolean {
     return !tk.simtrade && !tk.intraday_odd && tk.volume > 0;
 }
 
-function addLiveTick(agg: FlowAgg, dayUtc: number, tk: SseTick): boolean {
-    return addFlowTick(agg, dayUtc, tickSecondsOfDay(tk.time), Number(tk.close), tk.volume, tk.tick_type);
+/** 回傳是否計入副圖、分價 */
+function addLiveTick(agg: FlowAgg, profile: VolumeProfile, dayUtc: number, tk: SseTick): { flow: boolean; profile: boolean } {
+    const sod = tickSecondsOfDay(tk.time);
+    const price = Number(tk.close);
+    const flow = addFlowTick(agg, dayUtc, sod, price, tk.volume, tk.tick_type);
+    return { flow, profile: addProfileTick(profile, sod, price, tk.volume, flow ? tk.tick_type : 0) };
 }
 
 export interface FlowView {
@@ -243,6 +312,7 @@ interface Entry {
     dayUtc: number;
     status: FlowStatus;
     agg: FlowAgg;
+    profile: VolumeProfile;
     version: number;
     /** 進行中的下載（含緩衝的即時成交）；null＝沒有 */
     pending: { buffer: SseTick[]; overflow: boolean } | null;
@@ -256,7 +326,10 @@ interface Entry {
     stale: boolean;
     /** 上一筆即時成交的累計量（連續性檢查） */
     lastTotal: number | null;
-    subs: Set<() => void>;
+    /** lastTotal 那一筆的時間（當日秒數） */
+    lastTotalSod: number;
+    /** 使用中的畫面；值＝連只影響分價的成交（集合競價、盤後定價）也要通知 */
+    subs: Map<() => void, boolean>;
     lastUsed: number;
     /** 測試／除錯：送出的請求數 */
     requests: number;
@@ -272,14 +345,31 @@ export interface LineFlowSnapshot {
     quota: string | null;
 }
 
+export interface VolumeProfileSnapshot {
+    status: FlowStatus;
+    profile: VolumeProfile;
+    /** 有變動就加一 */
+    version: number;
+    date: string;
+    quota: string | null;
+    /** 下載中（含保留目前資料的重抓） */
+    busy: boolean;
+    /** 最近一次重抓失敗，畫面上是之前的資料 */
+    reloadFailed: boolean;
+    /** 即時成交最近一次的當日累計量與它的時間（當日秒數）；還沒收到時 null */
+    liveTotal: number | null;
+    liveSod: number;
+}
+
 const entries = new Map<string, Entry>();
 let offTick: (() => void) | null = null;
 
 const keyOf = (code: string, digits: string) => `${code}|${digits}`;
 
-function notify(e: Entry) {
+/** profileOnly：這筆成交只影響分價，副圖沒有變，不通知副圖 */
+function notify(e: Entry, profileOnly = false) {
     e.version += 1;
-    for (const fn of [...e.subs]) fn();
+    for (const [fn, all] of [...e.subs]) if (all || !profileOnly) fn();
 }
 
 function ensureTickListener() {
@@ -291,13 +381,16 @@ function ensureTickListener() {
         const total = Number(tk.total_volume);
         if (Number.isFinite(total)) {
             if (e.lastTotal !== null && total - tk.volume > e.lastTotal) markStale(e);
+            if (e.lastTotal === null || total >= e.lastTotal) e.lastTotalSod = tickSecondsOfDay(tk.time);
             e.lastTotal = e.lastTotal === null ? total : Math.max(e.lastTotal, total);
         }
         if (e.pending) {
             if (e.pending.buffer.length < MAX_BUFFER) e.pending.buffer.push(tk);
             else e.pending.overflow = true;
         }
-        if (e.status === 'ready' && addLiveTick(e.agg, e.dayUtc, tk)) notify(e);
+        if (e.status !== 'ready') return;
+        const added = addLiveTick(e.agg, e.profile, e.dayUtc, tk);
+        if (added.flow || added.profile) notify(e, !added.flow);
     });
 }
 
@@ -336,12 +429,14 @@ function load(e: Entry) {
     confirmEmpty(fetchHistoryTicks(e.contract, e.date), noTimes).then(
         h => {
             if (entries.get(e.key) !== e) return;
-            const { agg, join } = aggregateHistory(h, e.dayUtc);
+            const { agg, join, profile } = aggregateHistory(h, e.dayUtc);
             for (const tk of pending.buffer) {
-                if (takeAfterJoin(join, tickSecondsOfDay(tk.time))) addLiveTick(agg, e.dayUtc, tk);
+                if (takeAfterJoin(join, tickSecondsOfDay(tk.time))) addLiveTick(agg, profile, e.dayUtc, tk);
             }
             e.pending = null;
+            e.failedAt = 0;
             e.agg = agg;
+            e.profile = profile;
             e.status = 'ready';
             e.quota = null;
             if (pending.overflow) e.stale = true;
@@ -370,11 +465,7 @@ function evict() {
     }
 }
 
-/**
- * 開始使用某檔某日的買賣力彙總：沒有快取（或過期、上次失敗且已過 FLOW_RETRY_MIN_MS）才下載。
- * date：'YYYY-MM-DD'（走勢目前時段的日期）。onChange 在彙總或狀態改變時呼叫（每筆成交都可能呼叫，呼叫端自行節流）。
- */
-export function retainLineFlow(contract: ContractBase, date: string, onChange: () => void): { get: () => LineFlowSnapshot; release: () => void } {
+function retainEntry(contract: ContractBase, date: string, onChange: () => void, all: boolean): { entry: Entry; release: () => void } {
     ensureTickListener();
     const digits = dateDigits(date);
     const key = keyOf(contract.code, digits);
@@ -382,8 +473,8 @@ export function retainLineFlow(contract: ContractBase, date: string, onChange: (
     const now = Date.now();
     if (!e) {
         e = {
-            key, contract, date, dayUtc: dayStartUtc(digits), status: 'loading', agg: newFlowAgg(), version: 0,
-            pending: null, fetchedAt: 0, failedAt: 0, quota: null, stopReset: null, stale: false, lastTotal: null, subs: new Set(), lastUsed: now, requests: 0,
+            key, contract, date, dayUtc: dayStartUtc(digits), status: 'loading', agg: newFlowAgg(), profile: newVolumeProfile(), version: 0,
+            pending: null, fetchedAt: 0, failedAt: 0, quota: null, stopReset: null, stale: false, lastTotal: null, lastTotalSod: -Infinity, subs: new Map(), lastUsed: now, requests: 0,
         };
         entries.set(key, e);
         load(e);
@@ -393,16 +484,58 @@ export function retainLineFlow(contract: ContractBase, date: string, onChange: (
         load(e);
     }
     const entry = e;
-    entry.subs.add(onChange);
+    entry.subs.set(onChange, all);
     entry.lastUsed = now;
     waitForReset(entry);
     return {
-        get: () => ({ status: entry.status, agg: entry.agg, version: entry.version, date: entry.date, quota: entry.quota }),
+        entry,
         release: () => {
             entry.subs.delete(onChange);
             if (entry.subs.size === 0) stopWaiting(entry);
             entry.lastUsed = Date.now();
         },
+    };
+}
+
+/**
+ * 開始使用某檔某日的買賣力彙總：沒有快取（或過期、上次失敗且已過 FLOW_RETRY_MIN_MS）才下載。
+ * date：'YYYY-MM-DD'（走勢目前時段的日期）。onChange 在彙總或狀態改變時呼叫（每筆成交都可能呼叫，呼叫端自行節流）。
+ */
+export function retainLineFlow(contract: ContractBase, date: string, onChange: () => void): { get: () => LineFlowSnapshot; release: () => void } {
+    const { entry, release } = retainEntry(contract, date, onChange, false);
+    return {
+        get: () => ({ status: entry.status, agg: entry.agg, version: entry.version, date: entry.date, quota: entry.quota }),
+        release,
+    };
+}
+
+export interface VolumeProfileHandle {
+    get: () => VolumeProfileSnapshot;
+    /** 使用者按重新讀取：回傳 0＝已開始（或正在讀），大於 0＝剛讀過，還要等幾毫秒 */
+    reload: () => number;
+    /** 總量對不上：照「漏了成交」處理（距上次下載 ≥ FLOW_GAP_REFETCH_MIN_MS 才重抓，否則下次開啟時） */
+    missing: () => void;
+    release: () => void;
+}
+
+/** 開始使用某檔某日的分價量：與 retainLineFlow 同一份下載與快取 */
+export function retainVolumeProfile(contract: ContractBase, date: string, onChange: () => void): VolumeProfileHandle {
+    const { entry: e, release } = retainEntry(contract, date, onChange, true);
+    return {
+        get: () => ({
+            status: e.status, profile: e.profile, version: e.version, date: e.date, quota: e.quota,
+            busy: e.pending !== null, reloadFailed: e.status === 'ready' && e.pending === null && e.failedAt > 0,
+            liveTotal: e.lastTotal, liveSod: e.lastTotalSod,
+        }),
+        reload: () => {
+            if (e.pending) return 0;
+            const wait = e.fetchedAt + FLOW_RETRY_MIN_MS - Date.now();
+            if (wait > 0) return wait;
+            load(e);
+            return 0;
+        },
+        missing: () => markStale(e),
+        release,
     };
 }
 
