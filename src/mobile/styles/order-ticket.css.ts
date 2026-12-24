@@ -299,6 +299,46 @@ export const deviation = style([footnote, {
     boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 }]);
 
+// ---- 持有與可賣（中性島；放不下時按鍵換到下一行） ----
+
+export const holdingRow = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACE.s2,
+    padding: `${SPACE.s2} ${SPACE.s3}`,
+    borderRadius: RADIUS.md,
+    background: sj.islandBg,
+    minWidth: 0,
+    '@media': {
+        [MORE_CONTRAST]: { boxShadow: `inset 0 0 0 1px ${vars.color.borderBright}` },
+    },
+});
+
+export const holdingText = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+    flex: '1 1 10rem',
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+});
+
+export const holdingMain = style({
+    ...NUMERIC,
+    ...TEXT.callout,
+    fontWeight: 600,
+    color: vars.color.foreground,
+});
+
+export const holdingKeys = style({
+    display: 'flex',
+    flex: '0 0 auto',
+    gap: SPACE.s2,
+    marginLeft: 'auto',
+});
+
 // ---- 資訊（中性島兩欄） ----
 
 export const infoIsland = style({

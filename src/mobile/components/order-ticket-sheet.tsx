@@ -7,7 +7,7 @@
 //   第一列：RouteBadge、帳戶（ticket-account）、鎖說明鍵（切換一行說明）、可當沖標籤
 //   → 精簡報價（中性島）→ 方向鍵 DirectionToggle → [整股｜零股]＋條件摘要（同列，點開三組分段）
 //   → 價格標籤列（即時價＋價別 PopUpButton）＋Stepper → 快捷價 6 欄 → 數量標籤列＋Stepper → 數量 4 欄
-//   → 資訊（中性島）→ 提示（InlineNote）→ 內嵌五檔（中性島）；
+//   → 持有與可賣、「一半／全部」→ 資訊（中性島）→ 提示（InlineNote）→ 內嵌五檔（中性島）；
 //   footer（SheetFooter）：狀態行（回饋 → 第一個停用原因 → 摘要）＋CTA（文字恰為 previewText）。
 // 期貨／選擇權沒有單位與信用，倉別與效期直接以分段顯示。
 //
@@ -46,6 +46,7 @@ import {
     type TicketFields,
 } from '../hooks/use-mobile-ticket';
 import { useTradingExceptPrices } from '../hooks/use-trading-view';
+import { maskQuantitiesIn } from '../lib/mask-quantity';
 import { closeTicket, US_NO_TRADE_TEXT, useMobileUi, type TicketRequest } from '../lib/mobile-store';
 import { isUsKey } from '../lib/product-key';
 import { formatNumber, formatToTick } from '../lib/num-format';
@@ -65,6 +66,7 @@ import { BottomSheet, SheetFooter } from './bottom-sheet';
 import { DepthLadder } from './depth-ladder';
 import { RouteBadge } from './route-badge';
 import { TicketStockConditions } from './ticket/ticket-conditions';
+import { TicketHoldingRow } from './ticket/ticket-holding';
 import { TicketInfo } from './ticket/ticket-info';
 import { TicketQuoteRow } from './ticket/ticket-quote-row';
 
@@ -466,6 +468,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                 items={presets.map(n => ({ key: String(n), label: String(n) }))}
                 onPick={key => t.setQuantity(Number(key))}
             />
+            {account && <TicketHoldingRow t={t} contract={contract} account={account} trading={trading} max={qtyMax} />}
 
             <TicketInfo
                 contract={contract}
@@ -538,7 +541,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                         </p>
                     )}
                     {t.problem && <p className={styles.problem} role='status' data-testid='ticket-problem'>⚠ {t.problem}</p>}
-                    {!t.feedback && t.exitNote && <p className={styles.summary} role='status' data-testid='ticket-exit-note'>{t.exitNote}</p>}
+                    {!t.feedback && t.exitNote && <p className={styles.summary} role='status' data-testid='ticket-exit-note'>{maskQuantitiesIn(t.exitNote, privMoney)}</p>}
                     {!t.feedback && !t.problem && (
                         <p className={styles.summary} data-testid='ticket-summary'>{ticketSummaryText(fields, isFutures, t.estimate, privMoney)}</p>
                     )}

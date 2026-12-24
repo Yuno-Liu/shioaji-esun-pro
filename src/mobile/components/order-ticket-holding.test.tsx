@@ -1,0 +1,200 @@
+// 下單面板：持有與可賣、「全部／一半」、期權保證金與到期日。
+// 平倉判斷用真的 lib/conditional/exit-intent；交易狀態由測試直接給，不打任何 API、不開連線。
+import { createElement } from 'react';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const h = vi.hoisted(() => {
+    const base = { signed: true, person_id: '', username: '', broker_id: '9A95', account_id: '0123456' };
+    return {
+        accounts: { S: { ...base, account_type: 'S' }, F: { ...base, account_type: 'F' } },
+        contract: null as unknown, live: true, privMoney: false, simulation: false as boolean | undefined,
+        state: {} as Record<string, unknown>, listeners: new Set<() => void>(), submit: vi.fn(),
+    };
+});
+vi.mock('../../lib/contracts-cache', () => ({
+    useContract: (code: string | null) => ((h.contract as { code: string }).code === code ? h.contract : undefined),
+    ensureContract: () => Promise.resolve(h.contract), getCachedContract: () => h.contract,
+}));
+vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => h.live, useStreamStatus: () => 'live' }));
+vi.mock('../hooks/use-paced-quote', () => ({
+    sameBest: () => true, useTickQuote: () => undefined,
+    usePacedQuote: (code: string | null, o?: { oddLot?: boolean }) => (code && !o?.oddLot ? { tick: { close: '100' } } : undefined),
+}));
+vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: undefined, loading: false }) }));
+vi.mock('../../lib/account-store', () => ({ useAccounts: () => ({ accounts: [], selectedStock: h.accounts.S, selectedFutures: h.accounts.F, loaded: true, loadError: false }) }));
+vi.mock('../../lib/order-account', () => ({ captureSelectedAccount: (t: 'S' | 'F') => h.accounts[t] }));
+vi.mock('../../lib/account-tradable', () => ({ canTrade: () => true }));
+vi.mock('../../lib/esun', () => ({ isEsunAccount: () => false }));
+vi.mock('../../lib/order-route', () => ({ esunStockLegProblem: () => null }));
+vi.mock('../../lib/risk', () => ({ checkOrderAllowed: () => null, useRiskSettings: () => ({}), dailyLossLimitReached: () => true }));
+vi.mock('../../lib/trade', () => ({ notify: vi.fn(), OrderConfirmCancelled: class extends Error { readonly mutationNotStarted = true; } }));
+vi.mock('../../lib/order-outcome', () => ({ reconcileAfterUnknownOutcome: vi.fn() }));
+vi.mock('../../lib/privacy', () => ({
+    usePrivacyMode: () => false, usePrivacyMoney: () => h.privMoney,
+    maskMoney: (t: string, on: boolean) => (on ? '•••••' : t), secretMoney: (t: string) => t,
+}));
+vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
+vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: h.submit }));
+vi.mock('./route-badge', () => ({ useOrderRoute: () => ({ esun: false, broker: '永豐', simulation: h.simulation }), RouteBadge: () => null }));
+vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'A' }));
+vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: () => new Promise(() => undefined) }));
+vi.mock('../../lib/trading-state', () => ({
+    getTradingState: () => h.state, subscribeTradingState: (l: () => void) => { h.listeners.add(l); return () => { h.listeners.delete(l); }; },
+}));
+vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
+
+import { closeTicket, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
+import { setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { resetUnsettledForTest, trackUnsettled } from '../lib/unsettled';
+import { OrderTicketSheet } from './order-ticket-sheet';
+import { HOLDING_TEXT } from './ticket/ticket-holding';
+
+const stock = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', target_code: null, reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes', update_date: '' };
+const future = { code: 'TXFA7', name: '台指期', security_type: 'FUT', exchange: 'TAIFEX', target_code: null, reference: 100, limit_up: 110, limit_down: 90, day_trade: '', multiplier: 200, tick: 1, update_date: '', last_trading_date: '2099/01/20' };
+const good = { updatedAt: 1, needsReconcile: false, error: null, reasons: [] };
+const cash = (quantity: number, over: object = {}) => ({ account: h.accounts.S, code: '2330', direction: 'Buy', cond: 'Cash', quantity, ...over });
+const selling = (quantity: number) => ({
+    account: h.accounts.S, contract: { code: '2330' }, order: { id: 'w', action: 'Sell', price: 1, quantity, order_lot: 'Common', order_cond: 'Cash' },
+    status: { status: 'Submitted', order_ts: Date.now() / 1000, deal_quantity: 0, cancel_quantity: 0, deals: [] },
+});
+
+let view: ReactTestRenderer | undefined;
+const store = new Map<string, string>();
+const text = (n: ReactTestInstance | string): string => (typeof n === 'string' ? n : n.children.map(text).join(''));
+const all = (id: string) => view!.root.findAll(n => n.props['data-testid'] === id && typeof n.type === 'string');
+const at = (id: string) => (all(id)[0] ? text(all(id)[0]!) : null);
+const qty = () => all('ticket-qty')[0]!.props.value as string;
+const press = (id: string) => act(async () => { all(id)[0]!.props.onClick(); });
+const click = (label: string) => act(async () => { view!.root.findAllByType('button').find(b => text(b).trim() === label)!.props.onClick(); });
+const type = (id: string, value: string) => act(async () => { all(id)[0]!.props.onChange({ target: { value } }); });
+const publish = (patch: object) => act(async () => { h.state = { ...h.state, ...patch }; h.listeners.forEach(l => l()); });
+async function open(req: Partial<Parameters<typeof openTicket>[0]> = {}) {
+    await act(async () => { openTicket({ code: (h.contract as { code: string }).code, action: 'Sell', source: 'button', ...req }); });
+    if (!view) await act(async () => { view = create(createElement(OrderTicketSheet)); });
+}
+const reopen = async (req: Partial<Parameters<typeof openTicket>[0]> = {}) => { await act(async () => { closeTicket(); }); await open(req); };
+
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    store.clear();
+    vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); }, removeItem: (k: string) => { store.delete(k); } });
+    resetMobileUiForTest();
+    resetUnsettledForTest();
+    setResumeGateForTest({ state: 'ready', resumeSeq: 0, staleAcknowledged: false });
+    Object.assign(h, { contract: stock, live: true, privMoney: false, simulation: false });
+    h.state = { positions: [cash(3500)], trades: [], positionIssues: [], loading: false, queries: { positions: good, orders: good, account: good } };
+    h.submit.mockReset().mockResolvedValue({ order: { id: 'x' }, status: { status: 'Submitted' } });
+});
+afterEach(async () => {
+    await act(async () => { view?.unmount(); });
+    view = undefined;
+    vi.unstubAllGlobals();
+});
+
+describe('持有與可賣', () => {
+    it('賣出顯示持有、委託中與可賣；全部、一半只改數量，不送單', async () => {
+        h.state = { ...h.state, trades: [selling(1)] };
+        await open();
+        expect(at('ticket-holding')).toContain('現股 3張+500股・可賣 2張+500股');
+        expect(at('ticket-holding')).toContain('委託中 1張');
+        await press('ticket-exit-all');
+        expect(qty()).toBe('2');
+        await press('ticket-exit-half');
+        expect(qty()).toBe('1');
+        await click('零股');
+        await press('ticket-exit-half');
+        expect(qty()).toBe('1'); // 2,500 股的一半超過 999 股：停用
+        expect(all('ticket-exit-half')[0]!.props.disabled).toBe(true);
+        expect(at('ticket-exit-reason')).toContain('999');
+        expect(h.submit).not.toHaveBeenCalled();
+    });
+
+    it('沒有標示可當沖：今天買進的不算可賣，並寫明', async () => {
+        h.contract = { ...stock, day_trade: 'No' };
+        const bought = { ...selling(1), order: { id: 'b', action: 'Buy', price: 1, quantity: 1, order_lot: 'Common', order_cond: 'Cash' }, status: { ...selling(1).status, status: 'Filled', deal_quantity: 1 } };
+        h.state = { ...h.state, trades: [bought] };
+        await open();
+        expect(at('ticket-holding')).toContain('可賣 2張+500股');
+        expect(at('ticket-holding')).toContain('未計今天買進的 1張');
+    });
+
+    it('買進（不是了結）只顯示持有，沒有鍵；沒有持有照實寫', async () => {
+        await open({ action: 'Buy' });
+        expect(at('ticket-holding')).toContain('現股 3張+500股');
+        expect(all('ticket-exit-all')).toHaveLength(0);
+        await publish({ positions: [] });
+        expect(at('ticket-holding')).toBe(`${HOLDING_TEXT.none}現股`);
+    });
+
+    it('按下時以當下的持倉重算', async () => {
+        await open();
+        h.state = { ...h.state, positions: [cash(1000)] }; // 已變動，畫面還沒重繪
+        await press('ticket-exit-all');
+        expect(qty()).toBe('1');
+        h.state = { ...h.state, queries: { positions: { ...good, needsReconcile: true }, orders: good, account: good } };
+        await type('ticket-qty', '7');
+        await press('ticket-exit-all');
+        expect(qty()).toBe('7');
+    });
+
+    it.each<[string, () => unknown]>([
+        ['持倉待對帳', () => publish({ queries: { positions: { ...good, needsReconcile: true }, orders: good, account: good } })],
+        ['委託還沒讀過', () => publish({ queries: { positions: good, orders: { ...good, updatedAt: null }, account: good } })],
+        ['有結果未知的委託', () => act(async () => { trackUnsettled('outcome', ''); })],
+        ['資料可能過期（已勾選了解）', () => act(async () => { setResumeGateForTest({ state: 'stale-data', resumeSeq: 1, staleAcknowledged: true }); })],
+        ['回到前景同步中', () => act(async () => { setResumeGateForTest({ state: 'resyncing', resumeSeq: 1, staleAcknowledged: false }); })],
+        ['連線中斷', () => { h.live = false; return publish({}); }],
+        ['環境未確認', () => { h.simulation = undefined; return publish({ trades: [] }); }],
+    ])('%s：顯示待確認、兩顆鍵停用', async (_name, change) => {
+        await open();
+        expect(all('ticket-exit-all')[0]!.props.disabled).toBe(false);
+        await change();
+        await act(async () => { view!.update(createElement(OrderTicketSheet)); });
+        expect(at('ticket-holding')).toContain(HOLDING_TEXT.unknown);
+        expect(at('ticket-holding')).not.toMatch(/\d/);
+        expect([all('ticket-exit-all')[0]!.props.disabled, all('ticket-exit-half')[0]!.props.disabled]).toEqual([true, true]);
+        await press('ticket-exit-all');
+        expect(qty()).toBe('1');
+    });
+
+    it('遮蔽金額：持有、可賣與平倉說明都遮住；帶入的數量與預覽鍵照實', async () => {
+        h.privMoney = true;
+        h.state = { ...h.state, trades: [selling(1)] };
+        await open();
+        expect(at('ticket-holding')).not.toMatch(/\d/);
+        await press('ticket-exit-all');
+        expect(qty()).toBe('2');
+        expect(at('ticket-preview')).toContain('2 張');
+        expect(at('ticket-exit-note')).toContain('可平 ••••• 張');
+    });
+
+    it('期貨：可平口數；倉別選新倉就沒有鍵', async () => {
+        h.contract = future;
+        h.state = { ...h.state, positions: [{ account: h.accounts.F, code: 'TXFA7', direction: 'Buy', quantity: 5 }] };
+        await open();
+        expect(at('ticket-holding')).toContain('多單 5 口・可平 5 口');
+        await press('ticket-exit-half');
+        expect(qty()).toBe('2');
+        await click('新倉');
+        expect(all('ticket-exit-all')).toHaveLength(0);
+    });
+});
+
+describe('期權的保證金與到期日', () => {
+    const margin = { available_margin: 123456, equity: 1, initial_margin: 1, today_balance: 1 };
+    it('下單帳戶的可用保證金附時間、到期日；遮蔽金額遮住保證金；股票不顯示', async () => {
+        h.contract = future;
+        h.state = { ...h.state, positions: [], funds: [{ account: h.accounts.F, margin, updatedAt: Date.UTC(2026, 11, 24, 1) }] };
+        await open({ action: 'Buy' });
+        expect(at('ticket-margin')).toContain('$123,456');
+        expect(at('ticket-margin')).toContain('12/24 09:00');
+        expect(at('ticket-expiry')).toMatch(/^到期日 2099\/01\/20・剩 \d+ 天$/);
+        h.privMoney = true;
+        await publish({ trades: [{}].slice(1) });
+        expect(at('ticket-margin')).not.toContain('123,456');
+        h.contract = stock;
+        await reopen({ action: 'Buy' });
+        expect([at('ticket-margin'), at('ticket-expiry')]).toEqual([null, null]);
+    });
+});

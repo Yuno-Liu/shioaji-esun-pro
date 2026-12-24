@@ -855,6 +855,8 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
         exitNote: problem ? null : ticketExitNote(contract, account, fields),
         busy,
         feedback,
+        /** 連線、同步與環境都確認過，帳戶的持倉與委託可以拿來算可賣量 */
+        accountDataReady: tradingLive && gate.state === 'ready' && route?.simulation !== undefined && activity.envSwitch === null,
         estimate: estimateAmount(contract, fields, lastPrice),
         setAction,
         setPriceType,
