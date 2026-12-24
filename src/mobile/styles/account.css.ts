@@ -792,6 +792,77 @@ export const pnlValue = style({
     whiteSpace: 'nowrap',
 });
 
+// ---- 每日損益長條 ----
+
+/** 選到的日期與金額 */
+export const dayReadout = style({
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    columnGap: SPACE.s2,
+    margin: 0,
+    ...TEXT.subhead,
+    ...NUMERIC,
+});
+
+/** 圖區：整塊都可點、可左右拖；直向捲動留給頁面 */
+export const dayChart = style([focusRing, {
+    position: 'relative',
+    display: 'flex',
+    height: '8rem',
+    margin: `${SPACE.s1} 0`,
+    borderRadius: RADIUS.sm,
+    touchAction: 'pan-y',
+    userSelect: 'none',
+    WebkitUserSelect: 'none',
+    WebkitTapHighlightColor: 'transparent',
+    cursor: 'pointer',
+}]);
+
+/** 一天一格；長條置中、最寬 24px，相鄰留空隙（天數多時 1px） */
+export const dayBand = style({
+    position: 'relative',
+    flex: '1 1 0',
+    minWidth: 0,
+    padding: '0 1px',
+    selectors: { '&[data-selected="true"]': { background: sj.islandBg } },
+});
+
+const dayBarBase = style({
+    position: 'absolute',
+    left: '1px',
+    right: '1px',
+    maxWidth: '24px',
+    minHeight: '2px',
+    margin: '0 auto',
+});
+
+/** 圓角只在資料端，零線那端是直角 */
+export const dayBar = styleVariants({
+    up: [dayBarBase, { background: vars.color.up, borderRadius: '4px 4px 0 0' }],
+    down: [dayBarBase, { background: vars.color.down, borderRadius: '0 0 4px 4px' }],
+});
+
+export const dayZero = style({
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    height: '1px',
+    background: vars.color.borderBright,
+    pointerEvents: 'none',
+});
+
+export const dayAxis = style({
+    display: 'flex',
+    justifyContent: 'space-between',
+    gap: SPACE.s2,
+    margin: 0,
+    ...TEXT.caption,
+    ...NUMERIC,
+    color: vars.color.mutedForeground,
+});
+
 /** 「≈ 金額」不拆行（退佣合計、退佣後損益、每列退佣小字） */
 export const nowrap = style({ whiteSpace: 'nowrap' });
 

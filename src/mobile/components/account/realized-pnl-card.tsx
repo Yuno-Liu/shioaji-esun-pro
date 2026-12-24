@@ -19,6 +19,7 @@
 //   玉山成交明細在卡片層讀 store（hook 無條件呼叫，不適用時傳 null），每列只算一次，列、合計、玉山展開明細三處用同一個結果。
 //   合計與各市場分項之後、逐筆明細之前顯示「預估退佣合計（估）」「其中買進／賣出」「退佣後損益（估）」、無法估算的筆數與各券商設定；
 //   沒有月退時只顯示提示。每列與玉山展開明細另列買進、賣出兩邊的退佣（核心 src/lib/realized-rebate，桌面玉山明細共用）。只讀，沒有下單入口。
+// - 統計（realized-stats-view.tsx；有明細列才顯示）：勝率、平均賺賠、每日長條、每檔合計與涵蓋期間，在本機由已查到的明細計算。
 // - 永豐列（股票與期貨；帳戶不是玉山）另有「沖銷明細」展開（tw-pnl-detail，retryableLazy 延遲載入的獨立 chunk）：展開才掛載並查一次
 //   fetchTwProfitDetail，收合不查、重試由使用者按。損益列表重新查詢（state.updatedAt 改變）後已展開的沖銷明細自動收合
 //   （sidecar 快取 id 與列表都已換新；不自動重查）。玉山列維持既有的「交易成本明細」，沒有沖銷明細入口。
@@ -66,6 +67,7 @@ import { Skeleton } from '../../ui/skeleton';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy } from '../route-error-boundary';
 import { accountQueryHintKind, accountQueryHintText, rawReplyText } from './account-query-notice';
 import { brokerName, CollapsibleCard, Item, RefreshButton, useNow } from './account-ui';
+import { RealizedStatsView } from './realized-stats-view';
 import { PeriodRangeFields, usePeriodRange, type CustomRangeSlot } from './period-range';
 
 interface PnlPlan {
@@ -298,6 +300,12 @@ function EsunRowDetail({ row, info }: { row: RealizedPnlRow; info: RowInfo }) {
     );
 }
 
+/** 列本身帶的商品名稱（列的 name、玉山成交明細的 stk_na）；沒有為 null */
+function knownRowName(row: RealizedPnlRow, info: RowInfo): string | null {
+    const own = (row as { name?: unknown }).name;
+    return (typeof own === 'string' && own.trim()) || info.esun.detail?.name || null;
+}
+
 /**
  * 一列已實現損益：商品名稱為主、代碼為次（同自選列）。名稱依序取列本身的 name、玉山成交明細的 stk_na，
  * 都沒有才查合約快取（lib/contract-names：每個不重複代碼最多一次合約查詢，失敗只顯示代碼）。
@@ -309,8 +317,7 @@ function PnlRow({ row, info, showDate, version }: { row: RealizedPnlRow; info: R
     const rebate = info.rebate.status === 'ok' ? info.rebate.rebate : null;
     const plain = (n: number | null) => maskMoney(n === null ? '—' : n.toLocaleString('en-US'), privMoney);
     const code = canonicalBrokerCode(String(row.code ?? '')) || String(row.code ?? '');
-    const own = (row as { name?: unknown }).name;
-    const known = (typeof own === 'string' && own.trim()) || esun.detail?.name || null;
+    const known = knownRowName(row, info);
     const lookup = realizedLookupCode(code, row.market);
     const name = useContractName(known ? code : lookup, known);
     const meta = [name ? code : '', MARKET_TEXT[row.market], showDate && row.date ? row.date : ''].filter(Boolean).join(' · ');
@@ -510,7 +517,12 @@ export function RealizedPnlCard() {
                             <RebateSummary result={result} infos={infos} costs={costs} />
                             {result.rows.length === 0
                                 ? <p className={styles.note}>這個區間沒有已實現損益。</p>
-                                : <PnlRows result={result} infos={infos} showDate={range.begin !== range.end} version={state.updatedAt ?? 0} />}
+                                : (
+                                    <>
+                                        <RealizedStatsView result={result} range={range} nameAt={i => knownRowName(result.rows[i]!, infos[i]!)} />
+                                        <PnlRows result={result} infos={infos} showDate={range.begin !== range.end} version={state.updatedAt ?? 0} />
+                                    </>
+                                )}
                         </>
                     )}
                     {state.error && <p className={styles.warning} role='alert'>已實現損益查詢失敗：{state.error}</p>}
