@@ -1066,6 +1066,8 @@ y=99 ┌ 把手 36×5                                                   ┐ 17
 
 **委託操作面板**（`order-action-sheet.tsx`，樣式改用新檔 `styles/order-action.css.ts`，`orders.css.ts` 本塊不動）：流程不變（選單 → 改價／減量／刪單子畫面 → 滑動確認）。頂部 GroupedSection 摘要（方向小膠囊、條件、ProgressBar 成交進度沿用 aria-label、路由、時間、書號）；選單為 ListRow（Pencil「改價」、Minus「減量」、Trash2「刪單」danger；按鈕文字恰為動作名；不可用原因放按鈕外）；子畫面用 Stepper（aria-label「新的委託價格」「新的剩餘數量（張）」沿用）＋footer SlideToConfirm（改價、減量 neutral；刪單 danger；label 文字沿用）＋「返回」文字鍵。`kind` 為 price／qty／cancel 時直接進入對應子畫面（沿用 `openOrderAction(tradeId, kind)`）。面板標題（也是對話框名稱）為「委託操作 名稱 代碼」，與委託明細面板「委託明細 名稱 代碼」一致；名稱還沒到時只有代碼（名稱規則見 §7.6）。
 
+- **改價的買一／賣一／成交**（2026-12-24，`PriceKeys`）：新價格下方三個等寬的鍵，第二行是價格。點了只填「新價格」，之後的檢查與滑動確認不變。行情規則同下單面板（`hooks/use-live-prices.ts`）：訂閱中斷過、上一個時段的價不算，那個鍵停用、顯示「—」、讀作「買一（等待行情）」，新的到達才恢復；正在重新同步、沒有連線、送出中時三個都停用。摘要的「目前價格」改稱「目前委託價」，避免和市價混淆。
+
 **全部刪單、刪除已選、平倉說明、解除鎖單**：沿用各自內容與流程，換成 GroupedSection／InlineNote／footer 滑塊版型；送出中 `dismissible=false` 只輕彈；批次進度以 aria-live 宣告（沿用文字）。
 
 ### 7.6 委託（`orders-page.tsx`、`order-detail-sheet.tsx`、`orders.css.ts`）
@@ -1083,6 +1085,11 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 ```
 
 - 列上動作 Chip（`order-row-price`、`order-row-qty`、`order-row-cancel`）只呼叫 `openOrderAction(id, 'price'|'qty'|'cancel')`；改價、減量受既有閘門停用規則，刪單不受限（沿用）。
+- **現價與差幾檔**（2026-12-24，`components/order-row-quote.tsx`、`lib/order-gap.ts`）：未成交的列多一行「現價 582・差 4 檔」。買單等價格跌下來、賣單等價格漲上去；到了寫「已到委託價」，過了寫「已超過 2 檔」（可能正在排隊或快成交）。
+  - 只有看得見的列訂閱，而且只訂成交、不訂五檔；離開畫面就退訂。同一檔好幾筆共用一份訂閱與一次快照。每秒最多更新約兩次，只重繪這一行。
+  - 訂閱中斷過、上一個時段的價不顯示，新的到達前是「現價 —」（位置先留著，列高不變）。
+  - 檔數用改價步進同一套級距一檔一檔數；期權級距表還沒讀到、委託價不在檔位上、差超過 1,000 檔時只顯示現價。市價單沒有委託價，也只顯示現價。
+  - 盤中零股比零股行情；盤後零股、定盤、鉅額、興櫃沒有可以比較的即時成交，沒有這一行。
 - 選取模式：勾選圈 44px、列內容右移；`orders-select-toolbar`（已選 N 筆、全選／全不選、完成）與「刪除已選（N 筆）」（`orders-cancel-selected`）以 `ShellSlot slot="bottom"` 放在分頁列上方（測試原地渲染）；按下開批次刪單面板（仍需滑動確認）。切分頁或帳戶清除選取（沿用）。
 - 成交分頁：精簡列＋尾端合計 GroupedSection（遮蔽沿用）。載入 Skeleton（保留「委託載入中…」）；空狀態 EmptyState（`orders-empty` 文字沿用）。
 - 遮蔽金額：委託列、委託明細與成交分頁的委託、成交、剩餘、已取消數量，以及券商訊息裡的張股口元數字，都以 ••••• 顯示；進度條的無障礙名稱不含數量。價格、成交均價不遮蔽。改價、減量、刪單面板與全部刪單、批次刪單是確認用，照實顯示（`OrderLines` 的 `mask` 只由委託頁傳入）；標示「結果未確認，點開處理」的委託，在委託列與明細面板也照實顯示，使用者要拿數量到券商核對是哪一筆。

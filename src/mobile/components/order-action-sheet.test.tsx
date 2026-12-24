@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
     live: true,
     meta: new Map<string, unknown>(),
     contracts: {} as Record<string, unknown>,
+    prices: { last: null, bid1: null, ask1: null } as { last: number | null; bid1: number | null; ask1: number | null },
 }));
 const m = vi.hoisted(() => ({
     notify: vi.fn(),
@@ -31,6 +32,8 @@ vi.mock('../../lib/trade-mutations', () => ({
     maskIdentifiers: (s: string) => s.replace(/\b[A-Z][A-Z0-9]\d{8}\b/g, '***'),
 }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => h.live }));
+// 現價不開真的行情連線（規則見 hooks/use-live-prices.test.ts）
+vi.mock('../hooks/use-live-prices', () => ({ useLivePrices: () => (h.prices) }));
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: (code: string | null) => (code ? h.contracts[code] : undefined),
     ensureContract: () => Promise.resolve(undefined),
@@ -39,7 +42,7 @@ vi.mock('../../lib/esun/account-details', () => ({
     useEsunOrderMeta: (t: { order: { id: string } } | null) => (t ? h.meta.get(t.order.id) ?? null : null),
 }));
 vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false, secretMoney: (t: string) => t }));
-vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
+vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined, useTickBandsVersion: () => 0 }));
 vi.mock('./route-badge', () => ({
     useOrderRoute: (a: { broker_id: string } | null) => (a ? { esun: false, broker: '永豐', simulation: false } : null),
     useRowRoute: (a: { broker_id: string } | null) => (a ? { esun: false, broker: '永豐', simulation: false } : null),
@@ -124,6 +127,7 @@ beforeEach(() => {
     h.live = true;
     h.meta.clear();
     h.contracts = {};
+    h.prices = { last: null, bid1: null, ask1: null };
     m.assertLive.mockImplementation(() => undefined);
     resetMobileUiForTest();
     setResumeGateForTest(null);
@@ -223,6 +227,44 @@ describe('OrderActionSheet — 選單', () => {
         await open('missing', 'cancel');
         expect(text(sheet())).toContain(ORDER_ACTION_TEXT.notFound);
         expect(slide()).toBeUndefined();
+    });
+});
+
+describe('OrderActionSheet — 改價的市價快捷鍵', () => {
+    const key = (label: string) => button(label)!;
+    beforeEach(() => { h.contracts = { '2330': { ...trade('o1').contract, limit_up: 1185, limit_down: 975 } }; });
+
+    it('點賣一只填價格；仍要滑動，而且原本的檢查照跑', async () => {
+        h.prices = { bid1: 1090, ask1: 1095, last: 1080 };
+        await open('o1', 'price');
+        expect(key('買一').props['data-price']).toBe('1,090');
+        await press('賣一');
+        expect(byTestId('order-action-price')[0]!.props.value).toBe('1095');
+        expect(slide()!.props).toMatchObject({ label: '滑動確認 改價 → 1,095', disabled: false });
+        expect(m.updatePrice).not.toHaveBeenCalled();
+        await press('成交');
+        expect(slide()!.props.disabledReason).toBe(ORDER_ACTION_TEXT.priceSame);
+        expect(m.updatePrice).not.toHaveBeenCalled();
+    });
+
+    it('沒有現在的價時那個鍵停用，不影響其他鍵與已輸入的價格', async () => {
+        h.prices = { bid1: null, ask1: 1095, last: null };
+        await open('o1', 'price');
+        expect(key('買一').props).toMatchObject({ disabled: true, 'aria-label': '買一（等待行情）' });
+        expect(key('成交').props.disabled).toBe(true);
+        expect(key('賣一').props.disabled).toBe(false);
+        await press('賣一');
+        h.prices = { bid1: null, ask1: null, last: null };
+        await rerender();
+        expect(key('賣一').props.disabled).toBe(true);
+        expect(byTestId('order-action-price')[0]!.props.value).toBe('1095');
+    });
+
+    it('正在重新同步或沒有連線時全部停用', async () => {
+        h.prices = { bid1: 1090, ask1: 1095, last: 1090 };
+        h.live = false;
+        await open('o1', 'price');
+        expect(byTestId('order-action-price-key').map(b => b.props.disabled)).toEqual([true, true, true]);
     });
 });
 

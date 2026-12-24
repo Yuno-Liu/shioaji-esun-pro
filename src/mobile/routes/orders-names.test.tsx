@@ -38,6 +38,8 @@ vi.mock('../../lib/trade-mutations', () => ({
     maskIdentifiers: (s: string) => s,
 }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
+// 現價不開真的行情連線（規則見 hooks/use-live-prices.test.ts）
+vi.mock('../hooks/use-live-prices', () => ({ useLivePrices: () => ({ last: null, bid1: null, ask1: null }) }));
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: (code: string | null) => useSyncExternalStore(
         (l: () => void) => { h.listeners.add(l); return () => { h.listeners.delete(l); }; },
@@ -52,7 +54,7 @@ vi.mock('../../lib/privacy', () => ({
     maskMoney: (text: string) => text,
     secretMoney: (text: string) => text,
 }));
-vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
+vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined, useTickBandsVersion: () => 0 }));
 vi.mock('../components/route-badge', () => ({
     useOrderRoute: () => ({ esun: false, broker: '永豐', simulation: true }),
     useRowRoute: () => ({ esun: false, broker: '永豐', simulation: true }),
@@ -165,9 +167,9 @@ describe('委託頁 商品名稱', () => {
         // 名稱為主（第一個 span）、代碼為次
         const parts = byTestId('order-instrument', row('o2'))[0]!.findAllByType('span').slice(1).map(text);
         expect(parts).toEqual(['鴻海', '2317']);
-        // 期貨查詢帶合約類別；每個不重複代碼一次
+        // 期貨查詢帶合約類別；每個不重複代碼一次（2330 已經有名稱，但現價要用合約）
         expect(m.ensure).toHaveBeenCalledWith('TXFL6', 'FUT');
-        expect(m.ensure).toHaveBeenCalledTimes(3);
+        expect(m.ensure).toHaveBeenCalledTimes(4);
     });
 
     it('queries the contract cache once per distinct code across rows, deals and sheets', async () => {

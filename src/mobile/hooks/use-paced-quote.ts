@@ -3,6 +3,7 @@
 // 上游 useQuote 每次行情通知（最多每 50 ms）都重繪，而且一律訂閱成交與五檔。桌面照舊用它；手機的大元件改用這裡的：
 // - usePacedQuote：訂閱同 useQuote；閒置時第一筆立即顯示，之後每 QUOTE_REPAINT_MS 顯示最新的一筆。
 //   same 決定哪些改變不必重繪（交易頁標頭只看成交、下單面板只看成交價與買賣一）。
+//   tickOnly 只訂成交（委託列）；every 改變重繪的間隔。
 // - useTickQuote：自選列用，只訂成交（指數訂 Quote；美股照原本兩種都訂）。列自己節流重繪。
 // 成交也一樣：訂閱中斷過的最後一筆成交照樣放在 tick（圖表、清單可以繼續顯示），但帶 tradeOld，下單面板與條件單不當它是現在的價。
 // store 裡的五檔可能是上次看這檔時留下的（自選列只訂成交後，五檔離開交易頁就停了），或斷線前的：訂閱中斷過
@@ -47,7 +48,7 @@ export const sameBest: SameQuote = (a, b) => sameFrames(a, b) || (
     && frameKey(a?.bidask) === frameKey(b?.bidask));
 
 /** 一個元件看的一檔行情：get 回傳目前顯示的那一份 */
-export function pacedFeed(code: string | null, oddLot = false, same: SameQuote = sameFrames) {
+export function pacedFeed(code: string | null, oddLot = false, same: SameQuote = sameFrames, every = QUOTE_REPAINT_MS) {
     const read = (): Quote => {
         const q = code ? getQuote(code, oddLot) : undefined;
         const oldBook = isOldFrame(q?.bidask);
@@ -75,7 +76,7 @@ export function pacedFeed(code: string | null, oddLot = false, same: SameQuote =
                 if (next?.tick?.simtrade && seen?.tick && !seen.tick.simtrade) show(seen);
                 seen = next;
                 if (timer !== undefined) return;
-                const wait = shownAt + QUOTE_REPAINT_MS - Date.now();
+                const wait = shownAt + every - Date.now();
                 if (wait <= 0) { show(next); return; }
                 timer = setTimeout(() => { timer = undefined; show(seen); }, wait);
             };
@@ -97,7 +98,11 @@ function useRetained(code: string | null, oddLot: boolean, tickOnly: boolean) {
         if (code) {
             void ensureContract(code).then(c => {
                 if (!active) return;
-                if (tickOnly && c.security_type !== 'IND' && c.region !== 'US') { release = retainQuote(c, 'Tick'); return; }
+                if (tickOnly && c.security_type !== 'IND' && c.region !== 'US') {
+                    // 零股行情只有股票有（同 retainContractQuotes）
+                    if (!oddLot || c.security_type === 'STK') release = retainQuote(c, 'Tick', oddLot ? { oddLot } : undefined);
+                    return;
+                }
                 const drop = retainContractQuotes(c, oddLot ? { oddLot } : undefined);
                 const unwatch = tickOnly ? undefined : watchQuietBook(c, oddLot);
                 release = () => { unwatch?.(); drop(); };
@@ -107,9 +112,18 @@ function useRetained(code: string | null, oddLot: boolean, tickOnly: boolean) {
     }, [code, oddLot, tickOnly]);
 }
 
-export function usePacedQuote(code: string | null, { oddLot = false, same = sameFrames }: { oddLot?: boolean; same?: SameQuote } = {}): Quote {
-    useRetained(code, oddLot, false);
-    const feed = useMemo(() => pacedFeed(code, oddLot, same), [code, oddLot, same]);
+export interface PacedQuoteOptions {
+    oddLot?: boolean;
+    same?: SameQuote;
+    /** 只訂成交，不下載用不到的五檔 */
+    tickOnly?: boolean;
+    /** 最快多久重繪一次（毫秒） */
+    every?: number;
+}
+
+export function usePacedQuote(code: string | null, { oddLot = false, same = sameFrames, tickOnly = false, every = QUOTE_REPAINT_MS }: PacedQuoteOptions = {}): Quote {
+    useRetained(code, oddLot, tickOnly);
+    const feed = useMemo(() => pacedFeed(code, oddLot, same, every), [code, oddLot, same, every]);
     return useSyncExternalStore(feed.subscribe, feed.get);
 }
 

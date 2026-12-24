@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
     live: true,
     meta: new Map<string, unknown>(),
     contracts: {} as Record<string, unknown>,
+    prices: { last: null, bid1: null, ask1: null } as { last: number | null; bid1: number | null; ask1: number | null },
     privMode: false,
     privMoney: false,
     /** 列元件渲染次數：OrderRow 每次渲染呼叫一次 useEsunOrderMeta；DealItem 每次渲染呼叫一次 mobileAccountLabel */
@@ -57,6 +58,8 @@ vi.mock('../../lib/trade-mutations', () => ({
     maskIdentifiers: (s: string) => s.replace(/\b[A-Z][A-Z0-9]\d{8}\b/g, '***'),
 }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => h.live }));
+// 現價不開真的行情連線（規則見 hooks/use-live-prices.test.ts）
+vi.mock('../hooks/use-live-prices', () => ({ useLivePrices: () => (h.prices) }));
 vi.mock('../../lib/contracts-cache', () => ({
     getCachedContract: (code: string) => h.contracts[code],
     useContract: (code: string | null) => (code ? h.contracts[code] : undefined),
@@ -74,7 +77,7 @@ vi.mock('../../lib/privacy', () => ({
     maskMoney: (text: string, priv: boolean) => (priv ? '•••••' : text),
     secretMoney: (text: string) => text,
 }));
-vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
+vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined, useTickBandsVersion: () => 0 }));
 vi.mock('../components/route-badge', () => ({
     useOrderRoute: (a: { broker_id: string } | null) => (a ? { esun: a.broker_id.startsWith('884'), broker: a.broker_id.startsWith('884') ? '玉山' : '永豐', simulation: true } : null),
     useRowRoute: (a: { broker_id: string } | null) => (a ? { esun: a.broker_id.startsWith('884'), broker: a.broker_id.startsWith('884') ? '玉山' : '永豐', simulation: true } : null),
@@ -164,6 +167,7 @@ beforeEach(() => {
     h.live = true;
     h.meta.clear();
     h.contracts = {};
+    h.prices = { last: null, bid1: null, ask1: null };
     h.privMode = false;
     h.privMoney = false;
     m.assertLive.mockImplementation(() => undefined);
@@ -177,6 +181,18 @@ afterEach(async () => {
     view = undefined;
     vi.useRealTimers();
     vi.unstubAllGlobals();
+});
+
+describe('OrdersPage — 現價', () => {
+    it('只有未成交的列有現價與差幾檔', async () => {
+        h.contracts = { '2330': { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE' } };
+        h.prices = { last: 1090, bid1: null, ask1: null };
+        setState([trade('o1'), trade('o2', { status: { status: 'Filled', deal_quantity: 5 } }), trade('o3', { status: { status: 'Cancelled', cancel_quantity: 5 } })]);
+        await render();
+        await press(byTestId('orders-tab-all')[0]!);
+        expect(rows()).toHaveLength(3);
+        expect(byTestId('order-live').map(text)).toEqual(['現價 1,090・差 2 檔']);
+    });
 });
 
 describe('OrdersPage — 分類與顯示', () => {

@@ -15,6 +15,21 @@ import type { Snapshot } from '../../lib/types/market';
 
 /** 每檔只留最近一份；key 不同（訂閱中斷過、又開盤了）就不能再用 */
 const answers = new Map<string, { key: string; snapshot: Snapshot }>();
+/** 還在讀的：同一檔、同一段訂閱只讀一次（委託頁同一檔可能有好幾筆） */
+const reading = new Map<string, Promise<Snapshot>>();
+
+function readOnce(contract: ContractInfo, id: string): Promise<Snapshot> {
+    let request = reading.get(id);
+    if (!request) {
+        request = fetchSnapshots([contract]).then(list => {
+            const found = list.find(s => matchesSnapshot(s, contract.code, contract.target_code));
+            if (!found) throw new Error('沒有快照');
+            return found;
+        }).finally(() => { reading.delete(id); });
+        reading.set(id, request);
+    }
+    return request;
+}
 
 export const SNAPSHOT_WAIT_MS = 5_000;
 
@@ -35,10 +50,8 @@ export function useLiveSnapshot(contract: ContractInfo | undefined, needed: bool
     useEffect(() => {
         if (!fetching || !contract) return;
         let active = true;
-        fetchSnapshots([contract]).then(list => {
+        readOnce(contract, `${code}|${key}`).then(found => {
             if (!active) return; // 訂閱又中斷過或面板關了：不蓋掉後來讀的
-            const found = list.find(s => matchesSnapshot(s, contract.code, contract.target_code));
-            if (!found) throw new Error('沒有快照');
             answers.set(code, { key, snapshot: found });
             rerender(found);
         }).catch(() => { if (active) setFailed(`${code}|${key}`); });
