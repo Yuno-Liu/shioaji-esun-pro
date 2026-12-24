@@ -1,5 +1,6 @@
 // 交易頁［上一檔］［下一檔］（設計規格 §7.3）：連按合併、換商品途中不能對舊商品下單、面板開著或送單中沒有作用、
 // 不繞圈、replace 導覽、分頁沿用、自選補上。圖表、五檔、明細以替身取代；路由用真的 hash-router（location／history 替身）。
+import '../../test/server-mode-confirmed';
 import { createElement, useSyncExternalStore } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

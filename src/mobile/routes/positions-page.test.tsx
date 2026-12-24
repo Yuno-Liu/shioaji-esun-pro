@@ -2,6 +2,7 @@
 // 股票平倉呼叫 placeStockExitByShares（含 orderCond）；stockExitFor 回傳原因時不送出；期貨平倉 ocType 'Cover'、價格 null；
 // 說明面板未按「繼續」不呼叫 lib；ResumeGate 不允許時 beforeSend 丟出；結果分類（取消／未送出／結果未知）；
 // 加碼在帳戶不同時不直接開啟面板；信用部位加碼停用；合計與遮蔽；更新鍵冷卻。
+import '../../test/server-mode-confirmed';
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';

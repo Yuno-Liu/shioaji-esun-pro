@@ -1,4 +1,5 @@
 // 交易頁（規格 §6.2）：標頭文字、持倉摘要（遮金額）、未成交筆數、買進／賣出只開下單面板
+import '../../test/server-mode-confirmed';
 import { readFileSync } from 'node:fs';
 import { StrictMode, createElement, useSyncExternalStore, type ReactElement } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
