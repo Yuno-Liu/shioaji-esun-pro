@@ -135,26 +135,32 @@ function gapText(l: Leaf, v: number): string | null {
 /**
  * 清單用的「現在 1,000 元，還差 50 元（5%）」；沒有值、或這種條件算不準時回 null，不猜。
  * 值一律是引擎判斷條件時用的那一個（每次讀清單帶回來），這裡不訂閱行情。
- * current：清單是現在的、引擎正在判斷；不是時只寫上次的值，不算距離。
+ * current：清單是現在的、引擎有在運作；不是時只寫上次的值，不算距離。
+ * judging：這一筆正在判斷；不是時（已觸發、待確認、暫停…）條件到了也不會動作，不算距離。
  */
-export function leafNowText(l: Leaf, r: LeafResult | undefined, current: boolean, now: number): string | null {
+export function leafNowText(l: Leaf, r: LeafResult | undefined, current: boolean, judging: boolean, now: number): string | null {
     if (!r) return null;
     if (l.kind === 'atTime' || l.kind === 'flatten') {
         const at = l.kind === 'atTime' ? l.params.at : taipeiEpoch(taipeiDate(now), l.params.time);
-        return current && r.value === 'false' && at !== null && at > now ? leftText(at - now) : null;
+        return current && judging && r.value === 'false' && at !== null && at > now ? leftText(at - now) : null;
     }
     if (r.observed === null || !['price', 'changePct', 'dayVolume', 'bookLevel'].includes(l.kind)) return null;
-    if (!current) return `上次 ${observedText(l, r)}`;
-    const gap = r.value === 'false' ? gapText(l, r.observed) : null;
+    // 無法判斷時（行情中斷、五檔太久沒更新）值是之前留下的；只有「等價格先回到另一側」的值是現在的
+    if (!current || (r.value === 'unknown' && r.reason !== 'waitOtherSide')) return `上次 ${observedText(l, r)}`;
+    const gap = judging && r.value === 'false' ? gapText(l, r.observed) : null;
     return `現在 ${observedText(l, r)}${gap ? `，${gap}` : ''}`;
 }
 
 const LEAF_LABEL: Partial<Record<Leaf['kind'], string>> = { price: '成交價', changePct: '漲跌幅', dayVolume: '今天總量', atTime: '時間', flatten: '時間' };
-/** 一個條件單的目前值，一個條件一行。好幾個條件、或看的是別的商品時，前面寫是哪一個 */
-export function planNowLines({ plan, leaves }: PlanView, current: boolean, now: number): string[] {
+/**
+ * 一個條件單的目前值，一個條件一行。好幾個條件、或看的是別的商品時，前面寫是哪一個。
+ * 只有監看中、沒有全部暫停、還沒送過委託的才寫離成立多遠（同引擎 evaluatePlan 會判斷的）
+ */
+export function planNowLines({ plan, leaves, intents }: PlanView, current: boolean, pausedAll: boolean, now: number): string[] {
     const all = plan.rule.all;
+    const judging = plan.status === 'armed' && !pausedAll && intents.length === 0;
     return all.flatMap(l => {
-        const text = leafNowText(l, leaves.find(r => r.leafId === l.id), current, now);
+        const text = leafNowText(l, leaves.find(r => r.leafId === l.id), current, judging, now);
         if (text === null) return [];
         const other = l.contract.code !== plan.contract.code ? `${nameOf(l.contract)} ` : '';
         return [other || all.length > 1 ? `${other}${LEAF_LABEL[l.kind] ?? ''}${l.kind === 'bookLevel' ? `${priceText(l.params.price)} 元${bookWord(l.params.book)}` : ''}：${text}` : text];

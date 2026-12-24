@@ -228,6 +228,15 @@ describe('清單的目前值', () => {
         expect(now()).toEqual(['上次 1,000 元']);
     });
 
+    it('全部暫停中、已觸發的：不寫離觸發多遠', async () => {
+        engine.plans = [view({ id: 'p1', status: 'firing' }), view({ id: 'p2' })];
+        await render();
+        expect(now().sort()).toEqual(['現在 1,000 元', '現在 1,000 元，還差 50 元（5%）']);
+        engine.status = status({ pausedAll: { on: true, reason: 'userPaused', at: NOW } });
+        await flush(5_000);
+        expect(now()).toEqual(['現在 1,000 元', '現在 1,000 元']);
+    });
+
     it('已結束的不顯示；沒有值的不顯示', async () => {
         engine.plans = [
             view({ id: 'p1', status: 'cancelled' }),

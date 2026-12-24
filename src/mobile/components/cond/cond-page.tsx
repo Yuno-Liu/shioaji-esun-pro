@@ -75,7 +75,7 @@ function ResumeAllSheet({ open, snapshot, onClose, onNote }: { open: boolean; sn
     );
 }
 
-function PlanRow({ view, now, past, ready, current, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; current: boolean; onOpen: (id: string) => void }) {
+function PlanRow({ view, now, past, ready, current, pausedAll, onOpen }: { view: PlanView; now: number; past: boolean; ready: boolean; current: boolean; pausedAll: boolean; onOpen: (id: string) => void }) {
     const { plan } = view;
     const privMoney = usePrivacyMoney();
     const conflict = plan.reason === 'browserConflict';
@@ -87,7 +87,7 @@ function PlanRow({ view, now, past, ready, current, onOpen }: { view: PlanView; 
                     <span className={s.planStatus} data-testid='cond-plan-status'>{past ? '上次：' : ''}{!ready && plan.status === 'armed' ? '尚未就緒' : planStatusText(plan)}</span>
                 </span>
                 <span className={s.strong}>{rulesText(plan.rule.all)}</span>
-                {!isEnded(plan.status) && planNowLines(view, current, now).map((line, i) => <span key={i} className={s.sub} data-testid='cond-plan-now'>{line}</span>)}
+                {!isEnded(plan.status) && planNowLines(view, current, pausedAll, now).map((line, i) => <span key={i} className={s.sub} data-testid='cond-plan-now'>{line}</span>)}
                 <span className={s.sub}>{plan.onFire === 'ask' ? '先問我，再' : ''}{actionText(plan.action, privMoney)}</span>
                 {plan.reason && <span className={s.strong} data-testid='cond-plan-reason'>{reasonText(plan.reason)}{conflict ? '。點開處理' : ''}</span>}
                 {plan.alert && <span className={s.strong} data-testid='cond-plan-alert'>{reasonText(plan.alert)}</span>}
@@ -205,7 +205,7 @@ export function CondPage({ onAbsent }: { onAbsent?: () => void }) {
                             <GroupedSection key={g.id} header={header(g.id, g.title)} testId={`cond-group-${g.id}`}>
                                 {groups[g.id].length === 0
                                     ? <p className={`${s.item} ${s.sub}`}>{g.empty}</p>
-                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} ready={ready} current={current} onOpen={setDetail} />)}</ul>}
+                                    : <ul className={s.list}>{groups[g.id].map(v => <PlanRow key={v.plan.id} view={v} now={now} past={failed} ready={ready} current={current} pausedAll={paused} onOpen={setDetail} />)}</ul>}
                             </GroupedSection>
                         ))}
                     </>
