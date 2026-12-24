@@ -84,6 +84,7 @@ import {
     sortRanking,
 } from './ranking-list';
 import { symbolListFor } from '../lib/symbol-list';
+import { WatchSparkline } from './watch-sparkline';
 
 const T0 = new Date('2026-11-06T10:00:00+08:00').getTime();
 
@@ -551,6 +552,16 @@ describe('RankingList — 與自選相同的兩行列', () => {
         await settle();
         expect(m.ensureContract).toHaveBeenCalledTimes(1);
         expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+    });
+
+    it('迷你走勢：開盤前還畫前一天時，昨收用排行資料那一天的（收 110、漲 10 → 100），不用今天的合約參考價', async () => {
+        vi.setSystemTime(new Date('2026-11-06T08:40:00+08:00'));
+        m.cached.set('2330', { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', target_code: null, reference: 110, update_date: '2026/11/06' });
+        m.fetchKbars.mockResolvedValue({ datetime: ['2026-11-05 09:01:00', '2026-11-05 13:30:00'], Open: [], High: [], Low: [], Close: [105, 110], Volume: [], Amount: [] });
+        m.fetchScanner.mockResolvedValue([item('2330', 110, 10, { date: '2026-11-05' })]);
+        await render();
+        await settle();
+        expect(view!.root.findByType(WatchSparkline).props).toMatchObject({ points: [105, 110], reference: 100 });
     });
 
     it('帳戶頁關閉走勢時：不掛載走勢欄、不讀 K 線', async () => {

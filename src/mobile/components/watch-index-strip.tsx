@@ -133,7 +133,7 @@ export function useIndexView(contract: ContractBase) {
     const pct = chg !== undefined ? (chg / ref) * 100 : undefined;
     const dir: 'up' | 'down' | 'flat' = chg === undefined || chg === 0 ? 'flat' : chg > 0 ? 'up' : 'down';
     return {
-        index, snap, live, has, ref, chg, dir,
+        index, snap, live, has, chg, dir,
         value: has ? fmtPrice(close, 2) : '—',
         pctText: pct !== undefined ? fmtPct(pct) : '',
         /** aria-label 的方向字（漲／跌／平盤） */

@@ -1,10 +1,10 @@
 // 自選迷你走勢 canvas（components/watch-sparkline.tsx）：DPR 正確、昨收虛線基準與顏色、rAF 合併重繪、沒有資料時不畫、
 // 橫軸固定為交易時段（xs：橫向位置依時段、面積只到最後一點；長度不符或附加即時價時退回等距）；WatchSparkCell 傳入快照的點與位置。
-import { createElement } from 'react';
+import { createElement, useEffect } from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const sm = vi.hoisted(() => ({ series: null as null | { points: number[]; xs: number[] }, ticks: [] as unknown[], convention: 'tw' }));
+const sm = vi.hoisted(() => ({ series: null as null | { points: number[]; xs: number[]; win: { start: number; end: number; night: boolean } }, ticks: [] as unknown[], snapshots: [] as unknown[], convention: 'tw' }));
 vi.mock('../../lib/theme-store', async original => ({
     ...await original<typeof import('../../lib/theme-store')>(),
     useThemeSettings: () => ({ mode: 'dark', convention: sm.convention, fontScale: 1 }),
@@ -13,9 +13,15 @@ vi.mock('../lib/watch-sparkline-data', async importOriginal => ({
     ...await importOriginal<typeof import('../lib/watch-sparkline-data')>(),
     useSparkline: () => sm.series,
     useSparkTick: (_c: unknown, tick: unknown) => { sm.ticks.push(tick); },
+    useSparkSnapshot: (_c: unknown, snapshot: unknown, drawnStart: unknown) => { sm.snapshots.push([snapshot, drawnStart]); },
 }));
 
 import { vars } from '../../theme.css';
+import type { PriceQuoteState } from '../../hooks/use-stream';
+import type { ContractInfo } from '../../lib/types/contract';
+import type { Snapshot } from '../../lib/types/market';
+import { wallClockToUtc } from '../../lib/utils/kbars';
+import { QuoteRow } from './quote-row';
 import { drawSparkline, sparkTone, WatchSparkCell, WatchSparkline } from './watch-sparkline';
 
 const varName = (ref: string) => ref.slice(4, -1).split(',')[0]!.trim();
@@ -192,16 +198,55 @@ describe('WatchSparkline', () => {
         vi.stubGlobal('requestAnimationFrame', () => 1);
         vi.stubGlobal('cancelAnimationFrame', () => undefined);
         const contract = { code: '2330', security_type: 'STK' as const, exchange: 'TSE' as const, target_code: null };
-        sm.series = { points: [10, 11, 12], xs: [0.1, 0.2, 0.3] };
+        const win = { start: wallClockToUtc('2026-11-04T09:00:00'), end: wallClockToUtc('2026-11-04T13:30:00'), night: false };
+        const quote = { snapshot: { close: 12, change_price: 2, datetime: '2026-11-04T10:00:00' } };
+        sm.series = { points: [10, 11, 12], xs: [0.1, 0.2, 0.3], win };
         let view: ReactTestRenderer | undefined;
-        await act(async () => { view = create(createElement(WatchSparkCell, { contract, reference: 10, tick: undefined }), { createNodeMock: () => fakeCanvas(fakeCtx()) }); });
+        await act(async () => { view = create(createElement(WatchSparkCell, { contract, quote, tick: undefined }), { createNodeMock: () => fakeCanvas(fakeCtx()) }); });
         const props = () => view!.root.findByType(WatchSparkline).props;
         expect(props()).toMatchObject({ points: [10, 11, 12], xs: [0.1, 0.2, 0.3], reference: 10 });
         expect(props().last).toBeUndefined();
+        // 快照和所畫時段的起點也交給資料層（錯過新時段的第一筆成交時清掉舊線）
+        expect(sm.snapshots.at(-1)).toEqual([quote.snapshot, win.start]);
         sm.series = null;
-        await act(async () => { view!.update(createElement(WatchSparkCell, { contract, reference: 10, tick: undefined })); });
+        await act(async () => { view!.update(createElement(WatchSparkCell, { contract, quote, tick: undefined })); });
         expect(props()).toMatchObject({ points: null, xs: null });
         await act(async () => view!.unmount());
+    });
+
+    it('QuoteRow：線是日盤、報價已經是夜盤的試撮時，虛線與顏色仍用日盤的參考價；推不出來就不畫虛線', async () => {
+        vi.stubGlobal('requestAnimationFrame', () => 1);
+        vi.stubGlobal('cancelAnimationFrame', () => undefined);
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(new Date('2026-11-04T14:55:00+08:00'));
+            const contract = { code: 'TXFK6', security_type: 'FUT', exchange: 'TAIFEX', target_code: null, root: 'TXF', underlying_kind: 'I', reference: 80, update_date: '2026/11/04' } as unknown as ContractInfo;
+            // 日盤收 90、參考價 100（跌）；夜盤參考價 80，試撮 90 是漲
+            sm.series = { points: [95, 92, 90], xs: [0.1, 0.5, 1], win: { start: wallClockToUtc('2026-11-04T08:45:00'), end: wallClockToUtc('2026-11-04T13:45:00'), night: false } };
+            const trial = { tick: { date: '2026-11-04', time: '14:55:00', close: '90', price_chg: '10', simtrade: true } } as unknown as PriceQuoteState;
+            const Probe = ({ onQuote }: { onQuote: (q: PriceQuoteState | undefined) => void }) => {
+                useEffect(() => onQuote(trial), [onQuote]);
+                return null;
+            };
+            const row = (snapshot: Snapshot | undefined) => createElement(QuoteRow, {
+                testPrefix: 'watch', code: contract.code, name: '台指期', tag: '期', tradable: true, index: 0, metric: 'pct', punished: false, onOpen: () => undefined,
+                tracker: { supported: false, observe: () => () => undefined, disconnect: () => undefined },
+                spark: true, sparkContract: contract, quoteContract: contract, snapshot, probe: Probe,
+            });
+            let view: ReactTestRenderer | undefined;
+            await act(async () => { view = create(row({ close: 90, change_price: -10, datetime: '2026-11-04T13:44:59' } as Snapshot), { createNodeMock: () => fakeCanvas(fakeCtx()) }); });
+            await act(async () => { await vi.dynamicImportSettled(); await new Promise(r => setTimeout(r, 150)); });
+            const line = () => view!.root.findByType(WatchSparkline).props as { points: number[]; reference?: number };
+            expect(view!.root.findAll(n => n.props['data-testid'] === 'watch-simtrade').length).toBeGreaterThan(0); // 報價已經是試撮
+            expect(line().reference).toBe(100);
+            expect(sparkTone(line().points, line().reference)).toBe('down');
+            await act(async () => { view!.update(row(undefined)); });
+            expect(line().reference).toBeUndefined();
+            await act(async () => view!.unmount());
+        } finally {
+            vi.useRealTimers();
+            sm.series = null;
+        }
     });
 
     it('尺寸與顏色沿用到主題改變或 ResizeObserver 回報尺寸改變；之後用新的重畫', async () => {

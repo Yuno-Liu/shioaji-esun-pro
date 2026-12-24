@@ -144,7 +144,6 @@ const HoldingRow = memo(function HoldingRow({ holding, index, tracker, metric, s
             metric={metric}
             spark={spark}
             sparkContract={tradable ? contract! : null}
-            sparkReference={contract?.reference || undefined}
             punished={punished}
             quoteContract={contract ?? { reference: 0 }}
             snapshot={fallback}

@@ -24,6 +24,8 @@ COPY schemas ./schemas
 COPY src ./src
 # vite.config.ts（上游）匯入的開發用 ETF 名稱代理；tsconfig.node.json 也會型別檢查它（deploy/test_dockerfile.py）
 COPY scripts/dev-etf-proxy.ts ./scripts/dev-etf-proxy.ts
+# vite.config.ts（上游）匯入：把自訂指標的背景計算打包成一段程式碼
+COPY scripts/isolated-worker-plugin.ts ./scripts/isolated-worker-plugin.ts
 # tsconfig.app.json 的 include 有這支示範頁（tsc -b 會檢查；不進正式產物）
 COPY scripts/chart-fills-demo ./scripts/chart-fills-demo
 

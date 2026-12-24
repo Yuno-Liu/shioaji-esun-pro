@@ -36,7 +36,7 @@ import { useSessionValues } from '../../hooks/use-session-values';
 import { contractMarket } from '../../lib/contract-market';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { useFuturesTitleTag } from '../../lib/futures-title';
-import { sessionWindowFor } from '../../lib/intraday-session';
+import { daySessionLabel, sessionKindOf, sessionWindowFor } from '../../lib/intraday-session';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
 import { confirmEmpty, isQuotaUsedText, noRows, onQuotaReset } from '../../lib/quote-quota';
 import { fetchSnapshots } from '../../lib/shioaji';
@@ -87,6 +87,7 @@ import { displayCode, isUsKey, isValidProductKey } from '../lib/product-key';
 import { openPriceAlerts } from '../lib/price-alert-link';
 import { useAlerts } from '../lib/price-alerts';
 import { changeAbsText } from '../lib/chart-readout';
+import { tradesAtNight } from '../lib/deriv-sessions';
 import { quoteLimit } from '../lib/limit-hit';
 import { fmtCompactInt, fmtInt, fmtStockLots, formatNumber, formatQuotePrice } from '../lib/num-format';
 import { headerQuote, headerStats, toneVsReference, volumeUnit, type HeaderStats, type HeaderTick } from '../lib/quote-display';
@@ -140,9 +141,14 @@ function hm(t: number): string {
     return `${String(Math.floor(tod / 3600)).padStart(2, '0')}:${String(Math.floor((tod % 3600) / 60)).padStart(2, '0')}`;
 }
 
-/** 目前（或即將開始）的交易時段：「日盤 08:45–13:45」「夜盤 15:00–05:00」 */
-export function sessionText(secType: SecurityType, now: number): string {
-    const w = sessionWindowFor(secType, now);
+/**
+ * 目前（或即將開始）的交易時段：「日盤 08:45–13:45」「夜盤 15:00–05:00」。時間依商品，和同一頁的圖一致；
+ * 沒有夜盤的股票期貨、股票選擇權晚上也寫日盤。now：台北牆鐘秒
+ */
+export function sessionText(contract: Pick<ContractInfo, 'code' | 'security_type'> & Partial<ContractInfo>, now: number): string {
+    const kind = sessionKindOf(contract);
+    const w = sessionWindowFor(kind, now);
+    if (w.night && !tradesAtNight(contract)) return `日盤 ${daySessionLabel(kind)}`;
     return `${w.night ? '夜盤' : '日盤'} ${hm(w.start)}–${hm(w.end)}`;
 }
 
@@ -596,7 +602,7 @@ function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, i
             {contract && isFop && (
                 <div className={styles.infoRow} data-testid='trade-info'>
                     {delivery && <span>到期 {delivery}</span>}
-                    <span>{sessionText(contract.security_type, nowWallClockUtc())}</span>
+                    <span>{sessionText(contract, nowWallClockUtc())}</span>
                     <DerivEntry contract={contract} />
                 </div>
             )}

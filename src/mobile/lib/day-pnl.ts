@@ -14,7 +14,7 @@
 import { isOldFrame } from '../../lib/book-continuity';
 import { marketTime } from '../../lib/display-book';
 import { isStockFuture } from '../../lib/flash-link';
-import { supportsSessionSplit } from '../../lib/intraday-session';
+import { FUTURES_HOURS, futuresHours } from '../../lib/futures-hours';
 import { quoteReference } from '../../lib/limit-state';
 import { isOddLot, SHARES_PER_LOT } from '../../lib/odd-lot';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -145,7 +145,7 @@ function reference(c: ContractInfo, futures: boolean, tick: LastTick | undefined
     const minute = Math.floor((now - taipeiAt(now, 0)) / 60_000);
     if (futures) {
         if (c.security_type === 'OPT' && (minute < 8 * 60 + 45 || minute >= 15 * 60)) return DAY_PNL_TEXT.optionNight;
-        if (c.security_type !== 'OPT' && !isStockFuture(c) && !supportsSessionSplit(c)) return DAY_PNL_TEXT.session;
+        if (c.security_type !== 'OPT' && !isStockFuture(c) && futuresHours(c).dayClose !== FUTURES_HOURS.FUT.dayClose) return DAY_PNL_TEXT.session;
     } else if (minute < 9 * 60) return DAY_PNL_TEXT.notOpen;
     const from = dayStart(futures, now);
     const at = tickMs(tick);

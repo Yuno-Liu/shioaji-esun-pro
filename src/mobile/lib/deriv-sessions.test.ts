@@ -1,7 +1,7 @@
 // 「股期・權證」面板的交易時段（lib/deriv-sessions.ts）：哪些股票期貨有夜盤、收盤時間、週末與最後交易日
 import { describe, expect, it } from 'vitest';
 import type { ContractInfo } from '../../lib/types/contract';
-import { beforeOpen, hasNight, inNight, inSession, lastSession, previousWeekday } from './deriv-sessions';
+import { beforeOpen, hasNight, inNight, inSession, lastSession, previousWeekday, tradesAtNight } from './deriv-sessions';
 import { futuresHours, futuresKind, NIGHT_CLOSE } from './futures-hours';
 
 const at = (t: string) => Date.parse(`${t}+08:00`);
@@ -15,6 +15,12 @@ describe('股票與 ETF 期貨的夜盤', () => {
         expect(hasNight(stock)).toBe(false);
         // 沒有 root 時看代碼
         expect(hasNight({ code: 'QFFB7', security_type: 'FUT' } as unknown as ContractInfo)).toBe(true);
+    });
+
+    it('tradesAtNight：指數、匯率期貨與指數選擇權有夜盤；股票的選擇權、現貨沒有；看不出標的時當成有', () => {
+        expect([fut('CDF'), fut('TXF', { underlying_kind: 'I' }), fut('RHF', { underlying_kind: 'E' }), fut('TXO', { security_type: 'OPT', underlying_kind: 'I' }), fut('DHF', { underlying_kind: undefined })].map(tradesAtNight))
+            .toEqual([true, true, true, true, true]);
+        expect([fut('DHF'), fut('CDO', { security_type: 'OPT' }), stock].map(tradesAtNight)).toEqual([false, false, false]);
     });
 
     it('時間表與上游相同', () => {

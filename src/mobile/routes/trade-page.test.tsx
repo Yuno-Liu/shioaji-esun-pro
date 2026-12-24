@@ -223,9 +223,23 @@ describe('header helpers', () => {
         expect(dayTradeText('')).toBeNull();
         expect(deliveryMonthText('202612')).toBe('2026/12');
         expect(deliveryMonthText(undefined)).toBeNull();
-        expect(sessionText('FUT', 10 * 3600)).toBe('日盤 08:45–13:45');
-        expect(sessionText('FUT', 20 * 3600)).toBe('夜盤 15:00–05:00');
-        expect(sessionText('STK', 10 * 3600)).toBe('日盤 09:00–13:30');
+    });
+
+    it.each([
+        // 時段依商品（now 是台北牆鐘的時、分）
+        ['TXF', 'I', 10, 0, '日盤 08:45–13:45'], ['TXF', 'I', 20, 0, '夜盤 15:00–05:00'],
+        ['CDF', 'S', 13, 0, '日盤 08:45–13:45'], ['CDF', 'S', 15, 10, '夜盤 17:25–05:00'], ['CDF', 'S', 17, 20, '夜盤 17:25–05:00'],
+        ['TGF', 'C', 13, 50, '日盤 08:45–16:15'], ['RHF', 'E', 15, 10, '日盤 08:45–16:15'], ['RHF', 'E', 18, 0, '夜盤 17:25–05:00'],
+        ['TJF', 'I', 8, 10, '日盤 08:00–16:15'],
+        // 沒有夜盤的股票期貨、國外 ETF 期貨：晚上和凌晨也寫日盤
+        ['DHF', 'S', 15, 10, '日盤 08:45–13:45'], ['DHF', 'S', 2, 0, '日盤 08:45–13:45'], ['OAF', 'S', 20, 0, '日盤 08:45–16:15'],
+    ])('時段文字：%s（標的 %s）%i:%i → %s', (root, underlying_kind, h, mi, expected) => {
+        expect(sessionText({ code: `${root}A7`, root, underlying_kind, security_type: 'FUT' }, h * 3600 + mi * 60)).toBe(expected);
+    });
+
+    it('時段文字：股票選擇權沒有夜盤，指數選擇權有', () => {
+        expect(sessionText({ code: 'CDO01000A7', root: 'CDO', underlying_kind: 'S', security_type: 'OPT' }, 20 * 3600)).toBe('日盤 08:45–13:45');
+        expect(sessionText({ code: 'TXO23000A7', root: 'TXO', underlying_kind: 'I', security_type: 'OPT' }, 20 * 3600)).toBe('夜盤 15:00–05:00');
     });
 
 });

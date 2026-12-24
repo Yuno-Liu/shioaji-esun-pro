@@ -18,7 +18,7 @@
 import { anchoredBarTime, bucketAnchorKind, type ChartBucketAnchor } from '../../lib/chart-bucket-anchor';
 import { emptyCumulativeVolume, liveTradeVolume, type CumulativeVolume } from '../../lib/chart-live-bars';
 import { candleMinuteLabel, usChartTrade } from '../../lib/chart-trade';
-import { sessionKindOf, sessionNow, tickBucket, type SessionContractLike, type SessionKind, type SessionWindow } from '../../lib/intraday-session';
+import { sessionKindOf, sessionNow, tickBucket, type SessionKind, type SessionWindow } from '../../lib/intraday-session';
 import { onAnyTick, onUsTickStreamReset, streamConnectionEpoch } from '../../lib/stream';
 import type { ContractInfo } from '../../lib/types/contract';
 import { contractReferenceApplies, getUsTickMeta, isUsRegularLabel, isUsRegularTrade, knownUsReference, nyDateTime, nyWallClockSec, subscribeUsSessionTicks, US_TRADING_DAY_SHIFT_SEC } from '../../lib/us/us-quotes';
@@ -59,7 +59,7 @@ export interface ChartMarket {
     now(): number;
     /** 歷史查詢起訖日 */
     queryRange(period: ChartPeriod): { start: string; end: string };
-    /** N 分 K 從開盤起算時的時段種類；null＝整點對齊（預設、日盤較長的期貨） */
+    /** N 分 K 從開盤起算時的時段種類；null＝整點對齊（預設） */
     anchorKind: SessionKind | null;
     /** K 線：1 分 K 標籤 → N 分 K／日 K 標籤（歷史聚合用；barTime 也經過它） */
     labelTime(label: number, minutes: number): number;
@@ -95,15 +95,15 @@ export function usExtendedFor(period: ChartPeriod, wantExtended: boolean): boole
     return wantExtended && period !== '1D';
 }
 
-type MarketContract = Pick<ContractInfo, 'security_type' | 'region' | 'combo'> & SessionContractLike;
+type MarketContract = Pick<ContractInfo, 'security_type' | 'region' | 'combo'> & Partial<Pick<ContractInfo, 'code' | 'root' | 'category' | 'underlying_kind'>>;
 
 /** 累計量重新記基準：下一筆只算自己的量，不把累計整包算進一根 */
 export function resetCumulativeVolume(cum: CumulativeVolume): void {
     Object.assign(cum, emptyCumulativeVolume());
 }
 
-function bucketing(kind: SessionKind, contract: MarketContract, anchor: ChartBucketAnchor, dayShiftSec: number): Pick<ChartMarket, 'anchorKind' | 'labelTime' | 'barTime'> {
-    const anchorKind = bucketAnchorKind(anchor, kind, contract);
+function bucketing(kind: SessionKind, anchor: ChartBucketAnchor, dayShiftSec: number): Pick<ChartMarket, 'anchorKind' | 'labelTime' | 'barTime'> {
+    const anchorKind = bucketAnchorKind(anchor, kind);
     const labelTime = (label: number, minutes: number) => anchoredBarTime(anchorKind, label, minutes, dayShiftSec);
     return { anchorKind, labelTime, barTime: (t, minutes) => labelTime(candleMinuteLabel(kind, t), minutes) };
 }
@@ -121,7 +121,7 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
             kind,
             now: () => sessionNow(secType),
             queryRange: period => chartQueryRange(period, secType),
-            ...bucketing(kind, contract, anchor, 0),
+            ...bucketing(kind, anchor, 0),
             lineBucket: tickBucket,
             extendedOnly: () => false,
             subscribeTrades: (key, cb, cum = emptyCumulativeVolume()) => onAnyTick(tk => {
@@ -148,7 +148,7 @@ export function chartMarketFor(contract: MarketContract, opts: { usExtended?: bo
         kind,
         now: () => sessionNow(kind),
         queryRange: period => usChartQueryRange(period),
-        ...bucketing(kind, contract, anchor, US_TRADING_DAY_SHIFT_SEC),
+        ...bucketing(kind, anchor, US_TRADING_DAY_SHIFT_SEC),
         lineBucket: (win, t) => Math.min(Math.max(candleMinuteLabel(kind, t), win.start + 60), win.end),
         extendedOnly: label => extended && !isUsRegularLabel(label),
         // 美股不走行情 store（相近的多筆會合併成最後一筆、量會漏）：逐筆通知帶 session 與單筆量
