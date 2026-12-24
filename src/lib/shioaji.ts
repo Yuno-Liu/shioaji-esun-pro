@@ -1490,7 +1490,14 @@ async function checkReprice(tradeId: string, price: number): Promise<() => void>
     }
 }
 
-export async function updateOrderPrice(tradeId: string, price: number) {
+/** Fork：改價、改量送出前一刻（同步）由呼叫端再檢查一次；丟錯就不送（mutationNotStarted）。不給時行為不變 */
+export interface UpdateOrderOptions { beforeSend?: () => void }
+function runBeforeSend(beforeSend?: () => void) {
+    try { beforeSend?.(); }
+    catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { mutationNotStarted: true as const }); }
+}
+
+export async function updateOrderPrice(tradeId: string, price: number, { beforeSend }: UpdateOrderOptions = {}) {
     const sameServerMode = captureServerMode();
     if (typeof knownServerInfo()?.simulation !== 'boolean') {
         await (await import('./server-mode-ready')).ensureServerMode(sameServerMode, { notDone: '改價沒有送出' });
@@ -1500,34 +1507,36 @@ export async function updateOrderPrice(tradeId: string, price: number) {
         stillValid();
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_price');
-        if (isEsunAccount(target.account)) return updateEsunOrderPrice(tradeId, target.trade, target.account, price);
+        if (isEsunAccount(target.account)) return updateEsunOrderPrice(tradeId, target.trade, target.account, price, beforeSend);
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
         // 零股委託只能減量（#204）— 任何改價路徑都在送出前擋下
         if (isOddLot(target.trade.order.order_lot)) throw Object.assign(new Error(ODD_LOT_NO_PRICE_UPDATE), { mutationNotStarted: true });
-        noteMutationIntent(tradeId, { kind: 'price', price });
         return sendOrderMutation<Trade>('/api/v1/order/update_price', {
         trade_id: target.tradeId,
         price,
     }, target.account, { onResponse: traceResponse(trace), beforeDispatch: () => {
         if (!sameServerMode()) throw Object.assign(new Error('伺服器或模式已變更，未送出改價'), { mutationNotStarted: true as const, tradingGateRejected: true as const });
+        runBeforeSend(beforeSend);
+        noteMutationIntent(tradeId, { kind: 'price', price }); // Fork：確定要送才登記，沒送出的不留下
     } }); });
 }
 
-export function updateOrderQty(tradeId: string, quantity: number) {
+export function updateOrderQty(tradeId: string, quantity: number, { beforeSend }: UpdateOrderOptions = {}) {
     return tracedMutation('update_qty', tradeId, async trace => {
         const target = await prepareOrderMutation(tradeId, trace);
         traceEndpoint(trace, '/api/v1/order/update_qty');
         // 玉山同樣先看上一次改量有沒有結果：不明時再送一次會減兩次
         if (isEsunAccount(target.account)) return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity,
-            () => updateEsunOrderQty(tradeId, target.trade, target.account, quantity));
+            () => updateEsunOrderQty(tradeId, target.trade, target.account, quantity, beforeSend));
         if (target.base !== getApiBase()) throw Object.assign(new Error('伺服器已切換，未送出改刪單'), { mutationNotStarted: true });
-        return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity, () => {
-            noteMutationIntent(tradeId, { kind: 'qty', quantity });
-            return sendOrderMutation<Trade>('/api/v1/order/update_qty', {
+        return guardQtyChange(target.account, tradeId, target.trade.status.cancel_quantity, () =>
+            sendOrderMutation<Trade>('/api/v1/order/update_qty', {
                 trade_id: target.tradeId,
                 quantity,
-            }, target.account, { onResponse: traceResponse(trace) });
-        }); });
+            }, target.account, { onResponse: traceResponse(trace), beforeDispatch: () => {
+                runBeforeSend(beforeSend);
+                noteMutationIntent(tradeId, { kind: 'qty', quantity }); // Fork：同改價
+            } })); });
 }
 
 // Explicit account selector — omitted resolves the store's selected account.

@@ -95,6 +95,14 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 相關測試：`src/lib/odd-lot.test.ts`、`src/lib/trade-credit.test.ts`、`src/lib/credit-eligibility.test.ts`、`src/lib/chart-order-settings.test.ts`、`src/lib/flash-trigger.test.ts`、`src/components/order-ticket-credit.test.tsx`、`src/components/flash-order-credit.test.tsx`、`src/components/flash-order-short-cover.test.tsx`、`src/components/flash-order-cost.test.tsx`；2026-11-11 起另有 `src/lib/trigger-credit.test.ts`、`src/lib/trigger-background.test.ts`、`src/components/flash-order-trigger-credit.test.tsx`（三處融券觸買改為 fork 文字）與 `src/lib/bracket.test.ts` 的「fork：」案例。上游若改寫這些規則，這些測試應該會失敗；不要直接改回上游的預期。
 
+## 手機版在上游共用檔的接點
+
+2026-12-24 使用者同意的小修改，桌面也會經過這些檔案。每處都有「Fork」註解，合併時要保留：
+
+| 檔案 | 接點 | 少了會怎樣 |
+| --- | --- | --- |
+| `src/lib/shioaji.ts` `updateOrderPrice`／`updateOrderQty` | 可選的 `beforeSend`：送出前一刻（同步）呼叫，丟錯就以 `mutationNotStarted` 結束；玉山由 `esun/dispatch.ts` 呼叫。`noteMutationIntent` 因此移到同一個位置，沒送出的不留下紀錄。桌面不給這個選項，其他行為不變 | 手機滑動改價後鎖屏或斷線，回來時舊價格仍可能送出 |
+
 ## 伺服器條件單的接點與重用清單
 
 設計見 [conditional-orders.md](conditional-orders.md)。上游檔案只有兩個接點，合併時要保留：

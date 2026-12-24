@@ -1624,7 +1624,7 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
     - 債券 ETF 證交稅停徵目前寫到 2026-12-31（只限代號 B 結尾的被動式）。行政院 2026-10-01 通過修法草案，擬延長到 2036-12-31，並自 2027-01-01 納入主動式債券 ETF（代號 D 結尾），尚待立法院三讀；通過後需要更新共用模組。
     - 玉山庫存明細的融資利息估算沿用桌面元件 `src/components/esun-position-details.tsx` 的 `esunMarginLotEstimates`，仍計到今天，和手機損益明細的 T+2 不一致；玉山明細原有的券商「損益平衡價」與成本推導照舊保留。
 17. 2026-11-06 安全與效能稽核後的殘留項目（需要修改 `src/lib`、部署環境或使用者決定，本輪未處理）：
-    - 改價、減量只在呼叫 lib 之前同步檢查一次 ResumeGate 與 LIVE；lib 內 `prepareOrderMutation` 有 await，這段期間切到背景或進入 resyncing 仍會送出（稽核 F6）。要補需讓 `updateOrderPrice`／`updateOrderQty` 支援 `beforeDispatch`（上游 lib）。
+    - ~~改價、減量只在呼叫 lib 之前檢查一次 ResumeGate 與 LIVE（稽核 F6）~~：2026-12-24 已修正。`updateOrderPrice`／`updateOrderQty` 可帶 `beforeSend`（永豐與玉山），手機在 lib 的等待（查價格、取鎖、對帳）之後、送出前一刻再檢查一次環境切換、ResumeGate 與 LIVE；不通過就是「未送出」，不鎖住減量、也不留下等待確認的紀錄。
     - Tailscale 方案沒有另外的使用者驗證，能連到主機 443 的 tailnet 裝置都能下單（F1）；目前以文件要求 ACL 只允許自己的裝置、不用 funnel（mobile.md）。可再加 nginx 檢查 `Tailscale-User-Login`，需先實測 serve 是否注入並移除偽造值。
     - 嚴格 CSP（F2）：手機版可用 `script-src 'self'`、`connect-src 'self' https://sinotrade.github.io`，但要先處理 mobile.html 的 inline 開機錯誤畫面腳本，並先以 Report-Only 在 iOS／Android 實測。
     - 部署掛載與容器權限（F9）：玉山 bridge 唯讀掛載整個專案根目錄（含 `.env`）、兩個 sidecar 共用 `./certs`、web 與永豐 sidecar 沒有 `no-new-privileges`；需在部署環境實測。

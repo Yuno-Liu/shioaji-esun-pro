@@ -394,6 +394,20 @@ describe('Dual-Broker Integration & Dispatch', () => {
             expect(row!.order.quantity - row!.status.cancel_quantity).toBe(1);
         });
 
+        it('beforeSend 丟錯：玉山改價、減量都不送，不留 intent，也不鎖住減量', async () => {
+            const placed = await place(5);
+            m.trades = [placed];
+            const send = [vi.spyOn(mockDriver, 'replacePrice'), vi.spyOn(mockDriver, 'replaceQuantity')];
+            const beforeSend = vi.fn(() => { throw new Error('回到前景後正在重新同步'); });
+            await expect(updateOrderPrice(placed.order.id, 26, { beforeSend })).rejects.toMatchObject({ mutationNotStarted: true, message: '回到前景後正在重新同步' });
+            await expect(updateOrderQty(placed.order.id, 2, { beforeSend })).rejects.toMatchObject({ mutationNotStarted: true });
+            expect(beforeSend).toHaveBeenCalledTimes(2);
+            for (const s of send) expect(s).not.toHaveBeenCalled();
+            expect(takeMutationIntent(placed.order.id)).toBeUndefined();
+            await updateOrderQty(placed.order.id, 2, { beforeSend: () => undefined });
+            expect(send[1]).toHaveBeenCalledTimes(1);
+        });
+
         it('a reduction with an unknown result locks the order: the same reduction is not sent twice', async () => {
             const placed = await place(5);
             m.trades = [placed];

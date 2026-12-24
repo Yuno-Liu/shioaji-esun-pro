@@ -132,6 +132,24 @@ it.each([cancelOrder, (id: string, opts: { beforeSend: () => void }) => cancelVe
     expect(beforeSend).toHaveBeenCalledOnce();
 });
 
+it.each([
+    ['改價', (opts?: { beforeSend: () => void }) => updateOrderPrice('id', 101, opts), { kind: 'price', price: 101 }],
+    ['減量', (opts?: { beforeSend: () => void }) => updateOrderQty('id', 1, opts), { kind: 'qty', quantity: 1 }],
+] as const)('%s：beforeSend 在送出前一刻檢查，丟錯就不送、不留 intent，之後還能再送', async (_name, call, intent) => {
+    const { takeMutationIntent } = await import('./mutation-intent');
+    m.accounts[0]!.signed = true;
+    const beforeSend = vi.fn(() => { throw new Error('行情非 LIVE'); });
+    await expect(call({ beforeSend })).rejects.toMatchObject({ mutationNotStarted: true, message: '行情非 LIVE' });
+    expect(m.baseline).toHaveBeenCalled(); // 在 lib 的準備（可能要對帳）之後才檢查
+    expect(beforeSend).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(takeMutationIntent('id')).toBeUndefined();
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify(m.trades[0])));
+    await call();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(takeMutationIntent('id')).toEqual(intent);
+});
+
 it('discards verified cancellation confirmation when the mode changes away and back during dispatch', async () => {
     m.accounts[0]!.signed = true;
     fetchMock.mockImplementation(async () => {

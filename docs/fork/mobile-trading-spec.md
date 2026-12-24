@@ -878,7 +878,7 @@ export type MobileOrderInput =
 | 刪單 | 確認面板 | `cancelOrder(tradeId)` | 只有回讀確認已取消才 resolve；否則 `CANCEL_UNCONFIRMED`（結果未知，勿重送） |
 | 全部刪單 | 確認面板（筆數、帳戶） | `cancelAllOrders()` → 回傳筆數 | 先以 `refresh: true` 取得權威委託再逐筆刪 |
 
-- 改價、減量受 ResumeGate 與 `useTradingLive()` 控制；**刪單與全部刪單在 `resyncing` 時仍允許**（降低風險的動作）。若委託其實已成交，刪單不會成立，結果依 lib 的回讀判定顯示（「未送出」或「結果未知」），照 §7.2 處理。
+- 改價、減量受 ResumeGate 與 `useTradingLive()` 控制：滑動完成時檢查一次，lib 等待（查價格、取鎖、對帳）之後、送出前一刻再由 `beforeSend` 檢查一次（永豐與玉山相同），不通過就是「未送出」；**刪單與全部刪單在 `resyncing` 時仍允許**（降低風險的動作）。若委託其實已成交，刪單不會成立，結果依 lib 的回讀判定顯示（「未送出」或「結果未知」），照 §7.2 處理。
 - 風控鎖不擋刪單（`checkOrderAllowed()` 只用於新單）。
 
 ### 7.4 ResumeGate（手機特有：回前景重新同步）
