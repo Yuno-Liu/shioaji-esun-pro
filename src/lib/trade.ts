@@ -449,6 +449,11 @@ export async function placeStockExitByShares(
         afterConfirm?: () => Promise<void>;
         /** 按下當下記好的伺服器模式閘門；缺省為現在 */
         serverMode?: ServerModeGuard;
+        /**
+         * Fork：每一筆得到回應後立刻（同步）交出該筆委託，所以零股那筆失敗時也拿得到整張那筆。
+         * 只供事後說明：丟出的錯誤不理會，不影響送單
+         */
+        onAnswered?: (trade: Trade) => void;
     },
 ): Promise<Trade[]> {
     const capturedAccount = account ?? getAccountState().selectedStock ?? undefined;
@@ -533,10 +538,14 @@ export async function placeStockExitByShares(
                 : null,
             opts?.beforeSend,
         );
+    const answered = (trade: Trade) => {
+        out.push(trade);
+        try { opts?.onAnswered?.(trade); } catch { /* the order is out: the explanation cannot fail it */ }
+    };
     if (lots > 0) {
         const voice = voiceLeg();
         try {
-            out.push(
+            answered(
                 await placeQuickOrder(contract, action, null, lots, {
                     source: 'auto',
                     account: capturedAccount,
@@ -562,7 +571,7 @@ export async function placeStockExitByShares(
         }
         const voice = voiceLeg();
         try {
-            out.push(
+            answered(
                 await placeQuickOrder(contract, action, limitPrice, odd, {
                     orderLot: 'IntradayOdd',
                     source: 'auto',
