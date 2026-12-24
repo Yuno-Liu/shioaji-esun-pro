@@ -49,6 +49,7 @@ import { useTradingExceptPrices } from '../hooks/use-trading-view';
 import { closeTicket, US_NO_TRADE_TEXT, useMobileUi, type TicketRequest } from '../lib/mobile-store';
 import { isUsKey } from '../lib/product-key';
 import { formatNumber, formatToTick } from '../lib/num-format';
+import { availableMargin } from '../lib/ticket-futures';
 import * as layout from '../styles/layout.css';
 import * as styles from '../styles/order-ticket.css';
 import { fill, focusRing, pressable, srOnly } from '../styles/primitives.css';
@@ -466,7 +467,14 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                 onPick={key => t.setQuantity(Number(key))}
             />
 
-            <TicketInfo contract={contract} account={account} fields={fields} isFutures={isFutures} estimate={t.estimate} />
+            <TicketInfo
+                contract={contract}
+                account={account}
+                fields={fields}
+                isFutures={isFutures}
+                estimate={t.estimate}
+                margin={isFutures ? availableMargin(trading, account, t.route?.simulation) : undefined}
+            />
 
             {creditHint && (
                 <InlineNote
