@@ -1095,7 +1095,8 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 
 ### 7.7 持倉（`positions-page.tsx`、`position-summary.tsx`、`position-esun-details.tsx`、`positions.css.ts`）
 
-- 頁首 PageHeader「持倉」＋⟳（6 秒冷卻沿用）；分組型頁面底色。
+- 頁首 PageHeader「持倉」＋遮蔽金額鍵＋［選取］＋⟳（6 秒冷卻沿用）；分組型頁面底色。
+- 遮蔽金額鍵（`components/privacy-eye-button.tsx`，`privacy-eye`，44px、aria-label「遮蔽金額」、aria-pressed）：持倉頁與帳戶頁頁首右側各一個，和帳戶頁「顯示」的「遮蔽金額」開關是同一個設定，任一處切換都立即生效。遮蔽範圍見 §7.8。
 - 摘要卡（GroupedSection）：caption「未實現損益合計（估）」＋numHero（漲跌色、正負號、PriceFlash、遮蔽時不閃）；下方雙欄股票市值、期貨權益數與風險指標（RatioBar＋等級文字＋狀態色）。
 - Segmented toggle［全部｜股票｜期貨｜選擇權］；PopUpButton 帳戶、排序；對帳／ResumeGateNote 用 InlineNote。
 - 依帳戶分組：footnote 組標頭（沿用文字）＋GroupedSection；每筆：代碼名稱、條件小膠囊、「多／空 N 張」（實心＋inkStrong）、損益 numMd；第二行均價、現價、報酬率 numSm；股票第三行昨餘、成本、市值（testid 沿用）；損益條改 `transform: scaleX(r)`（中線為 0 往兩側）；動作列［平倉］（**中性外框樣式**，避免與新單買賣鍵混淆）［加碼］［看圖 ›］與玉山「庫存明細」（立即展開＋150ms 淡入）。

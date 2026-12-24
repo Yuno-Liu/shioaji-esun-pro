@@ -25,6 +25,7 @@ const m = vi.hoisted(() => {
         /** useContract 呼叫次數（每個持倉列每次渲染呼叫一次；稽核 P2 重繪範圍） */
         contractCalls: new Map<string, number>(),
         privMoney: false,
+        setPrivacyMoney: vi.fn(),
         locked: false,
         ydNotice: undefined as string | undefined,
         /** useServerInfo()：永豐環境（出清預覽的環境標籤）；null＝未確認 */
@@ -107,6 +108,7 @@ vi.mock('../../lib/privacy', () => ({
     maskAccountId: (id: string) => id,
     maskMoney: (t: string, p: boolean) => (p ? '•••••' : t),
     secretMoney: (t: string | number) => String(t),
+    setPrivacyMoney: m.setPrivacyMoney,
     usePrivacyMode: () => false,
     usePrivacyMoney: () => m.privMoney,
 }));
@@ -662,7 +664,29 @@ describe('摘要、篩選、排序與分組', () => {
     });
 });
 
+describe('頁首遮蔽金額鍵', () => {
+    it.each([[false, true], [true, false]])('目前 %s：aria-pressed 相同，點一下切換設定', async (on, next) => {
+        m.privMoney = on;
+        await render();
+        const eye = one('privacy-eye');
+        expect(eye.props['aria-label']).toBe('遮蔽金額');
+        expect(eye.props['aria-pressed']).toBe(on);
+        await click(eye);
+        expect(m.setPrivacyMoney).toHaveBeenLastCalledWith(next);
+    });
+});
+
 describe('平倉', () => {
+    it('遮蔽金額：列上的數量遮蔽，平倉說明的數量照實顯示', async () => {
+        m.privMoney = true;
+        await render();
+        expect(textOf(rowOf('2330'))).toContain('•••••');
+        await click(inRow('2330', 'position-close'));
+        const summary = textOf(one('position-close-sheet'));
+        expect(summary).toContain('3張');
+        expect(summary).not.toContain('•••••');
+    });
+
     it('說明面板未按「繼續」不呼叫 lib；取消關閉面板', async () => {
         await render();
         await click(inRow('2330', 'position-close'));
