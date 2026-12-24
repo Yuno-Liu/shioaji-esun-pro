@@ -49,6 +49,10 @@ const REPORT_SETTLE_MS = 300;
 const FILL_SETTLE_MS = 1_300;
 /** 庫存查詢的最短間隔；出場送單前的讀取除外 */
 const POSITIONS_GAP_MS = 1_500;
+/** 出場送單前最多等庫存這麼久；之後用當天最近一次的，不耽擱停損 */
+const EXIT_POSITIONS_WAIT_MS = 3_000;
+/** 建立條件與查詢可賣數量時最多等這麼久（頁面的讀取逾時是 8 秒） */
+const QUERY_POSITIONS_WAIT_MS = 5_000;
 /** 庫存突然變成 0：至少隔這麼久再讀一次才相信 */
 const ZERO_RECHECK_MS = 1_000;
 /** 讀不到 /info 時，隔多久再試一次觸發流程 */
@@ -127,6 +131,8 @@ export class Engine {
     private readonly sessions = new Map<string, string>();
     /** 進行中的 prepare；值用來分辨是哪一次，重試會用同一個鍵 */
     private readonly preparing = new Map<string, symbol>();
+    /** 上一次開始準備的時間 */
+    private readonly preparedAt = new Map<string, number>();
     private readonly offers = new Map<string, ConfirmOffer>();
     /** 使用者正在看或正要建立的部位，讀庫存時一併補 0 */
     private readonly requested = new Map<string, PositionKey>();
@@ -516,8 +522,19 @@ export class Engine {
         return this.positionReads.request();
     }
 
-    /** 讀這些部位的庫存與委託；讀不到為 null。exact：一定在呼叫之後才開始讀（出場送單前） */
-    async portfolioFor(positions: PositionKey[], exact = false): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
+    /** 最多等 ms；時間到就不等，讀取仍會繼續，讀到後照樣併入狀態 */
+    private within<T>(ms: number, work: Promise<T>): Promise<T> {
+        return new Promise((resolve, reject) => {
+            const cancel = this.clock.after(ms, () => reject(new Error('timeout')));
+            work.then(value => { cancel(); resolve(value); }, (error: unknown) => { cancel(); reject(error); });
+        });
+    }
+
+    /**
+     * 讀這些部位的庫存與委託；讀不到為 null。exact：一定在呼叫之後才開始讀（出場送單前）。
+     * holdings 為 false（只有進場）：用不到庫存，不讀也不等
+     */
+    async portfolioFor(positions: PositionKey[], { exact = false, holdings = true } = {}): Promise<{ orders: OrderRow[] | null; positions: PositionSnapshot[] | null }> {
         const added = positions.map(p => { const id = randomUUID(); this.requested.set(id, p); return id; });
         try {
             const read = async () => {
@@ -526,7 +543,8 @@ export class Engine {
                 await sleep(this.clock, ZERO_RECHECK_MS);
                 return this.positionReads.request();
             };
-            const [orders, held] = await Promise.allSettled([this.orderReads.request(), read()]);
+            const wait = exact ? EXIT_POSITIONS_WAIT_MS : QUERY_POSITIONS_WAIT_MS;
+            const [orders, held] = await Promise.allSettled([this.orderReads.request(), holdings ? this.within(wait, read()) : []]);
             return {
                 orders: orders.status === 'fulfilled' ? orders.value : null,
                 positions: held.status === 'fulfilled' ? held.value : null,
@@ -602,9 +620,14 @@ export class Engine {
         try {
             const plan = this.host.engine.plans[planId];
             if (!plan) return;
+            // 核心要求再試一次時不要連續重讀
+            await sleep(this.clock, (this.preparedAt.get(key) ?? -Infinity) + PREPARE_RETRY_MS - this.clock.now());
+            if (this.stopped) return;
+            this.preparedAt.set(key, this.clock.now());
             this.log.info('prepare', { plan: planId, attempt });
+            const exit = plan.action.intent === 'exit';
             const [portfolio] = await Promise.all([
-                this.portfolioFor([positionOf(plan)], plan.action.intent === 'exit'),
+                this.portfolioFor([positionOf(plan)], { exact: exit, holdings: exit }),
                 this.facts.ensureInfo(plan.contract).catch(() => undefined),
                 this.facts.quote(plan.contract.code) ? undefined : this.facts.refreshQuotes([plan.contract]).catch(() => undefined),
                 this.refreshInfo(),
@@ -623,13 +646,14 @@ export class Engine {
             };
             this.offers.delete(planId);
             const result = this.core.prepare(this.host.state, planId, facts);
-            // /info 仍過期時核心會要求再 prepare 一次
+            // /info 仍過期或出場讀不到庫存時，核心會要求再 prepare 一次
             this.preparing.delete(key);
             if (!this.host.apply(result, facts.now)) return;
             this.dispatcher.dispatch(result.intentKeys, plan.action.intent);
         } finally {
             // 重試可能已經開始，不可清掉它的標記
             if (this.preparing.get(key) === mine) this.preparing.delete(key);
+            if (!this.preparing.has(key)) this.preparedAt.delete(key);
         }
     }
 

@@ -23,6 +23,8 @@ export class SidecarHttpError extends Error {
 export const ORDER_TIMEOUT_MS = 10_000;
 export const ORDERS_READ_TIMEOUT_MS = 1_000;
 const READ_TIMEOUT_MS = 3_000;
+/** 模擬環境開盤後常超過 2 秒才回，有時超過 10 秒。觸發流程不會等這麼久（engine 的 portfolioFor），晚到的照樣採用 */
+export const POSITIONS_READ_TIMEOUT_MS = 15_000;
 /** 券商端對帳，可能很久 */
 const REFRESH_TIMEOUT_MS = 30_000;
 const SUBSCRIPTION_PAGE = 200;
@@ -168,7 +170,7 @@ export class SidecarClient {
 
     /** 股數（Share），零股不會被截掉 */
     async positions(account: Account): Promise<StockPosition[]> {
-        const rows = await this.json<unknown>('POST', '/api/v1/portfolio/position_unit', { ...accountSelector(account), unit: 'Share' }, 2_000);
+        const rows = await this.json<unknown>('POST', '/api/v1/portfolio/position_unit', { ...accountSelector(account), unit: 'Share' }, POSITIONS_READ_TIMEOUT_MS);
         if (!Array.isArray(rows)) throw new Error('positions');
         return rows as StockPosition[];
     }

@@ -125,6 +125,49 @@ describe('1 跨夜的停損', () => {
 });
 
 describe('2 庫存讀取很慢', () => {
+    const POSITIONS = '/api/v1/portfolio/position_unit';
+
+    it('進場不讀也不等庫存', async () => {
+        await start();
+        const plan = await rig.arm(input({ intent: 'entry' }));
+        await rig.trade('2330', 1_000);
+        rig.sidecar.hold(POSITIONS);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(1_000);
+        expect(status(plan.id)[0]).toBe('firing');
+        expect(placed()).toHaveLength(1);
+    });
+
+    it('出場：最多等 3 秒，之後用當天最近一次的庫存照送，只送一次', async () => {
+        await start();
+        const plan = await rig.arm(input());
+        await rig.trade('2330', 1_000);
+        const release = rig.sidecar.hold(POSITIONS);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(2_500);
+        expect(placed()).toEqual([]);
+        await rig.clock.advance(1_500);
+        expect(placed()).toHaveLength(1);
+        // 晚到的庫存照樣採用，但不會再送
+        release();
+        await run(10_000);
+        expect(placed()).toHaveLength(1);
+        expect(rig.intents(plan.id)).toHaveLength(1);
+    });
+
+    it('背景讀取超過 2 秒才回：照樣採用', async () => {
+        await start();
+        await rig.arm(input());
+        const release = rig.sidecar.hold(POSITIONS);
+        rig.hold('2330', 3_000);
+        await rig.clock.advance(2_000);
+        void rig.engine.refreshPortfolio();
+        await rig.clock.advance(8_000);
+        release();
+        await run(1_000);
+        expect((await rig.call('GET', `/cond/v1/closable?accountKey=${ACCOUNT_KEY}&code=2330`)).json).toMatchObject({ held: 3_000 });
+    });
+
     it('超過 2 秒才讀完：重讀 /info 後照送', async () => {
         await start();
         const plan = await rig.arm(input());
@@ -541,6 +584,35 @@ describe('16 缺口結束後以快照補上最後成交', () => {
     it('短缺口中已穿價、之後沒有新成交：出場照送', async () => {
         await gap(940, 20);
         expect(placed()).toEqual([['2330', 940]]);
+    });
+
+    it('短缺口後庫存很慢才回：等到就自動送；一直讀不到才先問，也不會連續重讀', async () => {
+        for (const mode of ['slow', 'never', 'error'] as const) {
+            await start();
+            const plan = await rig.arm(input());
+            await rig.trade('2330', 1_000);
+            await run(5_000);
+            rig.sidecar.subscribeIgnored = true;
+            rig.sidecar.dropSubscriptions();
+            rig.sidecar.stock('2330', 940);
+            await run(20_000);
+            const release = rig.sidecar.hold('/api/v1/portfolio/position_unit');
+            const before = rig.sidecar.count('/api/v1/portfolio/position_unit');
+            if (mode === 'error') { rig.sidecar.positions = { bad: true } as never; release(); }
+            rig.sidecar.subscribeIgnored = false;
+            await run(10_000);
+            expect(placed()).toEqual([]);
+            expect(rig.plan(plan.id).status).toBe('armed');
+            if (mode === 'slow') release();
+            await run(20_000);
+            if (mode === 'slow') expect(placed()).toEqual([['2330', 940]]);
+            else {
+                expect(placed()).toEqual([]);
+                expect(status(plan.id)).toEqual(['needsConfirm', 'positionUnknown']);
+            }
+            expect(rig.sidecar.count('/api/v1/portfolio/position_unit') - before).toBeLessThan(45);
+            await rig.close();
+        }
     });
 
     it('長缺口：先問', async () => {

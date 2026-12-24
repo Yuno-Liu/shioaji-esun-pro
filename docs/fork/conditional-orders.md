@@ -311,7 +311,11 @@ stateDiagram-v2
 
 單一送單佇列，出場優先。
 
-1. **先做完所有非同步讀取**：`/info`（2 秒內有效；其他讀取做完後若已超過 2 秒才重讀）、委託清單（`refresh: false`，逾時 1 秒）、庫存。逾時時，出場用手上**當天**最近一次的資料繼續（當天還沒讀到過則先問；前一天的庫存與清單不拿來決定賣出數量），進場轉 `needsConfirm`：讀不到委託清單為 `ordersUnreadable`，讀不到庫存為 `positionUnknown`。觸發後 30 秒內 `prepare()` 沒有回來，同樣轉 `needsConfirm`，之後才到的 `prepare()` 不送。
+1. **先做完所有非同步讀取**：`/info`（2 秒內有效；其他讀取做完後若已超過 2 秒才重讀）、委託清單（`refresh: false`，逾時 1 秒）、庫存（只有出場，最多等 3 秒）。
+   - **出場**：逾時時用手上**當天**最近一次的庫存與清單繼續，不耽擱停損；前一天的不拿來決定賣出數量。當天還沒讀到過庫存，或行情中斷後還沒重讀到時，條件留在觸發流程繼續等，觸發後滿 15 秒仍沒有才轉 `needsConfirm`（`positionUnknown`）。
+   - **進場**：不讀庫存（用不到）；讀不到委託清單 → `needsConfirm`（`ordersUnreadable`）。
+   - 庫存請求本身的逾時是 15 秒，晚到的結果照樣併入。2026-12-24 開盤後，模擬環境常要 2～12 秒以上才回；當時逾時 2 秒而且進場也要庫存，4 筆買進因此都停在先問。
+   - 觸發後 30 秒內 `prepare()` 沒有回來，同樣轉 `needsConfirm`，之後才到的 `prepare()` 不送。
 2. **同步重查所有閘門**（`core.prepare()`，中間不可有 `await`）：`rev`、Plan 狀態、全部暫停、風控鎖、有效期、時段、`SJ_PRODUCTION`、`simulation === true`、`instance_id`、帳戶、世代編號、web 是否存活、瀏覽器衝突、上限、數量與護欄。
    影子模式（`COND_ENGINE_SEND=off`）在這一步結案：記錄會送出的內容，`done(shadow)`，釋放保留，不進入送單佇列。「先問我」也能走完確認流程，結果同樣只有紀錄。
 3. 同步寫入 `intentsPrepared`（全部 leg、保留帳、OCO 另一腳）並 fsync。
@@ -385,7 +389,7 @@ journal 寫入失敗 → 不送出，進入安全模式。
 - **讀取次數**：成交以外的回報只讀委託清單。庫存查詢至少間隔 1.5 秒，期間的查詢沿用剛讀到的內容（期間有成交則等到可以再讀）；出場送單前一定重新讀取。
 - 庫存以 `Share` 單位讀取（`/api/v1/portfolio/position_unit`），**不用 `yd_quantity` 判斷可賣量**。
 - 同一部位可以有多個出場條件（例如到價停損加收盤出清），建立時共用保留量，不逐筆扣除；送出時才各自佔用，合計送出量不超過庫存。
-- 觸發時不足 → 改送可用量並記錄。庫存為 0 → 結束並說明（`noPosition`）；庫存大於 0 但被其他賣單占用、一張都不能賣 → `needsConfirm`（`positionOccupied`），不可結束；只剩零股 → `needsConfirm`（`exitNotSent`）；庫存讀不到 → `needsConfirm`。
+- 觸發時不足 → 改送可用量並記錄。庫存為 0 → 結束並說明（`noPosition`）；庫存大於 0 但被其他賣單占用、一張都不能賣 → `needsConfirm`（`positionOccupied`），不可結束；只剩零股 → `needsConfirm`（`exitNotSent`）；庫存讀不到 → 依 §7.2 第 1 步等待，之後 `needsConfirm`。
 - **第一批只送整張**。2,500 股只賣 2 張，建立時以 `oddSharesNotSold` 明示 500 股不會賣出，並要求勾選。
 - 不能當沖的股票，當天買進的部分今天賣不出去，建立時警告（`noDaytrade`）。
 

@@ -1,3 +1,4 @@
+import { POSITION_WAIT_MS } from './dispatch';
 import { describe, expect, it } from 'vitest';
 import { core } from './index';
 import { at, leaf, NEXT_DAY, POSITION, World } from './test-kit';
@@ -181,6 +182,9 @@ describe('保留帳', () => {
         w.state = { ...w.state, runtime: { ...w.state.runtime, positions: {} } };
         w.trade(95);
         expect(w.prepare(id, { positions: [] })).toEqual([]);
+        expect(w.plan(id).status).toBe('armed');
+        w.now += POSITION_WAIT_MS;
+        expect(w.prepare(id, { positions: [] })).toEqual([]);
         expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
         expect(avail(w)).toMatchObject({ held: null, available: null });
     });
@@ -191,6 +195,8 @@ describe('保留帳', () => {
         w.state = { ...w.state, runtime: { ...w.state.runtime, positions: Object.fromEntries(Object.keys(w.state.runtime.positions).map(k => [k, w.snapshot(5000, old)[0]!])) } };
         const id = w.arm([stop()]);
         w.trade(95);
+        expect(w.prepare(id, { positions: [] })).toEqual([]);
+        w.now += POSITION_WAIT_MS;
         expect(w.prepare(id, { positions: [] })).toEqual([]);
         expect(w.plan(id)).toMatchObject({ status: 'needsConfirm', reason: 'positionUnknown' });
         const fresh = new World();

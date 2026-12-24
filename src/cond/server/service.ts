@@ -288,7 +288,7 @@ export class Service {
         const env = engine.env;
         const positions = env ? plans.map(p => positionOf({ env, account: { key: p.accountKey }, contract: p.contract, action: p.action })) : [];
         const [portfolio] = await Promise.all([
-            engine.portfolioFor(positions),
+            engine.portfolioFor(positions, { holdings: plans.some(p => p.action.intent === 'exit') }),
             engine.facts.refreshQuotes(contracts).catch(() => undefined),
         ]);
         const facts = contracts.map(c => engine.facts.facts(c, this.state));

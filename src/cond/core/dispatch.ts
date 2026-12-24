@@ -55,6 +55,9 @@ function limitBlock(tx: Tx, plan: Plan, order: ResolvedOrder, last: number | nul
 
 type Sized = { kind: 'ok'; lots: number; reduced: boolean } | { kind: 'none' } | { kind: 'ask'; reason: ReasonCode };
 
+/** 出場讀不到可用的庫存時，觸發後最多再試這麼久才先問 */
+export const POSITION_WAIT_MS = 15_000;
+
 const UNACCOUNTED_TEXT = '還不知道先前的委託成交多少，不能再送一次。請到委託頁核對：已全部成交就取消這個條件；沒有的話，取消後重新建立';
 
 /** 出場數量：扣除先前已成交的部分，不超過可送量 */
@@ -159,10 +162,17 @@ function prepareOne(tx: Tx, planId: string, facts: PrepareFacts, pending: Pendin
     if (now >= (pending.confirmed ? plan.askUntil ?? plan.validity.endAt : plan.validity.endAt)) return ask('expired');
     if (!exit && tx.engine.entryStopped.on) return ask('entryStopped');
     if (!exit && !facts.orders) return ask('ordersUnreadable');
-    if (!exit && !facts.positions) return ask('positionUnknown');
 
     const size = sizeOf(tx, plan, pending.freshAfter);
-    if (size.kind === 'ask') return ask(size.reason);
+    if (size.kind === 'ask') {
+        // 當天還沒讀到過，或行情中斷後還沒重讀到：券商回得慢，再等一下，不要馬上丟給使用者
+        if (exit && !pending.confirmed && size.reason === 'positionUnknown' && now - pending.at < POSITION_WAIT_MS) {
+            tx.setMem(planId, { pending });
+            tx.effect({ type: 'prepare', planId, attempt: pending.attempt, priority: action.intent });
+            return [];
+        }
+        return ask(size.reason);
+    }
     if (size.kind === 'none') {
         tx.move(planId, 'firing', 'noPosition');
         tx.move(planId, 'done', 'noPosition', prior.some(i => i.progress.filled > 0) ? 'partial' : 'none');
