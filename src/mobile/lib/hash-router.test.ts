@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ROUTE, formatRoute, isCanonicalHash, isValidProductCode, MOBILE_TABS, parseHash, sameRoute } from './hash-router';
+import { DEFAULT_ROUTE, formatRoute, isCanonicalHash, isValidProductCode, MOBILE_TABS, parseHash, sameRoute, tabOf } from './hash-router';
 
 describe('parseHash', () => {
     it('defaults to the watchlist for empty or unknown hashes', () => {
@@ -28,6 +28,15 @@ describe('parseHash', () => {
 
     it('6 個分頁：市場在交易之後', () => {
         expect(MOBILE_TABS).toEqual(['watchlist', 'trade', 'market', 'orders', 'positions', 'account']);
+    });
+
+    it('選擇權報價 #/options：沒有自己的分頁，屬於市場', () => {
+        expect(parseHash('#/options')).toEqual({ name: 'options' });
+        expect(formatRoute({ name: 'options' })).toBe('#/options');
+        expect(isCanonicalHash('#/options')).toBe(true);
+        expect(parseHash('#/options/x')).toEqual(DEFAULT_ROUTE);
+        expect(tabOf({ name: 'options' })).toBe('market');
+        expect(tabOf({ name: 'orders' })).toBe('orders');
     });
 
     it('委託頁的條件單：#/orders/conditional；其他子路徑回預設', () => {

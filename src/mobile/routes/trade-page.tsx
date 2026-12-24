@@ -12,6 +12,7 @@
 // │   （明細：components/ticks-panel；股票、ETF 可切換［明細｜分價］，分價第一次打開才延遲載入與下載）
 // │   （公司：components/company/company-tab，切到該分頁才延遲載入並讀 shioaji-data；只導覽與開外部連結，不下單）
 // │   （加權、櫃買沒有五檔與公司資料：這一塊整個換成漲跌家數與影響指數最多的股票，components/market/index-overview，延遲載入）
+// ├（加權、台指期、台指選擇權：圖表下方的［選擇權］開 T 字報價 #/options，components/options/options-entry）
 // ├ 持倉摘要（每筆持倉一個［平倉］，開與持倉頁相同的平倉面板，延遲載入）・未成交 N 筆 ›（#/orders；GroupedSection）
 // └［上一檔］［下一檔］（components/symbol-nav.tsx；有來源清單時）［買 進］［賣 出］→ openTicket()（只開下單面板，送單一律經確認面板）；
 //   以 ShellSlot bottom 放進底部 chrome（TradeBar，換商品時不重建）
@@ -53,6 +54,7 @@ import { loadIndexOverview } from '../components/market/load-index-overview';
 import { loadPositionCloseSheet } from '../components/load-position-close-sheet';
 import { loadWatchPickerSheet } from '../components/load-watch-picker-sheet';
 import { ChartPeriodRow } from '../components/chart-period-row';
+import { OptionsEntry } from '../components/options/options-entry';
 import { tradableContract } from '../components/quote-row';
 import { DepthLadder, depthOddCapable, DepthOddToggle } from '../components/depth-ladder';
 import { CondTradeEntry } from '../components/cond/cond-entry';
@@ -831,6 +833,8 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
                         </FullscreenPlaceholder>
                     </div>
                 )}
+
+            <OptionsEntry contract={contract} />
 
             {indexItem ? (
                 <ModuleErrorBoundary onRetry={resetIndexPanel} fallback={props => <ModuleLoadError {...props} testId='trade-index-load-error' />}>
