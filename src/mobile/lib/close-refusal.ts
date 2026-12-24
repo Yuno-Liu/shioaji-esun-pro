@@ -50,7 +50,7 @@ interface Tracked {
 let closes: Tracked[] = [];
 /** 這一頁收到的被拒回報（不儲存） */
 const reports = new Map<string, OrderReport>();
-interface Sending { market: 'stock' | 'futures'; codes: string[]; action: string; held: { ev: OrderReport; show: () => void }[] }
+interface Sending { market: 'stock' | 'futures'; codes: string[]; action: string; held: { ev: OrderReport; show: () => void; at: number }[] }
 const sending = new Set<Sending>();
 
 function save(): void {
@@ -108,7 +108,7 @@ export function watchClose(plan: ClosePlan): CloseWatch | null {
         },
         done() {
             sending.delete(mine);
-            for (const { ev, show } of mine.held.splice(0)) if (!claimReport(ev, show)) show();
+            for (const { ev, show, at } of mine.held.splice(0)) if (!claimReport(ev, show, at)) show();
             scan();
         },
     };
@@ -116,12 +116,13 @@ export function watchClose(plan: ClosePlan): CloseWatch | null {
 
 // ---- 得知被拒 ----
 
-function claimReport(ev: OrderEventReport, show: () => void): boolean {
+/** at：收到回報的時間（保留過的不是現在），通知紀錄裡的那一則以這個時間對上 */
+function claimReport(ev: OrderEventReport, show: () => void, at = Date.now()): boolean {
     if (ev.kind !== 'order' || !(isRefusalReport(ev) || isExchangeReturn(ev))) return false;
     const close = ev.id ? closes.find(c => live(c) && c.ev === eventKey(ev.market, ev.id)) : undefined;
     if (close) {
         const d = describeOrderReport(ev);
-        replaceNotice(d.title, d.lines.map(l => l.text).join(' ｜ '), Date.now());
+        replaceNotice(d.title, d.lines.map(l => l.text).join(' ｜ '), at);
         if (!close.refused) {
             close.refused = true;
             save();
@@ -132,7 +133,7 @@ function claimReport(ev: OrderEventReport, show: () => void): boolean {
     }
     const maybe = [...sending].find(s => s.market === ev.market && s.codes.includes(ev.code) && (!ev.action || s.action === ev.action));
     if (!maybe) return false;
-    maybe.held.push({ ev, show });
+    maybe.held.push({ ev, show, at });
     return true;
 }
 
@@ -172,38 +173,53 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 const hidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden';
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
 
+/** 延後到同一輪事件之後：回到前景時 ResumeGate 先進入 resyncing，同時被退回的幾筆也一起讀 */
 function pump(): void {
+    if (!started || !closes.some(c => c.refused && !c.told)) return;
+    clearTimeout(timer);
+    timer = setTimeout(evaluate, 0);
+}
+
+function evaluate(): void {
     if (!started || telling || hidden()) { waitingSince = null; return; }
     const s = getTradingState();
-    const next = closes.find(c => c.refused && !c.told && live(c) && sameEnv(c, s) && (reports.has(c.key) || rowOf(c, s)));
-    if (!next) { waitingSince = null; return; }
-    clearTimeout(timer);
+    const ready = closes.filter(c => c.refused && !c.told && live(c) && sameEnv(c, s) && (reports.has(c.key) || rowOf(c, s)));
+    if (!ready.length) { waitingSince = null; return; }
     // 回到前景正在重新同步：等它讀完；太久就不再等
     waitingSince ??= Date.now();
     const left = waitingSince + CLOSE_SYNC_WAIT_MS - Date.now();
     if (getResumeGate().state === 'resyncing' && left > 0) {
-        timer = setTimeout(pump, left);
+        timer = setTimeout(evaluate, left);
         return;
     }
     waitingSince = null;
     telling = true;
-    void tell(next.group).catch(() => undefined).finally(() => { telling = false; pump(); });
+    void tell(new Set(ready.map(c => c.group))).catch(() => undefined).finally(() => { telling = false; pump(); });
 }
 
-async function tell(group: string): Promise<void> {
+/** 這時已知被退回的幾次平倉只讀一次持倉，各說一則 */
+async function tell(groups: ReadonlySet<string>): Promise<void> {
     const askedAt = Date.now();
+    const known = new Set(closes.filter(c => c.refused && groups.has(c.group)));
+    const syncing = getResumeGate().state === 'resyncing';
     await Promise.race([retryPositions().catch(() => undefined), sleep(CLOSE_READ_WAIT_MS)]);
     // 讀取期間又切到背景：使用者看不到，回來再讀一次再說
     if (!started || hidden()) return;
+    // 讀取期間離開過、回來正在重新同步：這次讀到的可能不完整，等同步完再讀
+    if (!syncing && getResumeGate().state === 'resyncing') return;
     const s = getTradingState();
     const q = s.queries.positions;
     const fresh = q.updatedAt !== null && q.updatedAt >= askedAt && !q.error && !q.needsReconcile;
-    const legs = closes.filter(c => c.group === group);
-    const refused = legs.filter(c => c.refused && !c.told).map(c => ({ row: rowOf(c, s), ev: reports.get(c.key) }));
-    for (const c of legs) if (c.refused) c.told = true;
-    save();
-    const notice = closeRefusalNotice(refused, legs.every(c => c.refused), fresh ? s : null);
-    if (notice) notify(notice);
+    for (const group of groups) {
+        const legs = closes.filter(c => c.group === group);
+        // 讀取期間同一次平倉的另一筆也被退回：下一次讀完再一起說
+        if (legs.some(c => c.refused && !c.told && !known.has(c))) continue;
+        const refused = legs.filter(c => c.refused && !c.told).map(c => ({ row: rowOf(c, s), ev: reports.get(c.key) }));
+        for (const c of legs) if (c.refused) c.told = true;
+        save();
+        const notice = closeRefusalNotice(refused, legs.every(c => c.refused), fresh ? s : null);
+        if (notice) notify(notice);
+    }
 }
 
 interface Refused { row?: AccountedTrade; ev?: OrderReport }
@@ -267,7 +283,12 @@ export function startCloseRefusals(): () => void {
     setOrderNoticeClaim(claimReport);
     const offTrading = subscribeTradingState(scan);
     const offGate = subscribeResumeGate(pump);
-    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', pump);
+    const onVisibility = () => {
+        // 離開後回來重新算等待時間
+        if (hidden()) waitingSince = null;
+        pump();
+    };
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility);
     scan();
     return () => {
         started = false;
@@ -275,11 +296,12 @@ export function startCloseRefusals(): () => void {
         setOrderNoticeClaim(null);
         offTrading();
         offGate();
-        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', pump);
+        if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
     };
 }
 
 export function resetCloseRefusalForTest(): void {
+    clearTimeout(timer);
     closes = [];
     reports.clear();
     sending.clear();

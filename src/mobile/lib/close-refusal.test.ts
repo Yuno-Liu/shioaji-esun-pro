@@ -61,6 +61,8 @@ const setVisible = (v: typeof visibility) => { visibility = v; doc.dispatchEvent
 const readsAs = (positions: unknown[], query: object = {}) => h.read.mockImplementation(async () => {
     setState({ positions, queries: { positions: { updatedAt: Date.now(), error: null, needsReconcile: false, ...query } } });
 });
+/** 回到前景時 ResumeGate 才進入 resyncing；它的監聽比這裡晚登記（外層元件的 effect 後執行） */
+const resyncOnReturn = () => doc.addEventListener('visibilitychange', () => { if (visibility === 'visible') h.gate = 'resyncing'; });
 const flush = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 /** 送出成功並出現在委託清單 */
 function sent(trades: AccountedTrade[], plan = stockPlan()) {
@@ -177,6 +179,35 @@ describe('平倉送出後被退回', () => {
         expect(said()[0]![0]).toBe('平倉沒有成功，部位還在');
     });
 
+    it('整張那筆讀持倉的途中零股也被退回：再讀一次後合成一則', async () => {
+        const legs = [row('1', { order: { quantity: 1 } }), row('2', { order: { quantity: 500, order_lot: 'IntradayOdd' } })];
+        sent(legs, stockPlan({ shares: 1500 }));
+        const late = h.read.getMockImplementation()!;
+        h.read.mockImplementationOnce(async () => { claimOrderNotice(refusal('2'), vi.fn()); return late(); });
+        claimOrderNotice(refusal('1'), vi.fn());
+        await flush(1);
+        expect(h.read).toHaveBeenCalledTimes(2);
+        expect(said().map(s => s[0])).toEqual(['平倉沒有成功，部位還在']);
+    });
+
+    it('好幾檔一起被退回：只讀一次持倉，每檔各說一則；讀取開始後才被退回的再讀一次', async () => {
+        const codes = ['2330', '2317', '2454', '2603'];
+        const at = (i: number, over: object = {}) => ({ ...row(String(i), over), contract: { ...c2330, code: codes[i]!, name: '' } }) as unknown as AccountedTrade;
+        for (const i of [0, 1, 2, 3]) sent([at(i)]);
+        setState({ trades: codes.map((_, i) => at(i)) });
+        const positions = codes.map(code => held(3000, { code }));
+        readsAs(positions);
+        const full = h.read.getMockImplementation()!;
+        h.read.mockImplementationOnce(async () => { claimOrderNotice(refusal('3', { code: codes[3] }), vi.fn()); return full(); });
+        // 一筆從回報得知，兩筆從委託清單得知
+        claimOrderNotice(refusal('0', { code: codes[0] }), vi.fn());
+        publish({ trades: codes.map((_, i) => at(i, i === 1 || i === 2 ? { status: REFUSED } : {})) });
+        await flush(1);
+        expect(h.read).toHaveBeenCalledTimes(2);
+        expect(said().map(s => s[0])).toEqual(codes.map(() => '平倉沒有成功，部位還在'));
+        expect(said().map(s => codes.find(c => s[1]!.includes(c)))).toEqual(codes);
+    });
+
     it('原因裡的證件號與帳號不寫出來', async () => {
         sent([row('1')]);
         claimOrderNotice(refusal('1', { opMsg: 'A123456789 帳戶 12345678 不可賣出' }), vi.fn());
@@ -203,6 +234,19 @@ describe('回報比券商的回應早到', () => {
         expect(mine).not.toHaveBeenCalled();
         expect(other).toHaveBeenCalledTimes(1);
         expect(said()).toHaveLength(1);
+    });
+    it('券商很久才回應：通知中心照收到回報的時間對上，不留下一般的那一則', async () => {
+        const watch = watchClose(stockPlan())!;
+        watch.sending();
+        claimOrderNotice(refusal('1'), vi.fn());
+        const general = { kind: 'err' as const, title: '委託失敗 2330', body: '賣出 2330 台積電 3 張 市價 ｜ 集保庫存不足 3 張（代碼 88）', ts: Date.now() };
+        await flush(20_000);
+        setState({ trades: [row('1')] });
+        watch.sent([row('1')]);
+        watch.done();
+        await flush();
+        expect(said()).toHaveLength(1);
+        expect(shownNotices([general])).toEqual([]);
     });
     it('送出失敗：保留的回報照常顯示', async () => {
         const watch = watchClose(stockPlan())!;
@@ -251,10 +295,31 @@ describe('離開期間被退回', () => {
         expect(claimOrderNotice(refusal('1'), vi.fn())).toBe(true);
         await flush(60_000);
         expect(h.read).not.toHaveBeenCalled();
-        h.gate = 'resyncing';
+        resyncOnReturn();
         setVisible('visible');
         await flush(CLOSE_SYNC_WAIT_MS - 1);
+        expect(h.read).not.toHaveBeenCalled();
         expect(h.notify).not.toHaveBeenCalled();
+        h.gate = 'ready';
+        h.gates.forEach(l => l());
+        await flush();
+        expect(said().map(s => s[0])).toEqual(['平倉沒有成功，部位還在']);
+    });
+
+    it('讀到一半離開又回來：那次讀到的不用，等同步完成再讀再說', async () => {
+        sent([row('1')]);
+        let cut!: () => void;
+        h.read.mockImplementationOnce(() => new Promise<undefined>(resolve => { cut = () => resolve(undefined); }));
+        claimOrderNotice(refusal('1'), vi.fn());
+        await flush();
+        expect(h.read).toHaveBeenCalledTimes(1);
+        resyncOnReturn();
+        setVisible('hidden');
+        setVisible('visible');
+        cut();
+        await flush(5_000);
+        expect(h.notify).not.toHaveBeenCalled();
+        expect(h.read).toHaveBeenCalledTimes(1);
         h.gate = 'ready';
         h.gates.forEach(l => l());
         await flush();
@@ -266,6 +331,7 @@ describe('離開期間被退回', () => {
         let done!: () => void;
         h.read.mockImplementationOnce(() => new Promise<undefined>(resolve => { done = () => resolve(undefined); }));
         claimOrderNotice(refusal('1'), vi.fn());
+        await flush();
         setVisible('hidden');
         done();
         await flush();
