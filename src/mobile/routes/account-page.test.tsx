@@ -18,6 +18,8 @@ const m = vi.hoisted(() => {
         trading: {} as Record<string, unknown>,
         route: { simulation: false } as { simulation: boolean | undefined },
         fetchSettlements: vi.fn(),
+        fetchTrades: vi.fn(),
+        stream: 'live',
         refreshTradingState: vi.fn(async () => undefined),
         fetchHealth: vi.fn(),
         shareHealth: vi.fn(<T,>(p: T) => p),
@@ -104,7 +106,7 @@ vi.mock('../../lib/esun', () => ({
 }));
 vi.mock('../../lib/esun/stream', () => ({ getEsunStreamStatus: () => 'live' }));
 vi.mock('../../lib/stream', () => ({ getLastHeartbeat: () => 0, streamConnectionEpoch: () => 3 }));
-vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => 'live' }));
+vi.mock('../../hooks/use-stream', () => ({ useStreamStatus: () => m.stream }));
 vi.mock('../../hooks/use-monitor-resource', () => ({ useMonitorResource: () => ({ data: m.usage, error: '', updated: null, base: '' }) }));
 vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info, knownServerInfo: () => m.info }));
 // 伺服器卡把 health 讀取登記給前景憑證提醒（lib/ca-expiry-check.ts）；這裡只需原樣傳回，不載入提醒模組的相依
@@ -112,6 +114,7 @@ vi.mock('../lib/ca-expiry-check', () => ({ shareHealth: m.shareHealth }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../../lib/shioaji', () => ({
     fetchSettlements: m.fetchSettlements,
+    fetchTrades: m.fetchTrades,
     fetchHealth: m.fetchHealth,
     fetchInfo: m.fetchInfo,
     // 測試資料的證券數量以張寫；帶 unit=Share 時回股數（同真正的 lib）
@@ -234,6 +237,8 @@ beforeEach(() => {
         ],
     };
     m.refreshTradingState.mockClear();
+    m.stream = 'live';
+    m.fetchTrades.mockReset().mockResolvedValue([]);
     m.fetchSettlements.mockReset().mockResolvedValue([
         { date: twDate(1), amount: -50000, T: 1 },
         { date: twDate(0), amount: 0, T: 0 },
@@ -484,6 +489,115 @@ describe('AccountPage funds and settlements', () => {
             use(200_000, slots(0, -50_000, 0), { queries: { orders: { updatedAt: Date.now(), reasons: [] }, positions: { updatedAt: Date.now(), needsReconcile: true, reasons: ['cost-estimate'] } } });
             await render();
             expect(byTestId('settle-check').props['data-status']).toBe('ok');
+        });
+
+        describe('有還沒解決的待對帳原因', () => {
+            const T = Date.UTC(2026, 10, 9, 2, 0, 0); // 台北 10:00
+            const status = () => byTestId('settle-check').props['data-status'];
+            const note = () => textOf(byTestId('settle-check'));
+            const q = (error: string, ...reasons: string[]) => ({ updatedAt: Date.now(), needsReconcile: true, reasons, error });
+            const clean = () => ({ updatedAt: Date.now(), needsReconcile: false, reasons: [], error: null });
+            async function press() {
+                await act(async () => { await vi.advanceTimersByTimeAsync(SETTLEMENT_REUSE_MS + 5_000); });
+                await click('funds-settle-refresh');
+                await rerender();
+            }
+            /** 玉山登入過期時 lib 寫的訊息：沒有券商，分不出是哪個帳戶 */
+            const ORDERS_FAILED = 'S 委託查詢失敗，保留上次資料';
+            beforeEach(() => { vi.useFakeTimers({ now: T }); });
+            afterEach(async () => { await act(async () => view?.unmount()); vi.useRealTimers(); });
+
+            it('玉山回報中斷只留下持倉原因：永豐帳戶仍顯示不足，不必按任何鍵', async () => {
+                use(200_000, slots(0, -250_000, 0), { queries: { orders: clean(), positions: q('玉山回報串流中斷，期間可能漏收委託／成交回報；重新連線後請確認', 'disconnect') } });
+                await render();
+                expect(textOf(byTestId('settle-short'))).toContain('最多差約 $50,000');
+                expect(m.fetchTrades).not.toHaveBeenCalled();
+            });
+
+            it.each([
+                ['讀過委託', () => q(ORDERS_FAILED, 'query-failed')],
+                ['剛打開、委託從沒整批讀好', () => ({ ...q(ORDERS_FAILED, 'query-failed'), updatedAt: null })],
+            ])('玉山委託讀取失敗（%s）：按一次更新只重讀永豐的委託，永豐帳戶顯示不足', async (_name, orders) => {
+                use(200_000, slots(0, -250_000, 0), { queries: { orders: orders() } });
+                await render();
+                expect(status()).toBe('unknown');
+                expect(note()).toContain('請按「更新交割款」重讀這個帳戶的委託');
+                await press();
+                expect(m.fetchTrades).toHaveBeenCalledTimes(1);
+                expect(m.fetchTrades).toHaveBeenCalledWith('S', stock, { refresh: true });
+                expect(textOf(byTestId('settle-short'))).toContain('最多差約 $50,000');
+                // 結論還有效時再按：不重複讀委託
+                await press();
+                expect(m.fetchTrades).toHaveBeenCalledTimes(1);
+                expect(allByTestId('settle-short')).toHaveLength(1);
+                // 之後又有新的原因：先前的讀取不能用
+                m.trading = { ...m.trading, queries: { orders: orders() } };
+                await rerender();
+                expect(status()).toBe('unknown');
+            });
+
+            it('永豐自己的委託也讀不到：維持無法判斷，寫明再按哪裡', async () => {
+                m.fetchTrades.mockRejectedValue(new Error('down'));
+                use(200_000, slots(0, -250_000, 0), { queries: { orders: q(ORDERS_FAILED, 'query-failed') } });
+                await render();
+                await press();
+                expect(status()).toBe('unknown');
+                expect(note()).toContain('重讀這個帳戶的委託失敗，請稍後再按「更新交割款」');
+                await press();
+                expect(m.fetchTrades).toHaveBeenCalledTimes(2);
+            });
+
+            it('重讀委託了、交割款卻沒更新成功：之前漏掉的成交不在裡面，不說不足', async () => {
+                use(200_000, slots(0, -250_000, 0), { queries: { orders: q(ORDERS_FAILED, 'query-failed') } });
+                await render();
+                m.fetchSettlements.mockRejectedValue(new Error('down'));
+                await press();
+                expect(status()).toBe('unknown');
+                expect(note()).toContain('成交後交割款尚未更新，請按「更新交割款」');
+            });
+
+            it('只剩分不出帳戶的持倉原因：寫明要按哪裡，按了就有結論', async () => {
+                use(200_000, slots(0, -250_000, 0), { queries: { orders: clean(), positions: q('串流曾中斷；重新連線後請手動對帳', 'disconnect') } });
+                await render();
+                expect(status()).toBe('unknown');
+                expect(note()).toContain('請按「更新交割款」重讀這個帳戶的委託');
+                await press();
+                expect(allByTestId('settle-short')).toHaveLength(1);
+            });
+
+            it('永豐的連線還沒恢復：不重讀，也不下結論', async () => {
+                m.stream = 'down';
+                use(200_000, slots(0, -250_000, 0), { queries: { orders: q('串流曾中斷；重新連線後請手動對帳', 'disconnect') } });
+                await render();
+                await press();
+                expect(m.fetchTrades).not.toHaveBeenCalled();
+                expect(status()).toBe('unknown');
+                expect(note()).toContain('連上後請按「更新交割款」');
+            });
+
+            it('玉山帳戶、永豐委託讀取失敗：重讀後還要等交割款快取過期才下結論', async () => {
+                const date = new Date(T - 60_000).toISOString();
+                m.accounts = { ...m.accounts, selectedStock: esunStock };
+                use(200_000, slots(0, -250_000, 0), {
+                    funds: [{ account: esunStock, balance: { acc_balance: 200_000, date, errmsg: '' }, updatedAt: Date.now() }],
+                    queries: { orders: q(ORDERS_FAILED, 'query-failed') },
+                });
+                m.fetchAccountOverview.mockResolvedValue({ balance: { availableBalance: 200_000, isLatestData: true, updatedAt: date, cached: false, cacheAgeSec: 0 }, tradeStatus: {}, marketStatus: null });
+                await render();
+                await press();
+                expect(m.fetchTrades).toHaveBeenCalledWith('S', esunStock, { refresh: true });
+                expect(status()).toBe('unknown');
+                expect(note()).toContain('請等 30 秒再按「更新交割款」');
+                await press();
+                expect(m.fetchTrades).toHaveBeenCalledTimes(1);
+                expect(allByTestId('settle-short')).toHaveLength(1);
+            });
+        });
+
+        it('其他無法判斷的原因也寫明要按哪裡', async () => {
+            use(200_000, slots(0, -250_000, 0), { funds: [{ account: stock, balance: { acc_balance: 1, date: '', errmsg: '' }, error: '餘額查詢失敗', updatedAt: Date.now() }] });
+            await render();
+            expect(textOf(byTestId('settle-check'))).toContain('請稍後按「更新交割款」');
         });
 
         describe('玉山', () => {
