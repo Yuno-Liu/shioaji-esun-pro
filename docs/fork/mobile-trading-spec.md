@@ -441,7 +441,7 @@ createRoot(document.getElementById('root')!).render(
 └──────────────────────────────────────────┘
 ```
 
-- 資料：`useWatchlist()`（伺服器端清單，與桌面共用）；即時價 `useQuote(code, { narrow: true })`。
+- 資料：`useWatchlist()`（伺服器端清單，與桌面共用）；即時價 `useTickQuote(code)`（`src/mobile/hooks/use-paced-quote.ts`）：可見列只訂成交，不訂五檔；指數與美股的訂法不變。
 - **只有可見列訂閱行情**（虛擬清單＋IntersectionObserver），離開畫面由 `RELEASE_GRACE_MS`（1.5 秒，`src/lib/quote-ownership.ts`）後釋放，控制訂閱數與流量。
 - 點一列 → `#/trade/:code`；長按 → 刪除／移動。
 - 搜尋：`searchProducts(query, 10)`，結果可「加入自選」或直接開啟交易頁。
@@ -478,7 +478,7 @@ createRoot(document.getElementById('root')!).render(
 └──────────────────────────────────────────────┘
 ```
 
-**標頭**：`useContract(code)` 取得名稱、漲跌停、參考價、`day_trade`；即時價格 `useQuote(code)`。股票顯示漲跌停與「可當沖／不可當沖」；期貨顯示到期月份與交易時段（`sessionWindowFor()`）。
+**標頭**：`useContract(code)` 取得名稱、漲跌停、參考價、`day_trade`；即時價格 `usePacedQuote(code, { same: sameTrade })`（只看成交，每秒最多重繪約 10 次）。股票顯示漲跌停與「可當沖／不可當沖」；期貨顯示到期月份與交易時段（`sessionWindowFor()`）。
 
 **交易圖表（`trade-chart.tsx`，lightweight-charts v5）**
 
@@ -556,10 +556,12 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
           …（共買賣各五檔）
 ```
 
-- 資料：`useQuote(code)` 的 BidAsk。
+- 資料：`usePacedQuote(code)` 的 BidAsk，每秒最多重繪約 10 次。
+- 第一份五檔還沒到（自選列不訂五檔，進頁才開始）：先畫 5 列空格與「五檔載入中…」，高度不變；3 秒內都沒有才顯示「尚無五檔報價」。
+- 進頁當下手上的五檔若比最近成交舊 5 秒以上，是上次看這檔時留下的：先不顯示，也不給下單面板的買一、賣一，等新的五檔。3 秒內沒有新的（例如收盤後不再送）才照舊顯示。
 - 點任一價位 → 開啟下單面板並帶入該價（**只帶價，不決定買賣**）。
 - 自己的未成交委託在對應價位標示「我 買2」。
-- 盤中零股商品切換「零股」時改用 `useQuote(code, { oddLot: true })`。
+- 盤中零股商品切換「零股」時改用 `usePacedQuote(code, { oddLot: true })`。
 
 **逐筆明細（`tick-list.tsx`）**：先以 `fetchLastTicks(contract, 50)` 取得最近 50 筆，再接 `onAnyTick()`；最多保留 200 筆；內外盤以 `tick_type`（1 外盤、2 內盤）著色。
 
@@ -691,7 +693,7 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 └────────────────────────────────────────┘
 ```
 
-- 資料：`useTradingState().positions`（現價會被即時 tick 更新）；`queries.positions` 的對帳原因同委託頁。
+- 資料：`usePacedTradingState().positions`（現價會被即時 tick 更新，畫面每秒最多約 4 次；批次出清每筆送出前直接讀 `getTradingState()`）；`queries.positions` 的對帳原因同委託頁。
 - **平倉**：
   - 股票：`stockExitFor(direction, cond, shares)`（`src/lib/stock-exit-cond.ts:22`）回傳字串時顯示原因、不送出；否則 `placeStockExitByShares(contract, exit, shares, account, { orderCond })`。行為：**整張以市價（IOC）、零股以漲跌停價的盤中零股限價**送出，確認只出現一次（`src/lib/trade.ts:403-418`）。平倉前的說明面板需寫明這一點。
   - 期貨：`placeQuickOrder(contract, 反向, null, 口數, { account, ocType: 'Cover' })`（市價 IOC；確認由 `confirmManualOrders` 觸發，手機已強制開啟）。
@@ -997,7 +999,7 @@ export function useRiskPnlFeed(): void {
 | K 線（1 分） | `POST /api/v1/data/kbars` | `fetchChartHistory()`（`chart-history.ts:14`） | 圖表 |
 | 逐筆 | `POST /api/v1/data/ticks` | `fetchLastTicks()`（`shioaji.ts:429`） | 明細 |
 | 排行（P2） | `POST /api/v1/data/scanner` | `fetchScanner()`（`shioaji.ts:442`） | — |
-| 訂閱／退訂行情 | `POST /api/v1/stream/subscribe`／`unsubscribe` | `useQuote()` → `retainContractQuotes()` | 各頁 |
+| 訂閱／退訂行情 | `POST /api/v1/stream/subscribe`／`unsubscribe` | `usePacedQuote()`／`useQuote()` → `retainContractQuotes()`；自選列 `useTickQuote()` → `retainQuote(…, 'Tick')` | 各頁 |
 | 串流 | `GET /api/v1/stream/data?region=TW`（SSE） | `ensureStream()` | 全域 |
 | 下單 | `POST /api/v1/order/place_order` | `placeStockOrder()`／`placeFuturesOrder()` | 下單面板 |
 | 改價／改量 | `POST /api/v1/order/update_price`／`update_qty` | `updateOrderPrice()`／`updateOrderQty()` | 委託頁 |
@@ -1117,7 +1119,7 @@ K 線端點只回 1 分 K，資料量與天數成正比（股票每日約 270 �
 |---|---|---|
 | 首次載入 JS（gzip） | ≤ 400 KB | 加總 `dist/mobile.html` 引用的 script／modulepreload 的 gzip 大小；超過時於 PR 說明原因。**基準**：原型探針入口（已引用 MVP 會用到的 `src/lib` 模組、React、lightweight-charts，尚無畫面元件）為 17 個 JS、約 285 KiB gzip（868 KiB 未壓縮）；桌面 `index.html` 為 26 個 JS、約 763 KiB gzip |
 | 首屏可互動（4G、中階手機） | ≤ 3 秒 | 實機量測 |
-| 行情更新重繪 | 行情 store 已以 `QUOTE_FLUSH_MS`（50 ms，`src/lib/stream.ts:118`）合併通知；自選列表再以 100 ms 節流重繪（≤ 10 fps） | DevTools Performance |
+| 行情更新重繪 | 行情 store 已以 `QUOTE_FLUSH_MS`（50 ms，`src/lib/stream.ts:118`）合併通知；自選列表、交易頁標頭、五檔、下單面板再以 100 ms 節流重繪（≤ 10 fps）；持倉頁的現價與損益 250 ms（約 4 fps），數量等其他改變立即顯示 | DevTools Performance |
 | 記憶體 | 圖表 ≤ 5,000 根；明細 ≤ 200 筆 | 實機 30 分鐘不持續成長 |
 
 ---

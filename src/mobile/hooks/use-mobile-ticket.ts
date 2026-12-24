@@ -26,7 +26,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useSnapshotBaseline } from '../../hooks/use-display-book';
 import { useOrderContext } from '../../hooks/use-order-context';
 import { useLastOpen } from '../../hooks/use-session-values';
-import { useQuote, useTradingLive } from '../../hooks/use-stream';
+import { useTradingLive } from '../../hooks/use-stream';
 import { useAccounts } from '../../lib/account-store';
 import { canTrade } from '../../lib/account-tradable';
 import { manualExitCheck, type ManualExitCheck } from '../../lib/conditional/exit-intent';
@@ -57,6 +57,7 @@ import { sessionMarket } from '../lib/session-market';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
 import { useTradingActivity } from '../lib/trading-activity';
 import { SheetPresenceContext } from '../ui/sheet-context';
+import { sameBest, usePacedQuote } from './use-paced-quote';
 import { useResumeGate } from './use-resume-gate';
 
 // 單位與信用條件的型別只有一份（lib/mobile-store.ts），這裡轉出方便元件取用
@@ -565,7 +566,8 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     const gate = useResumeGate();
     const route = useOrderRoute(account);
 
-    const quote = useQuote(contract.code);
+    // 只在成交價、買賣一（或開盤、試撮狀態）改變時重繪，每秒最多約 10 次；打字與滑動時不跟著每筆行情重算
+    const quote = usePacedQuote(contract.code, { same: sameBest });
     // 沒有真實成交時以市場快照收盤為準（store 已有快照就不再讀取；沒有時 fetchSnapshots 一次）
     // opened 之前的快照會重讀一次；還是舊的（例如國定假日）就用手上最近的，能不能當現價由 sessionMarket 決定
     const opened = useLastOpen(contract);
@@ -583,7 +585,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
     const [priceSource, setPriceSource] = useState<PriceSource | null>(() => initialPrice?.source ?? null);
     const odd = !isFutures && isOddLot(fields.orderLot);
     const intradayOdd = !isFutures && fields.orderLot === 'IntradayOdd';
-    const oddQuote = useQuote(intradayOdd ? contract.code : null, { oddLot: true });
+    const oddQuote = usePacedQuote(intradayOdd ? contract.code : null, { oddLot: true, same: sameBest });
     const oddMarket = sessionMarket(oddQuote, useRealTick(oddQuote?.tick), undefined, opened);
     const oddPending = usePendingProof(oddMarket.unproven, opened);
     const oddTrade = realTradePrice(oddMarket.trade);
