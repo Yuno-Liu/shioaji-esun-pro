@@ -2335,6 +2335,8 @@ describe('今日損益（估）與到期', () => {
         expect(textOf(one('position-day-total'))).toBe('+62,500'); // 加上 2317：(210 − 200) × 1,000
         expect(textOf(one('position-day-note'))).toContain('1 筆無法計算，未計入');
         expect(textOf(one('position-day-note'))).toContain('含今天已全部平倉的部位');
+        // 有計入但不確定的也寫出來（沒收到今天的成交；已賣光的昨日數量是推算的）
+        expect(textOf(one('position-day-note'))).toContain('2 筆有不確定的地方（現價可能不是今天的成交；昨日數量由今天的成交推算）');
         expect(textOf(one('position-day-note'))).toContain('未扣手續費與稅');
         expect(m.ensureContract).toHaveBeenCalledWith('2317');
     });

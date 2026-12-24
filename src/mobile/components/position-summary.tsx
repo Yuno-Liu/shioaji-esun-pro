@@ -4,7 +4,7 @@
 //   持倉尚未讀到時顯示「—」，不顯示 0。全部為股票時附報酬率（淨損益 ÷ 成本）。
 //   有列無法計算淨損益時不猜：只加總可計算的列並標示「合計待確認」（全部無法計算時顯示「—」）；含期權時註明未扣費稅。
 //   月退且有折扣時，總額下方註明「已含預估退佣 ≈ N」（rebate > 0 才顯示；金額遮蔽）。
-// - 今日損益合計（估；lib/day-pnl）：和上面的累計損益分開一行；算不出來的筆數寫出來、不計入，全部算不出來時顯示「—」。
+// - 今日損益合計（估；lib/day-pnl）：和上面的累計損益分開一行；算不出來的筆數寫出來、不計入，有附註的筆數與原因也寫出來，全部算不出來時顯示「—」。
 // - 總市值：股票列 |股數|×現價（sumStockMarketValue）；有列缺價時標示「部分缺價未計」。
 // - 期貨權益數與風險指標：useTradingState().margin 屬於「目前選取的期貨帳戶」，由呼叫端決定是否顯示
 //   並傳入帳戶標籤；風險指標無意義（模擬或未押保證金）時顯示「—」並說明。風險等級一律附文字，不只靠顏色。
@@ -105,7 +105,7 @@ export function PositionSummaryCard({ summary, known, margin, futuresLabel, priv
                             </div>
                         </dl>
                         <p className={styles.summaryNote} data-testid='position-day-note'>
-                            {day.unknown > 0 ? `${day.unknown} 筆無法計算，未計入。` : ''}{day.soldOut ? `${DAY_PNL_TEXT.soldOut}。` : ''}{DAY_PNL_TEXT.basis}
+                            {day.unknown > 0 ? `${day.unknown} 筆無法計算，未計入。` : ''}{day.noted > 0 ? `${day.noted} 筆有不確定的地方（${day.notes.join('；')}）。` : ''}{day.soldOut ? `${DAY_PNL_TEXT.soldOut}。` : ''}{DAY_PNL_TEXT.basis}
                         </p>
                     </div>
                 )}

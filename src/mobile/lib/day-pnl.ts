@@ -2,6 +2,7 @@
 //
 // 一筆＝同帳戶＋代碼＋信用條件；空方的數量是負數：
 //   今日損益 ＝ 現價 × 現在數量 − 參考價 × 昨日數量 ＋ 今日賣出金額 − 今日買進金額
+//   現價用持倉列的 last_price（每筆成交與每次讀持倉都會更新）；行情 store 的最後一筆只用來推參考價，訂閱中斷過的可能是舊的。
 //   昨日數量 ＝ 現在數量 − 今日買進 ＋ 今日賣出（期權再乘契約乘數）
 // 等於「昨天就有的部位今天漲跌多少」加「今天買賣的部分賺賠多少」。未扣手續費、稅與利息。
 //
@@ -10,6 +11,7 @@
 // 推算的昨日數量和券商的昨餘對不上、持倉待對帳、選擇權夜盤（沒有參考價）、交易時段不同的期貨。
 // 算得出來但有不確定的地方時，note 寫出原因。除權息日交易所的參考價已扣掉股利，這裡不含股利（沒有資料可以判斷是不是除權息日）。
 
+import { isOldFrame } from '../../lib/book-continuity';
 import { marketTime } from '../../lib/display-book';
 import { isStockFuture } from '../../lib/flash-link';
 import { supportsSessionSplit } from '../../lib/intraday-session';
@@ -43,6 +45,9 @@ export const DAY_PNL_TEXT = {
     night: '昨日口數由成交紀錄推算，夜盤成交可能沒有列入',
     soldOut: '含今天已全部平倉的部位',
 } as const;
+
+/** 同一筆有多個附註時的分隔 */
+const NOTE_SEP = '；';
 
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
@@ -132,25 +137,36 @@ export interface DayPnlItem extends DayPnl {
 
 const unknown = (note: string): DayPnl => ({ value: null, note });
 
-/** 今天的參考價；last：今天最後一筆成交（null＝還沒收到過成交，不知道有沒有） */
-function reference(c: ContractInfo, futures: boolean, tick: LastTick | undefined, now: number): { price: number; last: number | null } | string {
+const tickMs = (tick: LastTick | undefined): number => (tick && !tick.simtrade ? marketTime(tick.date, tick.time) : NaN);
+const dayStart = (futures: boolean, now: number): number => (futures ? futuresDayStart(now) : taipeiAt(now, 9 * 60));
+
+/** 今天的參考價；算不出來回原因 */
+function reference(c: ContractInfo, futures: boolean, tick: LastTick | undefined, now: number): number | string {
     const minute = Math.floor((now - taipeiAt(now, 0)) / 60_000);
     if (futures) {
         if (c.security_type === 'OPT' && (minute < 8 * 60 + 45 || minute >= 15 * 60)) return DAY_PNL_TEXT.optionNight;
         if (c.security_type !== 'OPT' && !isStockFuture(c) && !supportsSessionSplit(c)) return DAY_PNL_TEXT.session;
     } else if (minute < 9 * 60) return DAY_PNL_TEXT.notOpen;
-    const from = futures ? futuresDayStart(now) : taipeiAt(now, 9 * 60);
-    const at = tick && !tick.simtrade ? marketTime(tick.date, tick.time) : NaN;
+    const from = dayStart(futures, now);
+    const at = tickMs(tick);
     if (at < from) return DAY_PNL_TEXT.noTrade;
-    const last = at >= from ? Number(tick!.close) : null;
-    const own = last === null ? undefined : quoteReference(tick, undefined);
-    if (own !== undefined) return { price: own, last };
+    const own = at >= from ? quoteReference(tick, undefined) : undefined;
+    if (own !== undefined) return own;
     // 商品資料的參考價：要是今天產出的；期貨收盤後會換成下一個交易日的，只在日盤採用
     const today = (c.update_date ?? '').replace(/\D/g, '').slice(0, 8) === taipeiYmd(now).replace(/\D/g, '');
     if (!today || !(c.reference > 0) || (futures && (minute < 8 * 60 + 45 || minute > 13 * 60 + 45))) {
         return DAY_PNL_TEXT.reference;
     }
-    return { price: c.reference, last };
+    return c.reference;
+}
+
+/** 現價；算不出來回 null。today：今天收到過成交 */
+function currentPrice(row: AccountedPosition, tick: LastTick | undefined, today: boolean): number | null {
+    if (!(row.last_price > 0)) return null;
+    if (row.last_price !== row.price) return row.last_price;
+    // 券商沒有市價時會填均價（玉山）：和均價一樣時，要有今天、訂閱沒中斷過的成交才算數
+    const close = today && !isOldFrame(tick as SseTick) ? Number(tick!.close) : 0;
+    return close > 0 ? close : null;
 }
 
 function compute(rows: readonly AccountedPosition[], fills: Fills | undefined, futures: boolean, account: Account | undefined, cond: string, code: string, ctx: DayPnlContext): DayPnl {
@@ -177,28 +193,24 @@ function compute(rows: readonly AccountedPosition[], fills: Fills | undefined, f
     const contract = ctx.contractOf(code);
     if (!contract && (futures || before !== 0)) return unknown(DAY_PNL_TEXT.contract);
     let value = cash;
-    let last: number | null = null;
+    const tick = ctx.tickOf(code);
     if (before !== 0) {
-        const ref = reference(contract!, futures, ctx.tickOf(code), ctx.now);
+        const ref = reference(contract!, futures, tick, ctx.now);
         if (typeof ref === 'string') return unknown(ref);
-        value -= ref.price * before;
-        last = ref.last;
+        value -= ref * before;
     }
     if (now !== 0) {
-        if (last === null) {
-            const row = rows[0]!;
-            // 玉山沒有市價時會填均價：和均價一樣就當作沒有現價
-            if (!(row.last_price > 0) || (before !== 0 && row.last_price === row.price)) return unknown(DAY_PNL_TEXT.noPrice);
-            last = row.last_price;
-            if (before !== 0) notes.push(DAY_PNL_TEXT.priceTime);
-        }
+        const today = tickMs(tick) >= dayStart(futures, ctx.now);
+        const last = currentPrice(rows[0]!, tick, today);
+        if (last === null) return unknown(DAY_PNL_TEXT.noPrice);
+        if (!today) notes.push(DAY_PNL_TEXT.priceTime);
         value += last * now;
     }
     if (futures) {
         value *= contractMultiplier(contract!);
         notes.push(DAY_PNL_TEXT.night);
     }
-    return Number.isFinite(value) ? { value, note: notes.length ? notes.join('；') : null } : unknown(DAY_PNL_TEXT.deals);
+    return Number.isFinite(value) ? { value, note: notes.length ? notes.join(NOTE_SEP) : null } : unknown(DAY_PNL_TEXT.deals);
 }
 
 /** 每一筆（同帳戶＋代碼＋信用條件）的今日損益，含今天已全部平倉的 */
@@ -235,13 +247,19 @@ export interface DayPnlTotal {
     unknown: number;
     /** 有計入今天已全部平倉的部位 */
     soldOut: boolean;
+    /** 有計入、但附了註（不確定）的筆數，與不重複的附註 */
+    noted: number;
+    notes: readonly string[];
 }
 
 export function dayPnlTotal(items: readonly DayPnlItem[]): DayPnlTotal {
     const known = items.filter(i => i.value !== null);
+    const noted = known.filter(i => i.note !== null);
     return {
         value: known.length ? known.reduce((s, i) => s + i.value!, 0) : null,
         unknown: items.length - known.length,
         soldOut: known.some(i => i.rows.length === 0),
+        noted: noted.length,
+        notes: [...new Set(noted.flatMap(i => i.note!.split(NOTE_SEP)))],
     };
 }
