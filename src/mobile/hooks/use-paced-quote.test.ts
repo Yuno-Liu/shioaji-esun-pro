@@ -26,7 +26,9 @@ vi.mock('../../lib/quote-ownership', () => {
     return { retainQuote: (_c: unknown, type: string) => hold(type), retainContractQuotes: (_c: unknown, o?: { oddLot?: boolean }) => hold(o?.oddLot ? 'all:odd' : 'all') };
 });
 
-import { BOOK_WAIT_MS, sameBest, sameTrade, usePacedQuote, useTickQuote, type SameQuote } from './use-paced-quote';
+import { markOldBook } from '../../lib/book-continuity';
+import type { SseBidAsk } from '../../lib/types/market';
+import { BOOK_WAIT_MAX_MS, sameBest, sameTrade, usePacedQuote, useTickQuote, type SameQuote } from './use-paced-quote';
 
 const tick = (close: string, time = '10:00:00.000000', simtrade = false) => ({ code: '2330', date: '2026/12/24', time, close, simtrade });
 const book = (bid: string, volume = 1, time = '10:00:00.000000') => ({ code: '2330', date: '2026/12/24', time, bid_price: [bid], bid_volume: [volume], ask_price: ['101'], ask_volume: [1], simtrade: false });
@@ -120,29 +122,23 @@ it('sameBest：成交價與買賣一不變就不重繪；任一改變、進入�
     expect(await redraws({ tick: tick('100.5', '10:01:00.000000', true) })).toBe(1);
 });
 
-it('進頁時的五檔是上次留下的（成交比它新）：先不給；新的到了就用新的', async () => {
-    m.quotes.set('2330', { tick: tick('105', '10:10:00.000000'), bidask: book('99') });
-    await paced();
-    expect(last()?.tick?.close).toBe('105');
-    expect(last()?.bidask).toBeUndefined();
-    await wait(200);
+it('訂閱中斷過的五檔：不放在 bidask（買一、賣一、點價都讀它），改放 oldBook；新的到了就用新的', async () => {
+    const left = book('99');
+    markOldBook(left as unknown as SseBidAsk);
+    m.quotes.set('2330', { tick: tick('105', '09:58:00.000000'), bidask: left });
+    await paced({ same: sameBest });
+    expect(last()).toMatchObject({ tick: { close: '105' }, bidask: undefined, oldBook: left });
+    await wait(BOOK_WAIT_MAX_MS);
     await act(async () => { push({ tick: tick('106', '10:10:01.000000') }); });
     expect(last()?.bidask).toBeUndefined();
     await wait(200);
     await act(async () => { push({ bidask: book('104', 1, '10:10:02.000000') }); });
     expect(last()?.bidask?.bid_price[0]).toBe('104');
+    expect(last()).not.toHaveProperty('oldBook');
 });
 
-it('收盤後沒有新的五檔：等 BOOK_WAIT_MS 後照舊顯示手上這份', async () => {
-    m.quotes.set('2330', { tick: tick('105', '14:30:00.000000'), bidask: book('99', 1, '13:30:00.000000') });
-    await paced();
-    expect(last()?.bidask).toBeUndefined();
-    await wait(BOOK_WAIT_MS);
-    expect(last()?.bidask?.bid_price[0]).toBe('99');
-});
-
-it('五檔和成交同時的：進頁就顯示', async () => {
-    m.quotes.set('2330', { tick: tick('100', '10:00:01.000000'), bidask: book('99') });
+it('一直訂閱著的五檔：成交比它新或舊都照用', async () => {
+    m.quotes.set('2330', { tick: tick('105', '10:10:00.000000'), bidask: book('99') });
     await paced();
     expect(last()?.bidask?.bid_price[0]).toBe('99');
 });

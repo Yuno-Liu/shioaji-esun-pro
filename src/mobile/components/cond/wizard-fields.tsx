@@ -1,9 +1,9 @@
 // src/mobile/components/cond/wizard-fields.tsx — 建立面板共用的輸入：欄位、條件卡、商品搜尋（延遲載入）
 
 import { useId, useState } from 'react';
-import { useQuote } from '../../../hooks/use-stream';
 import type { QuoteState } from '../../../lib/stream';
 import type { ContractInfo } from '../../../lib/types/contract';
+import { usePacedQuote } from '../../hooks/use-paced-quote';
 import { useProductSearch, suggestionSubText } from '../../hooks/use-product-search';
 import { fmtInt } from '../../lib/num-format';
 import { pressableRow } from '../../styles/primitives.css';
@@ -158,7 +158,7 @@ export function LeafCard({ leaf, exit, contract, code, problems, days, onChange,
     onRemove: (() => void) | null;
 }) {
     const spec = LEAF_SPECS[leaf.kind];
-    const quote = useQuote(code);
+    const quote = usePacedQuote(code);
     const last = lastPriceOf(quote);
     const current = currentText(leaf, quote, contract);
     const book = leaf.kind === 'bookLevel' || leaf.kind === 'bookDrop';

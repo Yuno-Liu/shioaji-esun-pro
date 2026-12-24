@@ -108,6 +108,29 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
+describe('訂閱中斷過的五檔', () => {
+    it('買一、賣一停用，也不當零股價；只用來證明已開盤；新的五檔到了才能點', async () => {
+        const oldBook = book('23', '10:01:00', '99', '101');
+        h.quote = { oldBook };
+        h.oddQuote = { oldBook };
+        await open(stock, tpe(23, 10, 20));
+        expect([chipOff('買一'), chipOff('賣一')]).toEqual([true, true]);
+        expect(textAt('ticket-quote-waiting')).toBe(WAITING_TRADE); // 今天開過盤，只是還沒成交
+        h.quote = { bidask: book('23', '10:20:01', '95', '96') };
+        await rerender();
+        expect([chipOff('買一'), chipOff('賣一')]).toEqual([false, false]);
+        await pick('買一');
+        expect(price()).toBe('95');
+    });
+
+    it('盤中零股：舊的零股五檔不當零股價', async () => {
+        h.oddQuote = { oldBook: book('23', '10:01:00', '99', '101') };
+        await open(stock, tpe(23, 10, 20), { lot: 'IntradayOdd' });
+        expect([chipOff('買一'), chipOff('賣一'), chipOff('成交')]).toEqual([true, true, true]);
+        expect(textAt('ticket-live-price')).toContain(ODD_LOT_WAITING);
+    });
+});
+
 describe('選擇權夜盤的漲跌停與參考價（#659）', () => {
     it('日盤照用；15:00 起停用漲停、跌停、平盤並說明，不必等報價；價格欄不變', async () => {
         h.quote = { tick: deal('23', '14:59:00', '210') };

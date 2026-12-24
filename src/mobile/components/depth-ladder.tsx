@@ -8,7 +8,8 @@
 //  買 65% ████████░░░░ 35% 賣        ← RatioBar（scaleX）
 //
 // - 資料：usePacedQuote(code) 的 BidAsk（每秒最多重繪約 10 次）；盤中零股時帶 oddLot: true（量以股計）。
-//   第一份五檔還沒到時先畫 5 列空格與「五檔載入中…」（高度不變），等 BOOK_WAIT_MS 還沒有才顯示「尚無五檔報價」。
+//   第一份五檔還沒到時先畫 5 列空格與「五檔載入中…」（高度不變），訂閱後等 BOOK_WAIT_MS 還沒有才顯示「尚無五檔報價」。
+//   訂閱中斷過的舊五檔（離開後再回來、斷線）：等不到新的時照樣顯示，但標示時間、價位不能點，也不判鎖漲跌停。
 //   整股／盤中零股一律由 oddLot prop 決定（受控）：variant 'page' 由交易頁持有狀態並把 DepthOddToggle 放在「五檔｜明細」同列
 //   （設計規格 §7.3）；variant 'ticket'（下單面板內嵌）由面板的單位決定。非股票一律整股。
 // - 買價、賣價各是獨立的點擊目標：onPick(price, side)，缺省＝openTicket({ code, price, source: 'depth' })
@@ -185,9 +186,12 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
     const oddLot = depthOddCapable(contract) && oddLotProp === true;
     const quote = usePacedQuote(code, { oddLot });
     // 指數沒有五檔，不必等
-    const loading = useBookWait(`${code}:${oddLot}`) && !quote?.bidask && contract?.security_type !== 'IND';
-    const book = useMemo(() => depthBook(quote?.bidask), [quote?.bidask]);
     const orderable = contract ? contract.target_code || contract.code : code;
+    const waiting = useBookWait(orderable, oddLot);
+    const loading = waiting && !quote?.bidask && contract?.security_type !== 'IND';
+    const oldBook = loading || quote?.bidask ? undefined : quote?.oldBook;
+    const levels = quote?.bidask ?? oldBook;
+    const book = useMemo(() => depthBook(levels), [levels]);
     const marks = useMemo(() => depthOrderMarks(orderable, trades, oddLot), [orderable, trades, oddLot]);
     const unit = contract ? volumeUnit(contract.security_type, oddLot) : '';
     // 鎖漲停／鎖跌停：與桌面五檔、閃電下單同一套判定（lib/book-lock）；零股五檔不判
@@ -244,12 +248,21 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
         const vol = fmtCompactInt(q.volume);
         const sideText = side === 'bid' ? '委買' : '委賣';
         const priceEl = (
-            <span className={`${styles.depthPrice[side]} ${level === 1 ? styles.depthBest : ''} ${styles.dirText[toneVsReference(q.price, reference)]}`}>
+            <span className={`${styles.depthPrice[side]} ${level === 1 ? styles.depthBest : ''} ${styles.dirText[oldBook ? 'flat' : toneVsReference(q.price, reference)]}`}>
                 {price}
                 {mine && <span className={styles.ladderMine} data-testid='depth-mine'>{mine}</span>}
             </span>
         );
         const volEl = <span className={styles.depthVol[side]}>{vol}</span>;
+        if (oldBook) {
+            return (
+                <div key={side} className={styles.depthCell[side]} data-testid={testId} data-old='true'>
+                    <span className={srOnly}>{sideText}第{level}檔 </span>
+                    <VolumeBar value={q.volume} max={maxVolume} side={side === 'bid' ? 'buy' : 'sell'} />
+                    {side === 'bid' ? <>{volEl}{priceEl}</> : <>{priceEl}{volEl}</>}
+                </div>
+            );
+        }
         return (
             <button
                 key={side}
@@ -290,6 +303,11 @@ export function DepthLadder({ code, contract, trades, onPick, variant = 'page', 
                             <span className={styles.depthTotalLabel}>{loading ? '五檔載入中…' : <>五檔總量{unit && `（${unit}）`}</>}</span>
                             <span className={styles.depthTotalVolRight} data-testid='depth-total-ask'>{loading ? '' : fmtCompactInt(book.askTotal)}</span>
                         </div>
+                        {oldBook && (
+                            <p className={styles.depthNote} data-testid='depth-old'>
+                                {oldBook.date.slice(5).replace('-', '/')} {oldBook.time.slice(0, 8)} 的五檔，不是現在的；收到新的才能點價
+                            </p>
+                        )}
                         {/* 放在五檔下方：標示出現或消失時，上面五列的點價位置不動 */}
                         {(lock || stream?.bidMarket || stream?.askMarket) && (
                             <p className={styles.depthNote} data-testid='depth-note'>

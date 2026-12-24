@@ -8,6 +8,7 @@ import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
 import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
+import { isBookFeedClosed, isOldBook, markOldBook, onBookBreak } from './book-continuity';
 import { isTrialFrame } from './trial-frame';
 import {
     normalizeOrderEvent,
@@ -166,6 +167,25 @@ function emitQuote(code: string, oddLot = false) {
     }
 }
 
+// Fork：訂閱或連線中斷過，手上的五檔就不再是現在的（lib/book-continuity）；沒有指定代碼＝全部
+function breakBook(code: string, oddLot: boolean) {
+    const book = (oddLot ? oddQuotes : quotes).get(code)?.bidask;
+    if (!book || isOldBook(book)) return;
+    markOldBook(book);
+    emitQuote(code, oddLot);
+}
+function breakAllBooks() {
+    for (const code of quotes.keys()) breakBook(code, false);
+    for (const code of oddQuotes.keys()) breakBook(code, true);
+}
+onBookBreak((codes, oddLot) => {
+    for (const code of codes) {
+        breakBook(code, oddLot);
+        const alias = codeAlias.get(code);
+        if (alias) breakBook(alias, oddLot);
+    }
+});
+
 // 伺服器端落後丟掉的事件：SDK 1.8.1 起在同一條 SSE 送 `<事件>_gap`
 // （{"type":"lagged","dropped":N}；台股 tick_stk／tick_fop 目前不送，美股成交、kbar、
 // scanner 等會送）。先記下來，查成交漏收（#555）。K 線的量用累計量相減，漏掉的
@@ -190,6 +210,7 @@ function setStatus(s: StreamStatus) {
     if (status !== s) {
         if (s === 'live') connectionEpoch += 1;
         status = s;
+        breakAllBooks(); // Fork：斷線期間漏掉的五檔不會補送
         statusListeners.forEach((l) => l());
     }
     if (shared?.isOwner()) shared.publish({ kind: 'status', status: s, heartbeat: lastHeartbeat });
@@ -392,6 +413,9 @@ function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): Quote
 
 function handleBidAsk(raw: string) {
     const bidask = JSON.parse(raw) as SseBidAsk;
+    // Fork：退訂後才晚到的，之後不會再更新
+    const late = isBookFeedClosed(bidask.code, !!bidask.intraday_odd);
+    if (late) markOldBook(bidask);
     if (bidask.intraday_odd) {
         oddQuotes.set(bidask.code, nextBidAskState(oddQuotes.get(bidask.code), bidask));
         emitQuote(bidask.code, true);
@@ -399,7 +423,11 @@ function handleBidAsk(raw: string) {
     }
     ingestBidAsk(bidask);
     const alias = codeAlias.get(bidask.code);
-    if (alias) ingestBidAsk({ ...bidask, code: alias });
+    if (alias) {
+        const aliased = { ...bidask, code: alias };
+        if (late) markOldBook(aliased);
+        ingestBidAsk(aliased);
+    }
 }
 
 function ingestBidAsk(bidask: SseBidAsk) {
@@ -1282,6 +1310,7 @@ async function watchMaintenance() {
         const h = (await res.json()) as { last_maintenance?: string };
         const lm = h.last_maintenance ?? null;
         if (lastMaintenance !== null && lm !== lastMaintenance) {
+            breakAllBooks(); // Fork：訂閱已經斷了，重新訂閱後的才是現在的
             await resubscribeAll();
             // Contract events are not replayed. The server can rebuild its
             // client while this EventSource reconnects, so use maintenance as

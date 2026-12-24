@@ -4,26 +4,30 @@
 // - usePacedQuote：訂閱同 useQuote；閒置時第一筆立即顯示，之後每 QUOTE_REPAINT_MS 顯示最新的一筆。
 //   same 決定哪些改變不必重繪（交易頁標頭只看成交、下單面板只看成交價與買賣一）。
 // - useTickQuote：自選列用，只訂成交（指數訂 Quote；美股照原本兩種都訂）。列自己節流重繪。
-// 進頁當下 store 裡的五檔可能是上次看這檔時留下的（自選列只訂成交後，五檔離開交易頁就停了）：成交比它新很多時
-// 先不給，等新的五檔；BOOK_WAIT_MS 內都沒有新的（收盤後不會再送），就照舊給手上這份。
+// store 裡的五檔可能是上次看這檔時留下的（自選列只訂成交後，五檔離開交易頁就停了），或斷線前的：訂閱中斷過
+// （lib/book-continuity）就不放在 bidask，改放 oldBook，直到新的五檔到達。讀 bidask 的地方因此不會拿它當現在的買賣價；
+// 五檔畫面等 BOOK_WAIT_MS 還沒有新的，才以 oldBook 顯示並標示時間，不能點價。
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { PriceQuoteState } from '../../hooks/use-stream';
+import { isBookFeedOpen, isOldBook, subscribeBookFeeds } from '../../lib/book-continuity';
 import { ensureContract } from '../../lib/contracts-cache';
-import { marketTime } from '../../lib/display-book';
 import { retainContractQuotes, retainQuote } from '../../lib/quote-ownership';
 import { ensureStream, getQuote, subscribeQuoteStore, type QuoteState } from '../../lib/stream';
+import type { SseBidAsk } from '../../lib/types/market';
 
 export const QUOTE_REPAINT_MS = 100;
-/** 進頁後等五檔多久；之後才算「沒有五檔」 */
+/** 訂閱五檔後等多久；之後才算「沒有五檔」 */
 export const BOOK_WAIT_MS = 3_000;
-/** 成交比五檔晚這麼久以上：這份五檔是以前留下的 */
-const OLD_BOOK_MS = 5_000;
+/** 訂閱一直沒有結果（商品資料讀不到、網路很慢）時，最多等多久 */
+export const BOOK_WAIT_MAX_MS = 15_000;
 
-type Quote = QuoteState | undefined;
+/** oldBook：訂閱中斷過的五檔，只供標示時間後顯示；有它時 bidask 一定是 undefined */
+export type PacedQuote = QuoteState & { oldBook?: SseBidAsk };
+type Quote = PacedQuote | undefined;
 export type SameQuote = (a: Quote, b: Quote) => boolean;
 
-const sameFrames: SameQuote = (a, b) => a?.tick === b?.tick && a?.index === b?.index && a?.bidask === b?.bidask;
+const sameFrames: SameQuote = (a, b) => a?.tick === b?.tick && a?.index === b?.index && a?.bidask === b?.bidask && a?.oldBook === b?.oldBook;
 /** 只看成交與指數：五檔改變不重繪 */
 export const sameTrade: SameQuote = (a, b) => a?.tick === b?.tick && a?.index === b?.index;
 
@@ -36,16 +40,11 @@ export const sameBest: SameQuote = (a, b) => sameFrames(a, b) || (
     && bestOf(a?.bidask?.bid_price) === bestOf(b?.bidask?.bid_price) && bestOf(a?.bidask?.ask_price) === bestOf(b?.bidask?.ask_price)
     && frameKey(a?.bidask) === frameKey(b?.bidask));
 
-const isOldBook = (q: Quote) => !!q?.bidask && !!q.tick
-    && marketTime(q.tick.date, q.tick.time) - marketTime(q.bidask.date, q.bidask.time) > OLD_BOOK_MS;
-
 /** 一個元件看的一檔行情：get 回傳目前顯示的那一份 */
 export function pacedFeed(code: string | null, oddLot = false, same: SameQuote = sameFrames) {
-    const first = code ? getQuote(code, oddLot) : undefined;
-    let oldBook = isOldBook(first) ? first?.bidask : undefined;
     const read = (): Quote => {
         const q = code ? getQuote(code, oddLot) : undefined;
-        return q?.bidask && q.bidask === oldBook ? { ...q, bidask: undefined } : q;
+        return q && isOldBook(q.bidask) ? { ...q, bidask: undefined, oldBook: q.bidask } : q;
     };
     let shown = read();
     let seen = shown;
@@ -72,12 +71,10 @@ export function pacedFeed(code: string | null, oddLot = false, same: SameQuote =
                 timer = setTimeout(() => { timer = undefined; show(seen); }, wait);
             };
             const off = subscribeQuoteStore(code, onQuote, oddLot);
-            const giveUp = oldBook && setTimeout(() => { oldBook = undefined; onQuote(); }, BOOK_WAIT_MS);
             onQuote(); // 建立到訂閱之間可能有新的
             return () => {
                 off();
                 clearTimeout(timer);
-                if (giveUp) clearTimeout(giveUp);
             };
         },
     };
@@ -112,12 +109,14 @@ export function useTickQuote(code: string): PriceQuoteState | undefined {
     return useMemo(() => (tick || index ? { tick, index } : undefined), [tick, index]);
 }
 
-/** 剛換到這檔、還在等第一份五檔 */
-export function useBookWait(key: string): boolean {
+/** 剛換到這檔、還在等第一份五檔。code：實際商品代碼（連續月份用 target_code） */
+export function useBookWait(code: string, oddLot: boolean): boolean {
+    const key = `${code}:${oddLot}`;
+    const subscribed = useSyncExternalStore(subscribeBookFeeds, () => isBookFeedOpen(code, oddLot));
     const [waited, setWaited] = useState<string | null>(null);
     useEffect(() => {
-        const timer = setTimeout(() => setWaited(key), BOOK_WAIT_MS);
+        const timer = setTimeout(() => setWaited(key), subscribed ? BOOK_WAIT_MS : BOOK_WAIT_MAX_MS);
         return () => clearTimeout(timer);
-    }, [key]);
+    }, [key, subscribed]);
     return waited !== key;
 }

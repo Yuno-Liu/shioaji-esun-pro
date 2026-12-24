@@ -9,8 +9,14 @@ vi.mock('../../../cond/client/api', async original => ({ ...await original<typeo
 vi.mock('../../../cond/client/pin-quotes', () => ({ pinPlanQuotes: m.pin }));
 vi.mock('../../lib/hash-router', async original => ({ ...await original<typeof import('../../lib/hash-router')>(), navigate: m.navigate }));
 vi.mock('../../../hooks/use-stream', () => ({
-    useQuote: (code: string | null) => (code ? { tick: { close: '1000', high: '1010', low: '990', total_volume: 12345 }, bidask: { bid_price: ['995'], bid_volume: [300], ask_price: ['1000'], ask_volume: [150] } } : undefined),
+    useQuote: (code: string | null) => (code ? { tick: { close: '1000', high: '1010', low: '990', total_volume: 12345 } } : undefined),
 }));
+vi.mock('../../hooks/use-paced-quote', async original => {
+    const { useQuote } = await import('../../../hooks/use-stream');
+    // 五檔只從這裡來：訂閱中斷過的舊五檔由它濾掉
+    const usePacedQuote = (code: string | null) => (code ? { ...useQuote(code), bidask: { bid_price: ['995'], bid_volume: [300], ask_price: ['1000'], ask_volume: [150] } } : undefined);
+    return { ...await original<typeof import('../../hooks/use-paced-quote')>(), usePacedQuote };
+});
 vi.mock('../../../lib/contracts-cache', async () => {
     const { INFO } = await import('./cond-test-data');
     return { useContract: (code: string | null) => (code ? INFO : undefined), ensureContract: async () => INFO };
