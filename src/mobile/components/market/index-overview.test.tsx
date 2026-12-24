@@ -3,7 +3,7 @@
 // - 指數、家數、成交金額、拉抬與壓低前 8 檔；點股票只開交易頁。
 // - 沒有資料不顯示 0；兩個交易日不混在一起；開盤中太久沒更新會說明。
 // - 收盤後：盤中留下的成分股、家數說明不是收盤結果；只有前一天的成分股時說明原因與怎麼重新讀取。
-// - 訂閱失敗、整份查詢失敗、額度用完：說明原因；重試之後離開仍然全部退訂。
+// - 訂閱失敗、整份查詢失敗、額度用完（今天或前幾天的事）：說明原因；重試之後離開仍然全部退訂。
 // - 行情很密時限制重繪。
 import { createElement, Profiler } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -376,10 +376,71 @@ describe('失敗', () => {
         m.fetchIc.mockRejectedValue(new Error('429 quota'));
         m.quotes.set('IX0001', { index: quote() });
         await mount();
-        expect(textOf(one('overview-quota'))).toContain('額度用完');
+        expect(textOf(one('overview-quota'))).toBe('今天的查詢額度用完了，成分股要等盤中收到即時資料才會更新。');
         expect(all('overview-retry')).toHaveLength(0);
         expect(textOf(one('overview-no-stocks'))).toContain('12/24 還沒有成分股資料');
         expect(textOf(one('overview-up'))).toBe('625');
+        // 同一天收盤後：額度還沒恢復，重新開啟也沒有用
+        vi.setSystemTime(new Date('2026-12-24T15:00:00+08:00'));
+        await settle(15_000);
+        expect(textOf(one('overview-quota'))).toContain('今天的查詢額度用完了');
+        expect(textOf(one('index-overview'))).not.toContain('完全關閉');
+    });
+
+    const close = (day: string) => ({ code: 'IX0001', datetime: `${day}T13:33:00`, close: 23200, change_price: 200, total_amount: 4e11 });
+    /** 12/23 14:10 額度用完，App 退到背景一直留著，到 at 才再打開 */
+    async function quotaThenReopen(at: string, snapshots: unknown[]) {
+        vi.setSystemTime(new Date('2026-12-23T14:10:00+08:00'));
+        m.fetchIc.mockRejectedValue(new Error('429 quota'));
+        m.fetchSnapshots.mockResolvedValue(snapshots.length ? [close('2026-12-23')] : []);
+        await mount();
+        expect(textOf(one('overview-quota'))).toContain('今天的查詢額度用完了');
+        await visible('hidden');
+        m.fetchSnapshots.mockResolvedValue(snapshots);
+        vi.setSystemTime(new Date(at));
+        await visible('visible');
+    }
+
+    it('前一天額度用完、今天收盤後才再打開：說明是前一天的事、重新開啟才會讀取，不說成今天用完', async () => {
+        await quotaThenReopen('2026-12-24T15:00:00+08:00', [close('2026-12-24')]);
+        expect(textOf(one('overview-figures'))).toContain('12/24 13:33:00');
+        expect(textOf(one('overview-quota'))).toBe('12/23 14:10 查詢成分股時額度用完了，之後沒有再查詢。');
+        const text = textOf(one('overview-no-stocks'));
+        expect(text).toContain('沒有收到 12/24 的成分股資料。');
+        expect(text).toContain('把 App 完全關閉再開啟');
+        expect(m.fetchIc).toHaveBeenCalledTimes(1);
+    });
+
+    it('前一天額度用完、今天什麼資料都還沒有：收盤後同樣說明怎麼重新讀取', async () => {
+        await quotaThenReopen('2026-12-24T15:00:00+08:00', []);
+        expect(all('overview-empty')).toHaveLength(1);
+        expect(textOf(one('overview-quota'))).toMatch(/^12\/23 14:10 .*把 App 完全關閉再開啟/);
+    });
+
+    it('過了午夜、08:00 額度恢復以前：寫出日期，不建議重新開啟', async () => {
+        await quotaThenReopen('2026-12-24T07:30:00+08:00', [close('2026-12-23')]);
+        expect(textOf(one('overview-quota'))).toBe('12/23 的查詢額度用完了，成分股要等盤中收到即時資料才會更新。');
+        expect(textOf(one('index-overview'))).not.toContain('完全關閉');
+    });
+
+    it('前一天額度用完：盤中等即時資料，收到後不再說；換日再查又用完時才說今天', async () => {
+        await quotaThenReopen('2026-12-24T10:31:10+08:00', [{ ...close('2026-12-24'), datetime: '2026-12-24T10:31:00' }]);
+        expect(textOf(one('overview-quota'))).toBe('12/23 14:10 查詢成分股時額度用完了，之後沒有再查詢。成分股要等盤中收到即時資料才會更新。');
+        const { LIFT } = await import('./index-overview-model');
+        const live = (day: string) => act(async () => m.handlers.get('index_components')!(JSON.stringify({
+            contract: { code: 'IX0001' }, projection: LIFT, date: day, calculated_at: `${day}T10:31:05+08:00`, market_phase: 'continuous_trading', simtrade: false,
+            entries: [{ code: '2330', category: '24', value: '50', price: '100', reference: '99', price_chg: '1', pct_chg: '1.01', reference_weight_ppm: 1 }],
+        })));
+        await live('2026-12-24');
+        expect(all('overview-stock')).toHaveLength(1);
+        expect(all('overview-quota')).toHaveLength(0);
+        expect(m.fetchIc).toHaveBeenCalledTimes(1);
+
+        vi.setSystemTime(new Date('2026-12-25T10:31:10+08:00'));
+        await live('2026-12-25');
+        await settle();
+        expect(m.fetchIc).toHaveBeenCalledTimes(2);
+        expect(textOf(one('overview-quota'))).toContain('今天的查詢額度用完了');
     });
 });
 

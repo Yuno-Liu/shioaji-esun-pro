@@ -1,7 +1,7 @@
 // 大盤的純資料邏輯：交易日不混用、沒有資料不補 0、資料時間、只看有效的伺服器排行數量
 import { describe, expect, it } from 'vitest';
 import type { IcProjectionState, Snapshot, SseIndexQuote } from '../../../lib/types/market';
-import { breadthView, contributionView, DRAG, figuresOf, fmtPoints, isBehind, isQuiet, isSettled, isUnclosed, LIFT, newestDay, onDay, taipeiNow } from './index-overview-model';
+import { breadthView, contributionView, DRAG, figuresOf, fmtPoints, isBehind, isQuiet, isSettled, isUnclosed, LIFT, newestDay, onDay, quotaRenewed, taipeiNow } from './index-overview-model';
 
 const quote = (over: Partial<SseIndexQuote> = {}): SseIndexQuote => ({
     code: 'IX0001', exchange: 'TSE', date: '2026/12/24', time: '10:31:05.000000', reference: '23000', open: '', high: '', low: '', close: '23115',
@@ -108,5 +108,13 @@ describe('日期與時間', () => {
         // 成分股 13:30 就是收盤結果
         expect(isBehind({ day: '2026-12-24', time: '13:29:59' }, 'stocks', figures)).toBe(true);
         expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, 'stocks', figures)).toBe(false);
+    });
+
+    it('額度在台北 08:00 恢復', () => {
+        const ms = (t: string) => Date.parse(`${t}+08:00`);
+        expect(quotaRenewed(ms('2026-12-23T14:10:00'), ms('2026-12-24T07:59:59'))).toBe(false);
+        expect(quotaRenewed(ms('2026-12-23T14:10:00'), ms('2026-12-24T08:00:00'))).toBe(true);
+        expect(quotaRenewed(ms('2026-12-24T07:59:59'), ms('2026-12-24T08:00:00'))).toBe(true);
+        expect(quotaRenewed(ms('2026-12-24T08:00:00'), ms('2026-12-24T23:59:59'))).toBe(false);
     });
 });

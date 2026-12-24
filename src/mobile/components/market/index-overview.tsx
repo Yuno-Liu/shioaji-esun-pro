@@ -9,7 +9,7 @@
 // - 成分股貢獻：lib/index-components 的兩條排行（拉抬、壓低各前 25 名，伺服器只提供這個數量）。只在畫面顯示、App 在前景時訂閱，
 //   而且只訂目前顯示的指數；切換、離開、退到背景就退訂。第一次與換交易日時的整份查詢由 lib 管理（docs/adr/0001），本檔不輪詢。
 // 收盤後 lib 不會再查（只有換交易日的即時資料才會觸發），所以盤中留下的成分股、前一天的成分股要說明原因與怎麼重新讀取。
-// 失敗：整份查詢失敗後 60 秒內重新進入不自動再查（sector-retry.ts），畫面有［重試］；今天的查詢額度用完時不重試。
+// 失敗：整份查詢失敗後 60 秒內重新進入不自動再查（sector-retry.ts），畫面有［重試］；查詢額度用完時不重試，說明是什麼時候用完的；額度已經恢復也不會自動再查，同樣說明怎麼重新讀取。
 // 點股票只開交易頁，沒有下單入口。
 
 import { Landmark } from 'lucide-react';
@@ -34,11 +34,11 @@ import { GroupedSection, ValueRow } from '../../ui/grouped';
 import { InlineNote } from '../../ui/inline-note';
 import { Segmented } from '../../ui/segmented';
 import { FALLBACK_VISIBLE_ROWS, useVisibilityTracker, type VisibilityTracker } from '../quote-row';
-import { sectorCooldownEnd, watchSectorBootstrapErrors } from '../sector/sector-retry';
+import { icQuotaAt, sectorCooldownEnd, watchSectorBootstrapErrors } from '../sector/sector-retry';
 import { useDocumentVisible } from '../trade-info/use-document-visible';
 import { loadIndexSnapshots, useIndexSnapshot, WATCH_INDICES } from '../watch-index-strip';
 import {
-    breadthView, contributionView, DRAG, figuresOf, fmtPoints, isBehind, isQuiet, isSettled, isUnclosed, LIFT, monthDay, newestDay, onDay, taipeiNow,
+    breadthView, contributionView, DRAG, figuresOf, fmtPoints, isBehind, isQuiet, isSettled, isUnclosed, LIFT, monthDay, newestDay, onDay, quotaRenewed, taipeiNow,
     type BreadthView, type ContributionView, type IndexFigures,
 } from './index-overview-model';
 import { signalName } from './signal-model';
@@ -226,14 +226,28 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
     const lift = onDay(allLift, day);
     const drag = onDay(allDrag, day);
 
+    // 拉抬、壓低時間不同時以較舊的為準
+    const stocks = lift && drag ? (drag.time < lift.time ? drag : lift) : lift ?? drag;
+
+    // 額度用完可能是前幾天的事（App 一直開著）：額度已經恢復，但 lib 沒有再查。之後收到即時的成分股就不用再說
+    const quotaMs = icQuotaAt(code as IcIndexCode) ?? now;
+    const quotaAt = taipeiNow(quotaMs);
+    const quotaOld = ic.bootstrap === 'quota' && quotaRenewed(quotaMs, now);
+    // 查過了、這一天也不會再有新資料：等不到，要重新開啟 App
+    const reloadHint = (ic.bootstrap === 'ready' || quotaOld) && isSettled(day ?? today, now) ? RELOAD_HINT : '';
+    const waitLive = '成分股要等盤中收到即時資料才會更新。';
+    const quotaText = quotaOld
+        ? `${monthDay(quotaAt.day)} ${quotaAt.time.slice(0, 5)} 查詢成分股時額度用完了，之後沒有再查詢。${!reloadHint ? waitLive : day === null ? reloadHint : ''}`
+        : `${quotaAt.day === today ? '今天' : `${monthDay(quotaAt.day)} `}的查詢額度用完了，${waitLive}`;
+
     const waiting = ic.bootstrap === 'idle' || ic.bootstrap === 'pending';
     const failed = ic.subFailed || ic.bootstrap === 'error';
     const errorNote: ReactNode = failed ? (
         <InlineNote tone='warn' role='status' testId='overview-error' action={{ label: '重試', onClick: ic.retry, testId: 'overview-retry' }}>
             {ic.subFailed ? '成分股的即時更新沒有訂閱成功，下面的股票不會更新。' : '成分股資料讀取失敗。'}
         </InlineNote>
-    ) : ic.bootstrap === 'quota' ? (
-        <InlineNote tone='info' role='status' testId='overview-quota'>今天的查詢額度用完了，成分股要等盤中收到即時資料才會更新。</InlineNote>
+    ) : ic.bootstrap === 'quota' && !(quotaOld && stocks && !isUnclosed(stocks, 'stocks', now)) ? (
+        <InlineNote tone='info' role='status' testId='overview-quota'>{quotaText}</InlineNote>
     ) : null;
 
     if (day === null) {
@@ -250,8 +264,6 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
         );
     }
 
-    // 拉抬、壓低時間不同時以較舊的為準
-    const stocks = lift && drag ? (drag.time < lift.time ? drag : lift) : lift ?? drag;
     const parts = [
         { name: showValue ? '指數' : '成交金額', at: figures, source: 'quote' as const },
         { name: '漲跌家數', at: breadth, source: 'quote' as const },
@@ -261,8 +273,6 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
     const unclosed = parts.filter(p => isUnclosed(p.at, p.source, now));
     const behind = parts.filter(p => !quiet.includes(p) && !unclosed.includes(p) && isBehind(p.at, p.source, figures));
     const listed = (list: typeof parts) => list.map(p => `${p.name} ${p.at.time}`).join('、');
-    // 成分股讀過了、這一天也不會再有新資料：等不到，要重新開啟 App
-    const reloadHint = ic.bootstrap === 'ready' && isSettled(day, now) ? RELOAD_HINT : '';
     const storedDay = newestDay([allLift, allDrag]);
     const olderStored = storedDay !== null && storedDay < day ? `手機裡只有 ${monthDay(storedDay)} 的，不放在一起顯示。` : '';
     const missing = (what: string) => (reloadHint

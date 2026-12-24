@@ -165,6 +165,9 @@ export function isUnclosed(at: Stamp, source: 'quote' | 'stocks', nowMs: number)
 export const isBehind = (at: Stamp, source: 'quote' | 'stocks', figures: Stamp | null): boolean =>
     figures !== null && at.day === figures.day && !(source === 'stocks' && at.time >= CLOSE_TIME) && (seconds(figures.time) - seconds(at.time)) * 1000 > OVERVIEW_QUIET_MS;
 
+/** 額度用完之後已經恢復過：每天台北 08:00 恢復（同 lib/quote-quota），剛好是 UTC 換日 */
+export const quotaRenewed = (usedUpMs: number, nowMs: number): boolean => Math.floor(usedUpMs / 86_400_000) < Math.floor(nowMs / 86_400_000);
+
 /** 2026-12-24 → 12/24 */
 export const monthDay = (day: string): string => day.slice(5).replace('-', '/');
 
