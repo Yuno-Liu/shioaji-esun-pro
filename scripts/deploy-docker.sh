@@ -3,6 +3,7 @@
 # Shioaji Pro Web — Docker 一鍵部署管理腳本 (Linux / macOS / Git Bash)
 # 首次執行會自動在 .env 產生 ESUN_BRIDGE_TOKEN 與 COND_ENGINE_TOKEN（不會顯示於畫面，之後不更換）。
 # up 只重建 web、永豐 sidecar 與條件單引擎；已存在的 esun-bridge 容器一律不動。
+# up --pull：建置前先向 Docker Hub 取得基礎映像的最新版本（安全更新），預設不取得。
 # ─────────────────────────────────────────────────────────────────────────────
 
 set -eu
@@ -215,6 +216,17 @@ report_cond_settings() {
     fi
 }
 
+# 條件單引擎剛啟動時還沒開始聽；等到有回應，最後的檢查才看得到安全模式
+wait_cond_engine() {
+    local url tries
+    url="http://127.0.0.1:$(effective_setting WEB_PORT 8080)/cond/healthz"
+    for tries in $(seq 1 20); do
+        if curl -s -f -m 2 "$url" > /dev/null 2>&1; then return 0; fi
+        sleep 1
+    done
+}
+
+# 參數：--pull 時先取得最新的基礎映像
 action_up() {
     check_docker
     init_files
@@ -222,6 +234,15 @@ action_up() {
     export_git_revision
 
     report_cond_settings
+
+    if [ "${1:-}" = "--pull" ]; then
+        info "取得最新的基礎映像並建置..."
+        # 先單獨建置：下載或建置失敗時，執行中的容器完全不動
+        if ! docker compose build --pull shioaji-pro-web shioaji-server cond-engine; then
+            error "取得基礎映像或建置失敗，執行中的容器沒有變動。"
+            exit 1
+        fi
+    fi
 
     info "以全容器化模式更新 web、永豐 sidecar 與條件單引擎..."
     # 指定服務並加 --no-deps：不連帶重建 esun-bridge
@@ -231,8 +252,9 @@ action_up() {
     fi
     ensure_bridge_container
 
-    info "等待服務就緒 (3 秒)..."
+    info "等待服務就緒..."
     sleep 3
+    wait_cond_engine
 
     action_status
 }
@@ -272,8 +294,13 @@ action_status() {
         warn "玉山 Sidecar (/esun/health): 無法連線或尚未就緒 -> ${HEALTH_URL}"
     fi
 
-    if curl -s -f -m 5 "${WEB_URL}/cond/healthz" > /dev/null 2>&1; then
-        success "條件單引擎 (/cond/healthz): 連線正常"
+    local cond_res safe_mode=""
+    if cond_res="$(curl -s -f -m 5 "${WEB_URL}/cond/healthz" 2>/dev/null)"; then
+        if printf '%s' "$cond_res" | grep -Eq '"safeMode"[[:space:]]*:[[:space:]]*true'; then
+            safe_mode=1
+        else
+            success "條件單引擎 (/cond/healthz): 連線正常"
+        fi
     else
         warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> ${WEB_URL}/cond/healthz"
     fi
@@ -283,6 +310,12 @@ action_status() {
     echo -e "   - 瀏覽器開啟交易終端: ${GREEN}${WEB_URL}${NC}"
     echo -e "   - 檢視即時容器日誌:   ${CYAN}docker compose logs -f${NC}"
     echo -e "   - 停止所有服務:       ${CYAN}./scripts/deploy-docker.sh down${NC}\n"
+
+    # 放在最後並回報失敗，才不會被其他訊息蓋過
+    if [ -n "$safe_mode" ]; then
+        error "條件單引擎在安全模式：已停止監看與送單，條件單目前沒有保護作用。恢復方法見 docs/fork/conditional-orders.md 的「安全模式怎麼恢復」"
+        return 1
+    fi
 }
 
 action_logs() {
@@ -290,10 +323,13 @@ action_logs() {
 }
 
 main() {
-    local action="${1:-up}"
+    local action="${1:-up}" option="${2:-}"
+    if [ -n "$option" ] && [ "$action $option" != "up --pull" ]; then
+        action=""
+    fi
     case "$action" in
         up)
-            action_up
+            action_up "$option"
             ;;
         down)
             action_down
@@ -309,7 +345,7 @@ main() {
             action_logs
             ;;
         *)
-            echo "使用方式: $0 {up|down|restart|status|logs}"
+            echo "使用方式: $0 {up [--pull]|down|restart|status|logs}"
             exit 1
             ;;
     esac

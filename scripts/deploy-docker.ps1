@@ -24,8 +24,12 @@
 .PARAMETER NoBuild
     若指定，跳過 Docker 映象檔重新建置，直接啟動現有容器。
 
+.PARAMETER Pull
+    只用於 up：建置前先向 Docker Hub 取得基礎映像的最新版本（安全更新）。預設不取得。
+
 .EXAMPLE
     .\scripts\deploy-docker.ps1 -Action up
+    .\scripts\deploy-docker.ps1 -Action up -Pull
     .\scripts\deploy-docker.ps1 -Action status
     .\scripts\deploy-docker.ps1 -Action down
     .\scripts\deploy-docker.ps1 -Action up -HostBridge
@@ -42,7 +46,9 @@ param(
 
     [switch]$HostBridge,
 
-    [switch]$NoBuild
+    [switch]$NoBuild,
+
+    [switch]$Pull
 )
 
 $ErrorActionPreference = "Stop"
@@ -435,6 +441,19 @@ function Write-CondSettings {
     }
 }
 
+# 條件單引擎剛啟動時還沒開始聽；等到有回應，最後的檢查才看得到安全模式
+function Wait-CondEngine {
+    $webPort = if ($script:PortBound) { "$Port" } else { Get-EffectiveSetting "WEB_PORT" "8080" }
+    foreach ($try in 1..20) {
+        try {
+            Invoke-RestMethod -Uri "http://127.0.0.1:$webPort/cond/healthz" -TimeoutSec 2 -ErrorAction Stop | Out-Null
+            return
+        } catch {
+            Start-Sleep -Seconds 1
+        }
+    }
+}
+
 function Action-Up {
     Test-DockerPrerequisites
     Initialize-ConfigFiles
@@ -452,6 +471,13 @@ function Action-Up {
     # 兩種模式都指定服務並加 --no-deps：不連帶啟動或重建 esun-bridge
     $composeArgs += @("--no-deps", "shioaji-pro-web", "shioaji-server", "cond-engine")
     Write-CondSettings
+
+    if ($Pull) {
+        Write-Info "取得最新的基礎映像並建置..."
+        # 先單獨建置：下載或建置失敗時，執行中的容器完全不動
+        docker compose build --pull shioaji-pro-web shioaji-server cond-engine
+        Assert-LastExitCode "取得基礎映像或建置（執行中的容器沒有變動）"
+    }
 
     if ($HostBridge) {
         Start-HostBridgeProcess
@@ -473,6 +499,7 @@ function Action-Up {
 
     Write-Info "等待服務就緒..."
     Start-Sleep -Seconds 3
+    Wait-CondEngine
 
     Action-Status
 }
@@ -531,9 +558,12 @@ function Action-Status {
         }
     }
 
+    $condSafeMode = $false
     try {
-        Invoke-WebRequest -Uri "$webUrl/cond/healthz" -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null
-        Write-Success "條件單引擎 (/cond/healthz): 連線正常 [HTTP 200]"
+        $condSafeMode = [bool](Invoke-RestMethod -Uri "$webUrl/cond/healthz" -TimeoutSec 5 -ErrorAction Stop).safeMode
+        if (-not $condSafeMode) {
+            Write-Success "條件單引擎 (/cond/healthz): 連線正常 [HTTP 200]"
+        }
     } catch {
         Write-Warn "條件單引擎 (/cond/healthz): 無法連線或尚未就緒 -> $webUrl/cond/healthz ($($_.Exception.Message))"
     }
@@ -543,6 +573,11 @@ function Action-Status {
     Write-Host "   - 瀏覽器開啟交易終端: $webUrl" -ForegroundColor Green
     Write-Host "   - 檢視即時容器日誌:   pnpm docker:logs  或  docker compose logs -f" -ForegroundColor Gray
     Write-Host "   - 停止所有服務:       pnpm docker:down  或  .\scripts\deploy-docker.ps1 -Action down`n" -ForegroundColor Gray
+
+    # 放在最後並回報失敗，才不會被其他訊息蓋過
+    if ($condSafeMode) {
+        throw "條件單引擎在安全模式：已停止監看與送單，條件單目前沒有保護作用。恢復方法見 docs/fork/conditional-orders.md 的「安全模式怎麼恢復」"
+    }
 }
 
 function Action-Logs {
@@ -553,6 +588,9 @@ $script:PortBound = $PSBoundParameters.ContainsKey("Port")
 
 # 執行指定動作
 try {
+    if ($Pull -and ($Action -ne "up" -or $NoBuild)) {
+        throw "-Pull 只能用於 -Action up，而且不能與 -NoBuild 一起使用"
+    }
     switch ($Action) {
         "up"      { Action-Up }
         "down"    { Action-Down }

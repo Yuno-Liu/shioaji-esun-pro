@@ -128,6 +128,15 @@ SJ_PRODUCTION=false                       # 永豐模擬模式即可取得完整
 docker compose up -d --build --no-deps esun-bridge
 ```
 
+最後的檢查發現條件單引擎在[安全模式](conditional-orders.md#84-持久化與單一實例)時，腳本會以失敗結束並顯示原因；容器仍在執行，其他功能可以使用。
+
+基礎映像（nginx、Node、Python）有安全更新時，加上 `--pull`（PowerShell 是 `-Pull`）先取得最新版本再建置；下載或建置失敗時，執行中的容器完全不動。
+預設不取得，因為需要連到 Docker Hub，也可能帶進還沒測過的小版本。執行前先替目前的映像加上[回滾](#回滾)用的 tag。bridge 不在範圍內。
+
+```bash
+./scripts/deploy-docker.sh up --pull
+```
+
 **web 一律盤外部署**：web 重建時，共用它網路命名空間的 sidecar 與條件單引擎都會跟著重建，期間行情中斷、條件不會判斷。
 
 ```powershell
@@ -361,7 +370,8 @@ pnpm run docker:down                      # 或 docker compose down
 3. 確認引擎健康，並讀得到狀態：
 
    ```bash
-   docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine   # 要是 healthy
+   docker inspect -f '{{.State.Health.Status}}' shioaji-pro-cond-engine   # 要是 healthy；安全模式也是 healthy，所以還要看下一行
+   curl -s http://127.0.0.1:8080/cond/healthz                                     # 要是 "ready":true、"safeMode":false
    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/cond/v1/status  # 要是 200；403 是 token 不對，502 是引擎不在同一個網路命名空間
    ```
 

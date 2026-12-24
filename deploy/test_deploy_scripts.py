@@ -227,6 +227,10 @@ BRIDGE_UP = "--no-deps --no-recreate esun-bridge"
 
 
 
+COND_OK = '{"ok":true,"ready":true,"safeMode":false}'
+COND_SAFE_MODE = '{"ok":true,"ready":false,"safeMode":true}'
+
+
 class _ConfigDirCases:
     """玉山設定檔與憑證放在獨立目錄（ESUN_CONFIG_HOST_DIR、ESUN_CERTS_HOST_DIR）；bash 與 PowerShell 共用。"""
 
@@ -276,11 +280,15 @@ docker() {
             [ -z "${MOCK_PS_FAILS:-}" ] || return 1
             printf '%s' "${MOCK_BRIDGE_STATUS:-}" ;;
         "compose up"*) [ -z "${MOCK_UP_FAILS:-}" ] || return 1 ;;
+        "compose build"*) [ -z "${MOCK_BUILD_FAILS:-}" ] || return 1 ;;
     esac
 }
-curl() { return 1; }
+curl() {
+    case "$*" in *"/cond/healthz"*) [ -n "${MOCK_COND_HEALTH:-}" ] && printf '%s' "$MOCK_COND_HEALTH" && return 0 ;; esac
+    return 1
+}
 sleep() { :; }
-main "$DEPLOY_ACTION"
+main $DEPLOY_ACTION
 """
 
 
@@ -307,7 +315,7 @@ class BashDeployFlowTest(_ConfigDirCases, unittest.TestCase):
         res = subprocess.run([BASH, "-c", BASH_FLOW_HARNESS], env=env, capture_output=True, text=True, encoding="utf-8")
         self.output = res.stdout + res.stderr
         self.assertEqual(res.returncode, expect, self.output)
-        return _read(self.log).splitlines()
+        return _read(self.log).splitlines() if os.path.exists(self.log) else []
 
     def run_up(self, env_file: str, expect: int = 0) -> list[str]:
         _write(self.env_file, env_file)
@@ -330,6 +338,27 @@ class BashDeployFlowTest(_ConfigDirCases, unittest.TestCase):
         calls = self.run_main(MOCK_PS_FAILS="1")
         self.assertFalse([c for c in calls if c.endswith("esun-bridge")], calls)
         self.assertIn("無法查詢 esun-bridge", self.output)
+
+    def test_safe_mode_fails_the_final_check(self) -> None:
+        for action in ("up", "status"):
+            self.run_main(action, expect=1, MOCK_COND_HEALTH=COND_SAFE_MODE)
+            self.assertIn("條件單引擎在安全模式", self.output)
+            self.assertNotIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+            self.run_main(action, MOCK_COND_HEALTH=COND_OK)
+            self.assertIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+
+    def test_pull_is_opt_in_and_builds_before_touching_containers(self) -> None:
+        self.assertFalse([c for c in self.run_main() if "--pull" in c])
+        pull = "compose build --pull shioaji-pro-web shioaji-server cond-engine"
+        calls = self.run_main("up --pull", MOCK_BRIDGE_STATUS="Up")
+        self.assertEqual([c for c in calls if c.startswith(("compose up", "compose build"))], [pull, f"compose up -d --build {SERVICES_UP}"])
+        calls = self.run_main("up --pull", expect=1, MOCK_BUILD_FAILS="1")
+        self.assertEqual(calls[-1], pull)
+
+    def test_unknown_options_do_nothing(self) -> None:
+        for action in ("restart --pull", "up --pul", "down --pull"):
+            self.assertEqual(self.run_main(action, expect=1), [])
+            self.assertIn("使用方式", self.output)
 
     def test_failed_up_stops_before_touching_the_bridge(self) -> None:
         calls = self.run_main(expect=1, MOCK_UP_FAILS="1")
@@ -382,6 +411,7 @@ function global:Add-MockRecord([string]$kind, $argList) {
 function global:docker {
     Add-MockRecord 'docker' $args
     $global:LASTEXITCODE = 0
+    if ($args[1] -eq 'build' -and $env:MOCK_BUILD_FAILS) { $global:LASTEXITCODE = 1; return }
     if ($args[0] -eq 'ps') {
         if ($env:MOCK_PS_FAILS) { $global:LASTEXITCODE = 1; return }
         if ($env:MOCK_BRIDGE_STATUS) { $env:MOCK_BRIDGE_STATUS }
@@ -404,7 +434,10 @@ function global:Get-NetTCPConnection { return $null }
 function global:Get-CimInstance { return $null }
 function global:Start-Sleep { }
 function global:Invoke-WebRequest { throw 'mock offline' }
-function global:Invoke-RestMethod { throw 'mock offline' }
+function global:Invoke-RestMethod([string]$Uri) {
+    if ($Uri -like '*/cond/healthz' -and $env:MOCK_COND_HEALTH) { return ($env:MOCK_COND_HEALTH | ConvertFrom-Json) }
+    throw 'mock offline'
+}
 
 $results = New-Object System.Collections.ArrayList
 foreach ($step in (Get-Content -Raw -Encoding utf8 $env:DEPLOY_STEPS | ConvertFrom-Json)) {
@@ -483,6 +516,26 @@ class PowerShellDeployFlowTest(_ConfigDirCases, unittest.TestCase):
         (result,) = self.run_steps([{"params": {"Action": "up"}, "envFile": env_file}])
         self.assertEqual(result["exit"], expect, self.output)
         return [r["args"] for r in self.records(result, "docker")]
+
+    def test_safe_mode_fails_the_final_check(self) -> None:
+        steps = [{"params": {"Action": action}, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"} for action in ("up", "status")]
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_SAFE_MODE})], [1, 1])
+        self.assertIn("條件單引擎在安全模式", self.output)
+        self.assertEqual([r["exit"] for r in self.run_steps(steps, shell_env={"MOCK_COND_HEALTH": COND_OK})], [0, 0])
+        self.assertIn("條件單引擎 (/cond/healthz): 連線正常", self.output)
+
+    def test_pull_is_opt_in_and_builds_before_touching_containers(self) -> None:
+        def docker(params: dict, expect: int = 0, **mock: str) -> list[str]:
+            (result,) = self.run_steps([{"params": params, "envFile": "ESUN_BRIDGE_TOKEN=tok\n"}], shell_env={"MOCK_BRIDGE_STATUS": "Up", **mock})
+            self.assertEqual(result["exit"], expect, self.output)
+            return [r["args"] for r in self.records(result, "docker") if r["args"].startswith(("compose up", "compose build"))]
+
+        pull, up = "compose build --pull shioaji-pro-web shioaji-server cond-engine", f"compose up -d --build {SERVICES_UP}"
+        self.assertEqual(docker({"Action": "up"}), [up])
+        self.assertEqual(docker({"Action": "up", "Pull": True}), [pull, up])
+        self.assertEqual(docker({"Action": "up", "Pull": True}, expect=1, MOCK_BUILD_FAILS="1"), [pull])
+        self.assertEqual(docker({"Action": "up", "Pull": True, "NoBuild": True}, expect=1), [])
+        self.assertEqual(docker({"Action": "restart", "Pull": True}, expect=1), [])
 
     def test_host_bridge_reads_dedicated_config_directory(self) -> None:
         os.makedirs(self.path("private"))
