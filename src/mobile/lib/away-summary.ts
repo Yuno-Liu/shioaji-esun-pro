@@ -63,15 +63,15 @@ export function hashKey(text: string): string {
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
 }
 
-const accountText = (a: { account_type: string; broker_id: string; account_id: string }) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
+export const accountText = (a: { account_type: string; broker_id: string; account_id: string }) => `${a.account_type}:${a.broker_id}:${a.account_id}`;
 const accountHash = (a: Parameters<typeof accountText>[0]) => hashKey(accountText(a));
 const accountOf = (t: AccountedTrade) => t.account ?? t.order.account;
-function rowKey(t: AccountedTrade): string {
+export function rowKey(t: AccountedTrade): string {
     const a = accountOf(t);
     return hashKey(`${a ? accountText(a) : ''}|${orderRowId(t)}`);
 }
 /** 委託時間（ms）；不知道為 0 */
-function orderMs(t: AccountedTrade): number {
+export function orderMs(t: AccountedTrade): number {
     const ts = num(t.status.order_ts);
     return ts > 1e12 ? ts : ts * 1000;
 }
@@ -100,6 +100,7 @@ const shownRefused = (t: AccountedTrade, shown: readonly OrderEventReport[]) =>
 /**
  * 離開期間（baseline.at 到 returnedAt）新增的成交與被拒。
  * shown＝回來之後已跳過通知的回報；earlier＝離開之前跳過的（只用在離開時委託清單還沒有的那幾筆）。
+ * told＝被拒已由別處說明的委託（平倉被拒，lib/close-refusal.ts），不重複列。
  */
 export function awayItems(
     baseline: AwayBaseline,
@@ -107,6 +108,7 @@ export function awayItems(
     returnedAt: number,
     shown: readonly OrderEventReport[] = [],
     earlier: readonly OrderEventReport[] = [],
+    told: (t: AccountedTrade) => boolean = () => false,
 ): AwayItem[] {
     const items: AwayItem[] = [];
     for (const t of trades) {
@@ -128,7 +130,7 @@ export function awayItems(
         const filled = num(t.status.deal_quantity) - (base?.[0] ?? 0) - shownDealt(t, seen);
         // 離開前就送出、清單卻還沒有的被拒單：送出的回應已經說明過
         const answered = !base && placed > 0 && placed < baseline.at;
-        const rejected = isOrderRefused(t) && !base?.[1] && !answered && !shownRefused(t, seen);
+        const rejected = isOrderRefused(t) && !base?.[1] && !answered && !shownRefused(t, seen) && !told(t);
         if (!(filled > 0) && !rejected) continue;
         const st = t.contract.security_type;
         const total = num(t.order.quantity);
@@ -194,8 +196,8 @@ function esunEnv(): string {
     return s.environmentKnown ? s.environment : '';
 }
 
-/** 開始監看離開與回來；回傳停止函式 */
-export function startAwaySummary(): () => void {
+/** 開始監看離開與回來；回傳停止函式。told：見 awayItems */
+export function startAwaySummary(told?: (t: AccountedTrade) => boolean): () => void {
     if (typeof document === 'undefined') return () => undefined;
     const hidden = () => document.visibilityState === 'hidden';
     let left: AwayBaseline | null = null;
@@ -227,7 +229,7 @@ export function startAwaySummary(): () => void {
                 return !a || !(done.has(accountHash(a)) || (esunSwitched && isEsunAccount(a)));
             });
             const since = shown.filter(s => s.at >= returnedAt).map(s => s.ev);
-            const items = awayItems(baseline, trades, returnedAt, since, shown.filter(s => s.at < returnedAt).map(s => s.ev));
+            const items = awayItems(baseline, trades, returnedAt, since, shown.filter(s => s.at < returnedAt).map(s => s.ev), told);
             if (gate === 'ready') for (const a of getAccountState().accounts) done.add(accountHash(a));
             const complete = gate === 'ready' && unread().length === 0;
             const notice = awayNotice(items, complete ? undefined : gate === 'ready' ? awayWaitNote(brokers()) : AWAY_PARTIAL_NOTE);

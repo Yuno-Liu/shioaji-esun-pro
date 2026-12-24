@@ -9,6 +9,7 @@ import type { AppNotice } from '../../lib/trade';
 
 const h = vi.hoisted(() => ({
     notice: null as ((n: AppNotice) => void) | null,
+    order: null as ((ev: unknown) => void) | null,
     reveal: (s: string): string => s,
     navigate: vi.fn(),
 }));
@@ -20,11 +21,12 @@ vi.mock('../../lib/trade', () => ({
     },
 }));
 vi.mock('../lib/hash-router', async importOriginal => ({ ...(await importOriginal<typeof import('../lib/hash-router')>()), navigate: h.navigate }));
-vi.mock('../../lib/stream', () => ({ onOrderEvent: () => () => undefined }));
-vi.mock('../../lib/order-report', () => ({ describeOrderReport: () => ({ kind: 'info', title: '', lines: [] }) }));
+vi.mock('../../lib/stream', () => ({ onOrderEvent: (l: (ev: unknown) => void) => { h.order = l; return () => { h.order = null; }; } }));
+vi.mock('../../lib/order-report', () => ({ describeOrderReport: (ev: { title: string }) => ({ kind: 'err', title: ev.title, lines: [] }) }));
 vi.mock('../lib/reveal-compat', () => ({ useRevealTextCompat: () => (s: string) => h.reveal(s) }));
 
 import { closeAwayView, getAwayView } from '../lib/away-notice';
+import { resetOrderNoticeClaimForTest, setOrderNoticeClaim } from '../lib/order-notice-claim';
 import { closePriceAlerts, getAlertSheetView } from '../lib/price-alert-link';
 import { rememberSymbolList, symbolListFor } from '../lib/symbol-list';
 import { registerSheet, resetSheetStackForTest } from '../lib/sheet-stack';
@@ -538,5 +540,23 @@ describe('到價提醒', () => {
         await act(async () => { toasts()[0]!.props.onClick({ stopPropagation() {}, preventDefault() {} }); });
         expect(host().props['data-expanded']).toBe('true');
         expect(h.navigate).not.toHaveBeenCalled();
+    });
+});
+
+describe('委託回報', () => {
+    it('由別處說明的（平倉被退回）不跳；保留後發現不是才顯示；其他照常', async () => {
+        let show: () => void = () => undefined;
+        setOrderNoticeClaim((ev, s) => { show = s; return (ev as unknown as { title: string }).title === '委託失敗 2330'; });
+        await mount();
+        try {
+            await act(async () => { h.order!({ title: '委託失敗 2330' }); });
+            expect(toasts()).toHaveLength(0);
+            await act(async () => { h.order!({ title: '委託失敗 2317' }); });
+            expect(titles()).toEqual(['委託失敗 2317']);
+            await act(async () => { h.order!({ title: '委託失敗 2330' }); show(); });
+            expect(titles()).toEqual(['委託失敗 2317', '委託失敗 2330']);
+        } finally {
+            resetOrderNoticeClaimForTest();
+        }
     });
 });
