@@ -28,6 +28,8 @@ vi.mock('./components/order-action-sheet', () => {
     const no = () => null;
     return { OrderActionSheet: no, isWorkingTrade: no, orderActionAvailability: no, tradeAccountKey: no, tradeAccountOf: no };
 });
+vi.mock('./components/order-row-quote', () => ({ hasRowQuote: () => false, OrderRowQuote: () => null }));
+vi.mock('./components/quote-row', () => ({ FALLBACK_VISIBLE_ROWS: 20, useVisibilityTracker: () => null }));
 vi.mock('./components/order-detail-sheet', () => ({ OrderDetailSheet: () => null }));
 vi.mock('./routes/watchlist-page', () => ({ WatchlistPage: () => null, preloadWatchEditControls: async () => undefined }));
 vi.mock('./routes/trade-page', () => ({ TradePage: () => null }));

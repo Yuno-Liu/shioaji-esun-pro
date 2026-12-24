@@ -65,6 +65,7 @@ import { DepthLadder } from './depth-ladder';
 import { RouteBadge } from './route-badge';
 import { TicketStockConditions } from './ticket/ticket-conditions';
 import { TicketInfo } from './ticket/ticket-info';
+import { TicketPreviousNote } from './ticket/ticket-previous-note';
 import { TicketQuoteRow } from './ticket/ticket-quote-row';
 
 export type TicketTone = 'buy' | 'sell' | null;
@@ -306,6 +307,8 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
             {!account && <InlineNote tone='warn' testId='ticket-account'>{accountText}</InlineNote>}
             {account && lockNoteOpen && <InlineNote tone='info' testId='ticket-account-note'>{ACCOUNT_LOCK_NOTE}</InlineNote>}
             {isFutures && account && isEsunAccount(account) && <InlineNote tone='warn'>{TICKET_TEXT.esunFutures}</InlineNote>}
+
+            {ticket.previous && <TicketPreviousNote previous={ticket.previous} account={account} privMoney={privMoney} />}
 
             <TicketQuoteRow contract={contract} snapshot={t.snapshot} opened={t.opened} pending={t.lotPending} />
 

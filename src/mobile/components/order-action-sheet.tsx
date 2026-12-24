@@ -16,6 +16,8 @@
 //   （cancelOrder 的 waitForUpdate：等到結果、以最新委託送出一次；期間已成交或已取消、伺服器或模式改變、
 //   超過 CANCEL_WAIT_MS 都不送並回報「未送出」）。永豐與玉山同一條路徑（observeTradeMutation）。
 //   改價／減量與刪單各用一個 runner：改單的結果不會關閉刪單畫面、不會重設刪單滑塊，也不會蓋掉刪單的回饋。
+// - 改價畫面的「買一／賣一／成交」（PriceKeys）只把價格填進「新價格」，之後的檢查與滑動確認不變。行情規則同下單面板
+//   （hooks/use-live-prices）：訂閱中斷過、上一個時段的價不給，那個鍵停用到新的到達。只有這三個鍵跟著行情重繪。
 // - 改價、減量：按鈕在 useTradingLive() 為 false 或 ResumeGate 不允許時停用並說明；滑動完成後、呼叫 lib 前
 //   再同步檢查 assertResumeReady({ allowStale: staleAcknowledged }) 與 assertTradingLive()，丟出就顯示「未送出」且不呼叫 lib。
 //   lib 送出前還有等待（查價格、取鎖、對帳）：同一個檢查由 beforeSend 在送出前一刻再跑一次，丟出一樣是「未送出」。
@@ -57,11 +59,13 @@ import type { Account } from '../../lib/types/portfolio';
 import { fmtInt, fmtPrice } from '../../lib/utils/format';
 import { roundToTick, stepPrice } from '../../lib/utils/ticksize';
 import { orderRowStatusLabel, remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
+import { useLivePrices } from '../hooks/use-live-prices';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { instrumentText, useContractName } from '../lib/contract-names';
 import { isNotStarted, notStarted } from '../lib/errors';
 import { maskBrokerMessage } from '../lib/mask-quantity';
 import { avgFillPrice, avgPriceDigits, fillProgress, orderBadges } from '../lib/order-fills';
+import { formatToTick } from '../lib/num-format';
 import { closeOrderAction, getMobileUi, useMobileUi, type OrderActionKind } from '../lib/mobile-store';
 import { resumeAllowsNewOrders } from '../lib/resume-gate';
 import { acknowledgeStaleData, assertResumeReady, getResumeGate, retryResume, type ResumeGateSnapshot } from '../lib/resume-gate-runtime';
@@ -71,6 +75,7 @@ import * as a from '../styles/order-action.css';
 import * as styles from '../styles/orders.css';
 import { focusRing, pressable } from '../styles/primitives.css';
 import { ProgressBar } from '../ui/bars';
+import { Chip } from '../ui/chip';
 import { GroupedSection, ListRow, ValueRow } from '../ui/grouped';
 import { InlineNote } from '../ui/inline-note';
 import { Stepper } from '../ui/stepper';
@@ -724,6 +729,26 @@ interface FormProps {
     onCancelInstead: (() => void) | null;
 }
 
+/** 市價快捷鍵：只填價格。沒有現在的價、正在重新同步或沒有連線時停用 */
+function PriceKeys({ contract, disabled, onPick }: { contract: ContractInfo; disabled: boolean; onPick: (price: number) => void }) {
+    const { bid1, ask1, last } = useLivePrices(contract);
+    return (
+        <div className={a.priceKeys} role='group' aria-label='帶入市場價格'>
+            {([['買一', bid1], ['賣一', ask1], ['成交', last]] as const).map(([label, price]) => (
+                <Chip
+                    key={label}
+                    label={label}
+                    dataPrice={price === null ? '—' : formatToTick(contract, price)}
+                    ariaLabel={price === null ? `${label}（等待行情）` : undefined}
+                    disabled={disabled || price === null}
+                    testId='order-action-price-key'
+                    onClick={() => { if (price !== null) onPick(price); }}
+                />
+            ))}
+        </div>
+    );
+}
+
 function PriceForm({ trade, working, gateReason, gate, runner, onBack, onCancelInstead }: FormProps) {
     const cached = useContract(trade.contract.code);
     const contract: PriceContract = cached ?? trade.contract;
@@ -752,7 +777,7 @@ function PriceForm({ trade, working, gateReason, gate, runner, onBack, onCancelI
     return (
         <>
             <GroupedSection>
-                <ValueRow label='目前價格' value={orderPriceText(trade)} testId='order-action-current-price' />
+                <ValueRow label='目前委託價' value={orderPriceText(trade)} testId='order-action-current-price' />
             </GroupedSection>
             <div className={a.fieldBlock}>
                 <span className={a.fieldLabel}>新價格</span>
@@ -773,6 +798,7 @@ function PriceForm({ trade, working, gateReason, gate, runner, onBack, onCancelI
                     minText='已到跌停'
                 />
             </div>
+            {cached && <PriceKeys contract={cached} disabled={busy || gateReason !== null} onPick={p => setText(String(p))} />}
             {problem && <p className={a.problem} data-testid='order-action-problem'>{problem}</p>}
             {gateReason && working && <GateNote reason={gateReason} gate={gate} busy={busy} />}
             <ActionFooter feedback={runner.feedback} busy={busy} onBack={onBack} onCancelInstead={onCancelInstead}>

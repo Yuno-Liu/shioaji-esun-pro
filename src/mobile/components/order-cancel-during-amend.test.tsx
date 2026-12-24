@@ -64,6 +64,8 @@ vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve
 vi.mock('../../lib/reprice-check', () => ({ repriceProblem: () => m.reprice() }));
 vi.mock('../../lib/trade', () => ({ notify: m.notify, assertTradingLive: () => undefined }));
 vi.mock('../../hooks/use-stream', () => ({ useTradingLive: () => true }));
+// 現價不開真的行情連線（規則見 hooks/use-live-prices.test.ts）
+vi.mock('../hooks/use-live-prices', () => ({ useLivePrices: () => ({ last: null, bid1: null, ask1: null }) }));
 vi.mock('../../lib/contracts-cache', () => ({
     useContract: () => undefined, getCachedContract: () => undefined, ensureContract: () => Promise.resolve(undefined),
 }));
