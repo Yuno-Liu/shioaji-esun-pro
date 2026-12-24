@@ -35,7 +35,7 @@ import { protectWarnings, resolveProtectTicks } from '../lib/flash-protect-ticks
 import type { TriggerValidity } from '../lib/trigger-engine';
 import { CASH_SELL_NO_CLOSE_TEXT, NO_SHORT_TO_COVER_NOTE } from '../lib/stock-exit-cond';
 import { flashAddTrigger, flashEnvIs, flashLastPrice, flashModifyTrigger, flashPlaceBracket, flashReadClose, flashReadHeld, flashRemoveTrigger, flashRestoreProtection, flashStopProtections } from '../lib/flash-conditional';
-import { stockLegs, trackClose } from '../lib/close-guard';
+import { stockLegs, stockRest, trackClose } from '../lib/close-guard';
 import { restoreAfterUnfilledClose, restoreTriggers, warnIfStillHeld, withFlattenLock } from '../lib/flash-flatten-restore';
 import { FlashProtectStrip } from './flash-protect';
 import {
@@ -1851,6 +1851,7 @@ function FlashOrderTw({
             };
             // remembered so that 持倉 反 waits for it, and a later refusal is said; changes nothing here
             const tracked = trackClose(account, contract.target_code || contract.code, action, Math.abs(net), '平倉');
+            const answered: Trade[] = [];
             const stockWatch = () => (stop?.restore.length ? warnIfStillHeld(net, contract.code, { readHeld: () => flashReadHeld(account, codes, false), notify }) : Promise.resolve(false));
             try {
                 // #216 停損停利 first: ended before the close goes out, so no exit can
@@ -1871,7 +1872,7 @@ function FlashOrderTw({
                 let closeId: string | null = null;
                 const send = () => { beforeSend(); tracked.sending(); };
                 if (stock) {
-                    tracked.sent(stockLegs(Math.abs(net), await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend: send, serverMode })));
+                    tracked.sent(stockLegs(Math.abs(net), await placeStockExitByShares(contract, action, Math.abs(net), account, { isAccountCurrent: stillPanelAccount(account), beforeSend: send, serverMode, onAnswered: t => { answered.push(t); } })));
                 } else {
                     const trade = await placeQuickOrder(contract, action, null, Math.abs(net), { account, ocType: 'Cover', isAccountCurrent: stillPanelAccount(account), beforeSend: send, serverMode });
                     closeId = trade?.order?.id ?? null;
@@ -1899,7 +1900,9 @@ function FlashOrderTw({
                 // 403＝金鑰沒有交易權限，sw 擋下、沒有送出（股票分單已送出一腳時會包成別的錯誤，不在此列）
                 const denied = isNoTradePermissionError(error);
                 const notStarted = !!(error as { mutationNotStarted?: boolean } | null)?.mutationNotStarted || denied;
-                tracked.sent(notStarted || accountChangedBeforeSend(error) ? null : undefined);
+                // 整張已送出、零股沒有：整張之後被退回時照樣說明
+                if (answered.length) tracked.sent(stockLegs(Math.abs(net), answered), stockRest(Math.abs(net), answered, error));
+                else tracked.sent(notStarted || accountChangedBeforeSend(error) ? null : undefined);
                 if (accountChangedBeforeSend(error)) notifyAccountChangedBeforeSend();
                 else if (denied) notify(noTradePermissionNotice('⚡ 平倉'));
                 // 確定一筆都沒送出（例如確認期間伺服器模式變更）：照實說未送出

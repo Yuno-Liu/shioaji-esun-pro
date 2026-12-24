@@ -66,22 +66,22 @@ describe('per condition', () => {
     it.each([
         ['融資', M, 'Sell', 'Buy'],
         ['融券', SHORT, 'Buy', 'Sell'],
-    ] as const)('%s refused: its own position is still there', async (_n, cond, action, direction) => {
+    ] as const)('%s refused: its own position is still there', async (name, cond, action, direction) => {
         m.state = { positions: [pos(2000, cond, direction)], trades: [row('1', 2)] };
         await closing('1', 2, action, cond);
         publish({ trades: [row('1', 2, REFUSED)] });
-        expect(said()).toEqual([['平倉失敗，部位還在 2330', expect.stringContaining('庫存不足')]]);
+        expect(said()).toEqual([[`${name}平倉失敗，部位還在 2330`, expect.stringContaining('庫存不足')]]);
         expect(closeIsOut(S, '2330', cond)).toBe(false);
     });
     it.each([
         ['融資, only cash is held', M, 'Sell', pos(5000)],
         ['cash, only 融資 is held', undefined, 'Sell', pos(5000, M)],
         ['融券, only a cash short is held', SHORT, 'Buy', pos(5000, 'Cash', 'Sell')],
-    ] as const)('%s: does not say that the position is still there', async (_n, cond, action, held) => {
+    ] as const)('%s: does not say that the position is still there', async (what, cond, action, held) => {
         m.state = { positions: [held], trades: [row('1', 2)] };
         await closing('1', 2, action, cond);
         publish({ trades: [row('1', 2, REFUSED)] });
-        expect(said().map(s => s[0])).toEqual(['平倉沒有成立 2330']);
+        expect(said().map(s => s[0])).toEqual([`${what.startsWith('cash') ? '' : what.slice(0, 2)}平倉沒有成立 2330`]);
     });
     it('cash and 融資 of one stock at once: the fill of one does not hide or end the other', async () => {
         m.state = { positions: [pos(1000), pos(2000, M)], trades: [row('c', 1), row('m', 2)] };
@@ -91,7 +91,7 @@ describe('per condition', () => {
         publish({ positions: [pos(2000, M)], trades: [row('c', 1, { status: 'Filled', deal_quantity: 1 }), row('m', 2)] });
         expect([closeIsOut(S, '2330'), closeIsOut(S, '2330', M)]).toEqual([false, true]);
         publish({ trades: [row('c', 1, { status: 'Filled', deal_quantity: 1 }), row('m', 2, REFUSED)] });
-        expect(said().map(s => s[0])).toEqual(['平倉失敗，部位還在 2330']);
+        expect(said().map(s => s[0])).toEqual(['融資平倉失敗，部位還在 2330']);
     });
     it('records of a window without conditions are cash; a cash record is sent as before', async () => {
         vi.useRealTimers();

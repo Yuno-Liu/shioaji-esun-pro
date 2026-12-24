@@ -13,6 +13,7 @@ import type { Action } from './types/order';
 import { SHARES_PER_LOT } from './odd-lot';
 import { isOrderRefused } from './order-refusal';
 import { secretMoney } from './privacy';
+import { creditExitLabel, type CreditExitCond } from './stock-exit-cond';
 import { fmtStockLots } from './utils/format';
 import { notify } from './trade';
 import { getApiBase } from './runtime';
@@ -133,6 +134,8 @@ export function trackClose(account: AccountRef, code: string, action: Action, un
     } catch { return { sending: () => undefined, sent: () => undefined }; }
 }
 function follow(account: AccountRef, code: string, action: Action, units: number, word: '平倉' | '反手', cond: string): TrackedClose {
+    /** 融資平倉／融券平倉: cash of the same stock may be held too */
+    const name = `${creditExitLabel(cond === 'Cash' ? undefined : cond as CreditExitCond)}${word}`;
     const id = `${Date.now()}-${Math.random()}`;
     const record = (r: Pick<OutClose, 'until' | 'done'>): OutClose => ({ key: keyOf(account, code), env: envNow(), ...(cond === 'Cash' ? {} : { cond }), ...r });
     // running already in the App: there long before the order goes out
@@ -191,10 +194,10 @@ function follow(account: AccountRef, code: string, action: Action, units: number
         const part = now.reduce((n, l) => n + l.units, 0);
         const why = [...new Set(now.map(l => { const s = rowOf(l)!.status; return s.msg?.trim() || `代碼 ${s.status_code}`; }))].join('；');
         const still = stillHeld(whole ? (word === '反手' ? units / 2 : units) : part);
-        const title = whole ? (still ? `${word}失敗，部位還在 ${code}` : `${word}沒有成立 ${code}`) : `${word}有一部分失敗 ${code}`;
+        const title = whole ? (still ? `${name}失敗，部位還在 ${code}` : `${name}沒有成立 ${code}`) : `${name}有一部分失敗 ${code}`;
         // the shares that were not sent were not refused for this reason
         const unsent = left?.how === 'none' ? `另外 ${qty(left.units)} 沒有送成。` : '';
-        const what = whole && !unsent ? `這筆${word}${still ? '單' : ''}沒有成立：${why}。` : `${qty(part)} 沒有成立：${why}。${unsent}`;
+        const what = whole && !unsent ? `這筆${name}${still ? '單' : ''}沒有成立：${why}。` : `${qty(part)} 沒有成立：${why}。${unsent}`;
         const rest = units - part;
         const other = left?.how === 'unknown' ? `另外 ${qty(left.units)} 結果不明，請看委託與成交回報。`
             : whole || all ? '' : `另外 ${qty(rest)} ${fills() >= rest ? '已成交' : '請看委託與成交回報'}。`;
