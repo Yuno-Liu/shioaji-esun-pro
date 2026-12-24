@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
     snapshotListeners: new Set<() => void>(),
     snapshot: undefined as unknown,
     quote: undefined as unknown,
+    status: 'live' as string,
     old: false,
     retained: 0,
     list: [] as Array<{ active: boolean }>,
@@ -23,9 +24,11 @@ vi.mock('../../lib/api', () => ({ apiGet: async () => ({ connections: 1, bytes: 
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (t: unknown) => void) => { m.listeners.add(fn); return () => { m.listeners.delete(fn); }; },
     getQuote: () => m.quote,
+    getStreamStatus: () => m.status,
+    subscribeStatusStore: () => () => undefined,
 }));
 vi.mock('../../lib/quote-ownership', () => ({ retainQuote: () => { m.retained++; return () => { m.retained--; }; } }));
-vi.mock('../../lib/book-continuity', () => ({ isOldFrame: () => m.old, subscribeFeeds: () => () => undefined }));
+vi.mock('../../lib/book-continuity', async importOriginal => ({ ...(await importOriginal<typeof import('../../lib/book-continuity')>()), isOldFrame: () => m.old }));
 vi.mock('../../lib/market-snapshot-store', () => ({
     getMarketSnapshot: () => m.snapshot,
     subscribeMarketSnapshots: (l: () => void) => { m.snapshotListeners.add(l); return () => { m.snapshotListeners.delete(l); }; },
@@ -34,7 +37,8 @@ vi.mock('./tick-list', () => ({ TickList: (p: { active: boolean }) => { m.list.p
 vi.mock('./load-volume-profile', () => ({ loadVolumeProfile: () => (m.load ? m.load() : import('./volume-profile')) }));
 
 import ticks2330 from '../lib/__fixtures__/ticks-2330-20261224.json';
-import { clearChartDay, setChartDay } from '../lib/chart-day';
+import { setQuoteFeed } from '../../lib/book-continuity';
+import { clearChartDay, setChartDay, setChartDayUnknown } from '../lib/chart-day';
 import { FLOW_GAP_REFETCH_MIN_MS, FLOW_RETRY_MIN_MS, resetLineFlowForTest, retainLineFlow } from '../lib/line-flow';
 import { resetTicksViewForTest, TicksPanel } from './ticks-panel';
 import { PROFILE_REPAINT_MS, SHORT_SETTLE_MS } from './volume-profile';
@@ -56,6 +60,8 @@ function emit(time: string, close: number, volume: number, type: number, total: 
     m.quote = { tick: t };
     for (const fn of [...m.listeners]) fn(t);
 }
+
+const feed = (state: 'opening' | 'open' | 'closed') => setQuoteFeed(contract, 'Tick', false, state);
 
 let view: ReactTestRenderer | undefined;
 let commits = 0;
@@ -85,6 +91,8 @@ beforeEach(() => {
     m.listeners.clear();
     m.snapshot = snapshot(13_537);
     m.quote = undefined;
+    m.status = 'live';
+    feed('open');
     m.old = false;
     m.retained = 0;
     m.list = [];
@@ -256,6 +264,113 @@ describe('分價量表', () => {
         expect(text(one('volume-profile-missing'))).toContain('資料少了 1,689 張');
     });
 
+    describe('成交訂閱中斷過', () => {
+        const partial = history([['09:00:05', 2100, 7990, 1], ['10:04:00', 2100, 5, 1]]);
+        const total = () => text(one('volume-profile-total'));
+        const push = async (s: unknown) => { await act(async () => { m.snapshot = s; for (const l of [...m.snapshotListeners]) l(); }); await settle(PROFILE_REPAINT_MS); };
+        /** 台北 10:05 打開：加總與累計量都是 8,000 */
+        async function openAt1005() {
+            vi.setSystemTime(Date.UTC(2026, 11, 24, 2, 5, 0));
+            m.snapshot = snapshot(7995, 2100, `${DAY}T10:04:00`);
+            m.fetch.mockResolvedValue(partial);
+            await open();
+            await act(async () => { emit('10:05:01', 2100, 5, 1, 8000); });
+            await settle(PROFILE_REPAINT_MS);
+            expect(total()).toBe('合計 8,000 張和當日總量相符');
+        }
+
+        it.each([
+            ['沒有快照', undefined],
+            ['快照標成當天凌晨', snapshot(13_537, 2120, `${DAY}T00:00:01`)],
+            ['快照還是中斷前的', snapshot(8000, 2100, `${DAY}T10:05:01`)],
+        ])('盤中讀過一部分，晚上回來（%s）：不說相符，重抓一次', async (_, snap) => {
+            await openAt1005();
+            await act(async () => { view!.update(el(false)); });
+            await act(async () => { feed('closed'); });
+            vi.setSystemTime(Date.UTC(2026, 11, 24, 12, 0, 0));
+            await act(async () => { feed('open'); });
+            m.snapshot = snap;
+            let answer!: (h: HistoryTicks) => void;
+            m.fetch.mockReturnValue(new Promise<HistoryTicks>(r => { answer = r; }));
+            await act(async () => { view!.update(el(true)); });
+            await settle(SHORT_SETTLE_MS);
+            expect(total()).toContain('合計 8,000 張');
+            expect(total()).not.toContain('相符');
+            expect(m.fetch).toHaveBeenCalledTimes(2);
+            await act(async () => { answer(history(ticks2330.rows)); });
+            await settle(SHORT_SETTLE_MS);
+            expect(total()).toContain('合計 13,537 張');
+            expect(total().includes('相符')).toBe(snap?.total_volume === 13_537);
+            await act(async () => { view!.update(el(false)); });
+            await settle(FLOW_GAP_REFETCH_MIN_MS * 2);
+            await act(async () => { view!.update(el(true)); });
+            await settle(FLOW_GAP_REFETCH_MIN_MS * 2);
+            expect(m.fetch).toHaveBeenCalledTimes(2);
+        });
+
+        it('晚上回來重抓又失敗：仍不說相符，可以重新讀取', async () => {
+            await openAt1005();
+            await act(async () => { view!.update(el(false)); });
+            await act(async () => { feed('closed'); });
+            vi.setSystemTime(Date.UTC(2026, 11, 24, 12, 0, 0));
+            await act(async () => { feed('open'); });
+            m.snapshot = snapshot(8000, 2100, `${DAY}T10:05:01`);
+            m.fetch.mockRejectedValue(new Error('timeout'));
+            await act(async () => { view!.update(el(true)); });
+            await settle(SHORT_SETTLE_MS + FLOW_RETRY_MIN_MS);
+            expect(total()).toBe('合計 8,000 張還沒有總量可以核對');
+            expect(text(one('volume-profile-unsure'))).toContain('還不能確認有沒有漏掉成交');
+            m.fetch.mockResolvedValue(history(ticks2330.rows));
+            await act(async () => { one('volume-profile-reload').props.onClick(); });
+            await settle();
+            expect(m.fetch).toHaveBeenCalledTimes(3);
+            expect(total()).toContain('合計 13,537 張');
+        });
+
+        it('盤中很快回來：中斷前的快照不算；接回來之後的下一筆成交或新讀的快照才證實', async () => {
+            await openAt1005();
+            const back = async () => { await act(async () => { feed('closed'); feed('open'); }); await settle(PROFILE_REPAINT_MS); };
+            await push(snapshot(8000, 2100, `${DAY}T10:05:01`));
+            expect(total()).toContain('相符');
+            await back();
+            expect(total()).toContain('還沒有總量可以核對');
+            await push(snapshot(8000, 2100, `${DAY}T10:05:01`));
+            expect(total()).toContain('相符');
+            await back();
+            expect(total()).not.toContain('相符');
+            await act(async () => { emit('10:05:30', 2100, 1, 1, 8001); });
+            await settle(PROFILE_REPAINT_MS);
+            expect(total()).toBe('合計 8,001 張和當日總量相符');
+            expect(m.fetch).toHaveBeenCalledTimes(1);
+        });
+
+        it('連線斷著：不說相符', async () => {
+            await openAt1005();
+            m.status = 'down';
+            await push(m.snapshot);
+            expect(total()).not.toContain('相符');
+        });
+    });
+
+    it('圖表沒有資料、不知道是哪一天：說明並可重試，不當作今日尚無成交，也不下載', async () => {
+        clearChartDay('2330');
+        const retry = vi.fn();
+        setChartDayUnknown('2330', retry);
+        await open();
+        expect(text(one('volume-profile-day-unknown'))).toContain('還不知道最近一個交易日');
+        expect(text(one('volume-profile'))).not.toContain('尚無成交');
+        await act(async () => { one('volume-profile-day-retry').props.onClick(); });
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(one('volume-profile-loading')).toBeTruthy();
+        expect(m.fetch).not.toHaveBeenCalled();
+        await act(async () => { setChartDay('2330', DAY); });
+        await settle();
+        expect(rows()).toHaveLength(10);
+        setChartDayUnknown('2330', retry); // 已經知道的不蓋掉
+        await settle();
+        expect(rows()).toHaveLength(10);
+    });
+
     it('重新讀取失敗：保留之前的資料並說明', async () => {
         m.fetch.mockResolvedValueOnce(history(ticks2330.rows.slice(0, -2))).mockRejectedValue(new Error('timeout'));
         await open();
@@ -312,13 +427,21 @@ describe('分價量表', () => {
     });
 
     it('交易時間內行情中斷過：提醒要等下一筆才能確認；收盤後不提醒', async () => {
-        m.old = true;
-        m.quote = { tick: { code: '2330', date: '2026/12/24', time: '13:30:00', close: '2120', total_volume: 13_537 } };
+        vi.setSystemTime(Date.UTC(2026, 11, 24, 3, 0, 0));
+        m.quote = { tick: { code: '2330', date: '2026/12/24', time: '10:59:00', close: '2120', total_volume: 13_537 } };
         await open();
         expect(all('volume-profile-broken')).toHaveLength(0);
-        vi.setSystemTime(Date.UTC(2026, 11, 24, 3, 0, 0));
-        await act(async () => { for (const l of [...m.snapshotListeners]) l(); });
+        m.old = true;
+        await act(async () => { feed('closed'); feed('open'); });
         await settle(PROFILE_REPAINT_MS * 2);
         expect(one('volume-profile-broken')).toBeTruthy();
+        expect(text(one('volume-profile-total'))).not.toContain('相符');
+        await settle(SHORT_SETTLE_MS);
+        expect(one('volume-profile-reload')).toBeTruthy(); // 同一則說明附重新讀取，不另外多一則
+        expect(all('volume-profile-unsure')).toHaveLength(0);
+        vi.setSystemTime(Date.UTC(2026, 11, 24, 12, 0, 0));
+        await act(async () => { for (const l of [...m.snapshotListeners]) l(); });
+        await settle(PROFILE_REPAINT_MS * 2);
+        expect(all('volume-profile-broken')).toHaveLength(0);
     });
 });

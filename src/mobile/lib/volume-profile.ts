@@ -109,23 +109,28 @@ export interface TotalSources {
     /** 即時成交的累計量（同一天）與它的時間 */
     liveTotal: number | null;
     liveSod: number;
+    /** 累計量還是現在的：收到之後成交訂閱沒有中斷過 */
+    liveSure: boolean;
     /** 快照的總量與時間（當日秒數），呼叫端已確認是同一天；沒有時 null */
     snapshot: { total: number; sod: number } | null;
+    /** 快照能證實加總：下載之後沒有漏接的可能，或快照是訂閱接回來之後才讀的 */
+    snapshotSure: boolean;
 }
 
 const OPEN_SOD = 9 * 3600;
 
 /**
  * 分價加總和當日總量核對。
+ * 訂閱中斷過之後，中斷前的累計量與快照只是下限：比加總多就是少了，相等卻不代表完整（兩邊都停在中斷的時候）。
  * 收盤後伺服器給的時間有時是當天凌晨：09:00 以前的快照，總量剛好相符才採用，對不上時不當作少了（可能是昨天的）。
  */
-export function checkTotal({ sum, lastSod, liveTotal, liveSod, snapshot }: TotalSources): TotalCheck {
+export function checkTotal({ sum, lastSod, liveTotal, liveSod, liveSure, snapshot, snapshotSure }: TotalSources): TotalCheck {
     const live = liveTotal !== null && liveTotal > 0 ? liveTotal : null;
     const snap = snapshot && snapshot.total > 0 && (snapshot.sod >= OPEN_SOD || snapshot.total === sum) ? snapshot.total : null;
     const total = Math.max(live ?? 0, snap ?? 0);
     if (total <= 0) return { kind: 'unknown' };
     if (sum < total) return { kind: 'short', diff: total - sum, total };
-    if (sum === total) return { kind: 'match' };
+    if (sum === total) return { kind: (liveSure && live === sum) || (snapshotSure && snap === sum) ? 'match' : 'unknown' };
     // 加總比較多：只有累計量不比最後一筆成交舊時才確定是多算，否則只是總量還沒更新
-    return live !== null && liveSod >= lastSod ? { kind: 'over', diff: sum - live, total: live } : { kind: 'unknown' };
+    return live !== null && liveSure && liveSod >= lastSod ? { kind: 'over', diff: sum - live, total: live } : { kind: 'unknown' };
 }

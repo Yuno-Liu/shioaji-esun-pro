@@ -5,17 +5,19 @@
 // - 每秒最多重繪一次，只重繪這個元件；隱藏時釋放、不重繪。
 // - 加總和當日總量（即時累計量、同一天的快照）核對：少了就寫少幾張並可重新讀取，沒有總量可以核對也直接寫。
 //   快照和即時成交到的時間有先後，差額持續 SHORT_SETTLE_MS 才說少了。
+//   成交訂閱中斷過就不說相符，要等下一筆成交、接回來之後才讀的快照，或重新下載才能證實。
 // - 唯讀：點列沒有作用，不開也不填下單面板。
 
 import { memo, useEffect, useLayoutEffect, useReducer, useRef, useState, type ReactNode } from 'react';
 import { isOldFrame, subscribeFeeds } from '../../lib/book-continuity';
 import { getMarketSnapshot, subscribeMarketSnapshots } from '../../lib/market-snapshot-store';
 import { retainQuote } from '../../lib/quote-ownership';
-import { getQuote } from '../../lib/stream';
+import { getQuote, getStreamStatus, subscribeStatusStore } from '../../lib/stream';
 import { realTrade } from '../../lib/trial-frame';
 import type { ContractInfo } from '../../lib/types/contract';
+import type { Snapshot } from '../../lib/types/market';
 import { nowWallClockUtc } from '../../lib/utils/kbars';
-import { useChartDay } from '../lib/chart-day';
+import { clearChartDay, useChartDay, useChartDayRetry } from '../lib/chart-day';
 import { dateDigits, dateOfWallClock, dayStartUtc, retainVolumeProfile, tickSecondsOfDay, type VolumeProfileHandle } from '../lib/line-flow';
 import { fmtInt, formatNumber, formatToTick } from '../lib/num-format';
 import { headerQuote } from '../lib/quote-display';
@@ -99,11 +101,14 @@ function currentPrice(code: string, contract: ContractInfo, digits: string, last
 
 export function VolumeProfile({ code, contract, active }: { code: string; contract: ContractInfo; active: boolean }) {
     const day = useChartDay(code);
+    const retryDay = useChartDayRetry(code);
     const [, repaint] = useReducer((n: number) => n + 1, 0);
     const handleRef = useRef<VolumeProfileHandle | null>(null);
     // 合約快取更新會換物件參照；只在商品真的改變時重新接上
     const contractRef = useRef(contract);
     contractRef.current = contract;
+    /** 最近一份快照，與收到它時的成交訂閱段落（打開前就有的不知道，記 null） */
+    const readRef = useRef<{ snapshot: Snapshot | undefined; feed: string | null }>({ snapshot: undefined, feed: null });
     /** 剛讀過就按重新讀取：說明還要等多久，時間到自己消失 */
     const [wait, setWait] = useState(0);
     useEffect(() => {
@@ -141,13 +146,20 @@ export function VolumeProfile({ code, contract, active }: { code: string; contra
         });
         handleRef.current = handle;
         status = `${handle.get().status}|${handle.get().busy}`;
-        const offSnapshot = subscribeMarketSnapshots(schedule);
+        readRef.current = { snapshot: getMarketSnapshot(ct), feed: null };
+        const offSnapshot = subscribeMarketSnapshots(() => {
+            const next = getMarketSnapshot(ct);
+            if (next !== readRef.current.snapshot) readRef.current = { snapshot: next, feed: handle.get().feed };
+            schedule();
+        });
         const offFeeds = subscribeFeeds(schedule);
+        const offStatus = subscribeStatusStore(schedule);
         setWait(0);
         repaint();
         return () => {
             offSnapshot();
             offFeeds();
+            offStatus();
             handle.release();
             releaseQuote();
             handleRef.current = null;
@@ -159,27 +171,33 @@ export function VolumeProfile({ code, contract, active }: { code: string; contra
     const digits = day ? dateDigits(day) : '';
     const p = snap?.profile;
     const snapshot = snap ? getMarketSnapshot(contract) : undefined;
+    const connected = getStreamStatus() === 'live';
+    const read = readRef.current;
     const check = snap?.status === 'ready' && p
         ? checkTotal({
             sum: p.total,
             lastSod: p.lastSod,
             liveTotal: snap.liveTotal,
             liveSod: snap.liveSod,
+            liveSure: connected && snap.liveSure,
             snapshot: snapshot?.datetime && dateDigits(snapshot.datetime) === digits ? { total: snapshot.total_volume, sod: tickSecondsOfDay(snapshot.datetime) } : null,
+            snapshotSure: snap.dayDone || (connected && (snap.complete || (read.snapshot === snapshot && read.feed !== null && read.feed === snap.feed))),
         })
         : null;
 
     // 差額持續一段時間才算；第一次確定少了時，離上次下載夠久就自動重抓一次（每次打開最多一次）
     const off = check?.kind === 'short' || check?.kind === 'over';
+    // 一段時間還不能核對：說明並可重新讀取，不自動重抓
+    const unsure = check?.kind === 'unknown' && p !== undefined && p.total > 0;
     const [settled, setSettled] = useState(false);
     useEffect(() => {
-        if (!off) return undefined;
+        if (!off && !unsure) return undefined;
         const timer = setTimeout(() => {
             setSettled(true);
-            handleRef.current?.missing();
+            if (off) handleRef.current?.missing();
         }, SHORT_SETTLE_MS);
         return () => { clearTimeout(timer); setSettled(false); };
-    }, [off]);
+    }, [off, unsure]);
 
     if (!active) return null;
 
@@ -191,6 +209,13 @@ export function VolumeProfile({ code, contract, active }: { code: string; contra
     const wrap = (children: ReactNode) => <div className={styles.root} data-testid='volume-profile'>{children}</div>;
     const waitNote = wait > 0 && <p className={styles.line} role='status' data-testid='volume-profile-wait'>剛才讀過了，請 {Math.ceil(wait / 1000)} 秒後再試</p>;
 
+    if (!day && retryDay) {
+        return wrap(
+            <InlineNote tone='warn' role='status' testId='volume-profile-day-unknown' action={{ label: '重試', onClick: () => { clearChartDay(code); retryDay(); }, testId: 'volume-profile-day-retry' }}>
+                圖表沒有資料，還不知道最近一個交易日是哪一天
+            </InlineNote>,
+        );
+    }
     if (!day || !snap || !p || snap.status === 'loading') return wrap(<Skeleton label='分價載入中…' rows={5} testId='volume-profile-loading' />);
     if (snap.status === 'error') {
         return wrap(
@@ -257,8 +282,11 @@ export function VolumeProfile({ code, contract, active }: { code: string; contra
             {snap.reloadFailed && (
                 <InlineNote tone='warn' role='status' testId='volume-profile-reload-failed'>{snap.quota ?? '重新讀取失敗，以下是之前的資料'}</InlineNote>
             )}
-            {broken && (
-                <InlineNote tone='warn' role='status' testId='volume-profile-broken'>行情剛才中斷過，要等下一筆成交才知道有沒有漏</InlineNote>
+            {broken && check?.kind !== 'match' && (
+                <InlineNote tone='warn' role='status' testId='volume-profile-broken' action={unsure && settled ? action : undefined}>行情剛才中斷過，要等下一筆成交才知道有沒有漏</InlineNote>
+            )}
+            {unsure && settled && !broken && (
+                <InlineNote tone='info' role='status' testId='volume-profile-unsure' action={action}>還不能確認有沒有漏掉成交</InlineNote>
             )}
             {waitNote}
             {rows.length === 0

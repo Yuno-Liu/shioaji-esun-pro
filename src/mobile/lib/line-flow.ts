@@ -25,6 +25,9 @@
 //   時間（到微秒）早於最後一筆歷史的略過；與最後一筆歷史同一時間的，略過與歷史同時間筆數相同的筆數，其餘接上。
 // - 之後以累計量（total_volume）檢查即時成交是否連續：本筆前的累計量 > 上一筆的累計量＝中間漏了（例如離開這檔、
 //   訂閱被釋放）→ 標記過期；有人在看且距上次下載 ≥ FLOW_GAP_REFETCH_MIN_MS 才重抓一次（否則下次 retain 時）。
+// - 下一筆成交還沒來之前（例如收盤後才回來），累計量看不出漏了。分價另外記成交訂閱的段落（lib/book-continuity 的
+//   tradeFeedEpoch）：下載開始之後訂閱中斷過，就不能說資料完整（complete、liveSure），並標記過期、照同一個間隔重抓。
+//   下載開始時當日最後的成交（盤後定價）已經結束，之後不會再有成交，不受中斷影響，也不再重抓。副圖的重抓時機不變。
 //
 // 快取與請求：
 // - 以「代碼＋日期」為鍵存在記憶體（最多 MAX_FLOW_ENTRIES 份，先清沒人在看、最久沒用的）；
@@ -33,6 +36,7 @@
 // - 分價面板另有［重新讀取］：距上次下載 ≥ FLOW_RETRY_MIN_MS 就重抓。
 // - 每日查詢流量用完（#650，回空、沒有錯誤）：當成失敗並附說明（quota），有人在看時流量恢復後重抓一次。
 
+import { subscribeFeeds, tradeFeedEpoch } from '../../lib/book-continuity';
 import { isWarrantContract } from '../../lib/contract-market';
 import { confirmEmpty, isQuotaUsedText, noTimes, onQuotaReset, quotaMessage } from '../../lib/quote-quota';
 import { fetchHistoryTicks } from '../../lib/shioaji';
@@ -56,6 +60,10 @@ const H = 3600;
 export const CONTINUOUS_END_SOD = 13 * H + 25 * 60;
 /** 當日第一筆成交若在 09:00 之後這幾秒內，視為開盤集合競價的撮合，不計入買賣力 */
 export const OPEN_AUCTION_WINDOW_S = 30;
+/** 當日最後的成交（14:30 盤後定價）都進來的時間：這之後才開始的下載不會再漏 */
+export const DAY_DONE_SOD = 14 * H + 35 * 60;
+/** 台灣時間比 UTC 早幾秒 */
+const TW_OFFSET_S = 8 * H;
 
 /**
  * 台股股票＋ETF 才提供（權證、指數、期貨、選擇權、美股不提供）。
@@ -328,6 +336,14 @@ interface Entry {
     lastTotal: number | null;
     /** lastTotal 那一筆的時間（當日秒數） */
     lastTotalSod: number;
+    /** 收到 lastTotal 那一筆時的成交訂閱段落；null＝那時沒有訂閱好 */
+    lastTotalFeed: string | null;
+    /** 成交訂閱目前的段落；lost＝全部斷線後這一檔還沒重新訂閱成功；null＝沒有訂閱 */
+    feed: { all: string; own: string; lost: boolean } | null;
+    /** 從這一段訂閱起沒有漏：下載開始時的段落，或累計量證實過加總的那一段 */
+    sureFeed: string | null;
+    /** 目前的資料是何時開始下載的（只算成功的） */
+    loadedAt: number;
     /** 使用中的畫面；值＝連只影響分價的成交（集合競價、盤後定價）也要通知 */
     subs: Map<() => void, boolean>;
     lastUsed: number;
@@ -359,10 +375,19 @@ export interface VolumeProfileSnapshot {
     /** 即時成交最近一次的當日累計量與它的時間（當日秒數）；還沒收到時 null */
     liveTotal: number | null;
     liveSod: number;
+    /** 累計量是在目前這一段成交訂閱收到的：之後沒有中斷過，它還是現在的總量 */
+    liveSure: boolean;
+    /** 下載開始之後沒有漏接成交的可能（訂閱沒有中斷，或下載時當日已經結束） */
+    complete: boolean;
+    /** 下載時當日已經結束 */
+    dayDone: boolean;
+    /** 目前這一段成交訂閱；沒有訂閱好時 null */
+    feed: string | null;
 }
 
 const entries = new Map<string, Entry>();
 let offTick: (() => void) | null = null;
+let offFeeds: (() => void) | null = null;
 
 const keyOf = (code: string, digits: string) => `${code}|${digits}`;
 
@@ -372,8 +397,40 @@ function notify(e: Entry, profileOnly = false) {
     for (const [fn, all] of [...e.subs]) if (all || !profileOnly) fn();
 }
 
+const feedOf = (e: Entry): string | null => (e.feed && !e.feed.lost ? `${e.feed.all}.${e.feed.own}` : null);
+
+/** 更新這一檔的訂閱段落；回傳有沒有變。全部斷線後登記還在，own 沒變＝還沒接回來（同 lib/price-alert-watch 的 trackFeeds） */
+function trackFeed(e: Entry): boolean {
+    const before = feedOf(e);
+    const [all, own] = (tradeFeedEpoch(e.contract.target_code || e.contract.code) ?? '').split('.');
+    if (all === undefined || own === undefined) e.feed = null;
+    else e.feed = { all, own, lost: e.feed?.own === own && (e.feed.lost || e.feed.all !== all) };
+    return feedOf(e) !== before;
+}
+
+/** 目前的資料下載時，當日最後的成交已經結束 */
+const dayDone = (e: Entry) => e.loadedAt >= (e.dayUtc + DAY_DONE_SOD - TW_OFFSET_S) * 1000;
+const complete = (e: Entry) => dayDone(e) || (feedOf(e) !== null && e.sureFeed === feedOf(e));
+
+/** 這一段訂閱收到的累計量等於加總：到這一筆為止沒有漏 */
+function prove(e: Entry) {
+    const feed = feedOf(e);
+    if (feed === null || e.lastTotalFeed !== feed || e.lastTotal !== e.profile.total) return;
+    e.sureFeed = feed;
+    e.stale = false;
+}
+
+/** 分價開著時成交訂閱中斷過、又接回來：中間可能漏了。只在接回來的那一次處理，不因為別檔的訂閱變動一再重抓 */
+function onFeeds() {
+    for (const e of [...entries.values()]) {
+        if (!trackFeed(e) || feedOf(e) === null || e.status !== 'ready') continue;
+        if (e.sureFeed !== null && !complete(e) && [...e.subs.values()].includes(true)) markStale(e);
+    }
+}
+
 function ensureTickListener() {
     if (offTick) return;
+    offFeeds = subscribeFeeds(onFeeds);
     offTick = onAnyTick(tk => {
         const e = entries.get(keyOf(tk.code, dateDigits(tk.date ?? '')));
         if (!e || !liveTickUsable(tk)) return;
@@ -381,7 +438,10 @@ function ensureTickListener() {
         const total = Number(tk.total_volume);
         if (Number.isFinite(total)) {
             if (e.lastTotal !== null && total - tk.volume > e.lastTotal) markStale(e);
-            if (e.lastTotal === null || total >= e.lastTotal) e.lastTotalSod = tickSecondsOfDay(tk.time);
+            if (e.lastTotal === null || total >= e.lastTotal) {
+                e.lastTotalSod = tickSecondsOfDay(tk.time);
+                e.lastTotalFeed = feedOf(e);
+            }
             e.lastTotal = e.lastTotal === null ? total : Math.max(e.lastTotal, total);
         }
         if (e.pending) {
@@ -390,6 +450,7 @@ function ensureTickListener() {
         }
         if (e.status !== 'ready') return;
         const added = addLiveTick(e.agg, e.profile, e.dayUtc, tk);
+        prove(e);
         if (added.flow || added.profile) notify(e, !added.flow);
     });
 }
@@ -421,6 +482,8 @@ function load(e: Entry) {
     e.fetchedAt = Date.now();
     e.stale = false;
     e.requests += 1;
+    const startedAt = e.fetchedAt;
+    const startFeed = feedOf(e);
     // 第一次下載顯示「讀取中」；重抓（漏量）時保留目前的彙總，換上新的再通知
     if (e.status !== 'ready') {
         e.status = 'loading';
@@ -439,7 +502,10 @@ function load(e: Entry) {
             e.profile = profile;
             e.status = 'ready';
             e.quota = null;
+            e.loadedAt = startedAt;
+            e.sureFeed = startFeed;
             if (pending.overflow) e.stale = true;
+            prove(e);
             notify(e);
         },
         (error: unknown) => {
@@ -474,12 +540,18 @@ function retainEntry(contract: ContractBase, date: string, onChange: () => void,
     if (!e) {
         e = {
             key, contract, date, dayUtc: dayStartUtc(digits), status: 'loading', agg: newFlowAgg(), profile: newVolumeProfile(), version: 0,
-            pending: null, fetchedAt: 0, failedAt: 0, quota: null, stopReset: null, stale: false, lastTotal: null, lastTotalSod: -Infinity, subs: new Map(), lastUsed: now, requests: 0,
+            pending: null, fetchedAt: 0, failedAt: 0, quota: null, stopReset: null, stale: false, lastTotal: null, lastTotalSod: -Infinity,
+            lastTotalFeed: null, feed: null, sureFeed: null, loadedAt: 0, subs: new Map(), lastUsed: now, requests: 0,
         };
+        trackFeed(e);
         entries.set(key, e);
         load(e);
         evict();
-    } else if (!e.pending && ((e.status === 'error' && now - e.failedAt >= FLOW_RETRY_MIN_MS)
+    } else if (all && e.status === 'ready' && !complete(e)) {
+        // 分價：離開期間訂閱中斷過，等不到下一筆成交來發現（收盤後、冷門股）
+        e.stale = true;
+    }
+    if (!e.pending && ((e.status === 'error' && now - e.failedAt >= FLOW_RETRY_MIN_MS)
         || (e.stale && now - e.fetchedAt >= FLOW_GAP_REFETCH_MIN_MS))) {
         load(e);
     }
@@ -526,6 +598,7 @@ export function retainVolumeProfile(contract: ContractBase, date: string, onChan
             status: e.status, profile: e.profile, version: e.version, date: e.date, quota: e.quota,
             busy: e.pending !== null, reloadFailed: e.status === 'ready' && e.pending === null && e.failedAt > 0,
             liveTotal: e.lastTotal, liveSod: e.lastTotalSod,
+            liveSure: feedOf(e) !== null && e.lastTotalFeed === feedOf(e), complete: complete(e), dayDone: dayDone(e), feed: feedOf(e),
         }),
         reload: () => {
             if (e.pending) return 0;
@@ -549,6 +622,8 @@ export function resetLineFlowForTest() {
     entries.clear();
     offTick?.();
     offTick = null;
+    offFeeds?.();
+    offFeeds = null;
 }
 
 /** 牆鐘秒數（當 UTC）→ 'YYYY-MM-DD' */

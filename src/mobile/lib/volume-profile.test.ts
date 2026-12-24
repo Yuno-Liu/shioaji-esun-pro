@@ -76,7 +76,7 @@ describe('標示', () => {
 });
 
 describe('checkTotal', () => {
-    const base = { sum: 100, lastSod: 36_000, liveTotal: null, liveSod: -Infinity, snapshot: null };
+    const base = { sum: 100, lastSod: 36_000, liveTotal: null, liveSod: -Infinity, liveSure: true, snapshot: null, snapshotSure: true };
     it('相符、少了幾張（取較大的總量）', () => {
         expect(checkTotal({ ...base, liveTotal: 100, liveSod: 36_000 })).toEqual({ kind: 'match' });
         expect(checkTotal({ ...base, snapshot: { total: 130, sod: 36_100 } })).toEqual({ kind: 'short', diff: 30, total: 130 });
@@ -87,6 +87,15 @@ describe('checkTotal', () => {
         expect(checkTotal({ ...base, snapshot: { total: 0, sod: 36_100 } }).kind).toBe('unknown');
         expect(checkTotal({ ...base, snapshot: { total: 80, sod: 35_000 } }).kind).toBe('unknown');
         expect(checkTotal({ ...base, liveTotal: 80, liveSod: 35_000 }).kind).toBe('unknown');
+    });
+    it('訂閱中斷過：中斷前的總量相等不算相符，比較多仍然是少了；接回來之後的另一個來源可以證實', () => {
+        const old = { ...base, liveTotal: 100, liveSod: 36_000, liveSure: false, snapshotSure: false };
+        expect(checkTotal(old).kind).toBe('unknown');
+        expect(checkTotal({ ...old, snapshot: { total: 100, sod: 36_000 } }).kind).toBe('unknown');
+        expect(checkTotal({ ...old, snapshot: { total: 100, sod: 36_000 }, snapshotSure: true }).kind).toBe('match');
+        expect(checkTotal({ ...old, liveSure: true }).kind).toBe('match');
+        expect(checkTotal({ ...old, liveTotal: 130 })).toEqual({ kind: 'short', diff: 30, total: 130 });
+        expect(checkTotal({ ...old, liveTotal: 90 }).kind).toBe('unknown');
     });
     it('累計量不比最後一筆舊、加總卻比較多：多算了', () => {
         expect(checkTotal({ ...base, liveTotal: 90, liveSod: 36_000 })).toEqual({ kind: 'over', diff: 10, total: 90 });

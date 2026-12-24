@@ -16,6 +16,7 @@ vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.listeners.add(fn); return () => { m.listeners.delete(fn); }; },
 }));
 
+import { noteAllFeedsBroken, noteFeedReplayed, setQuoteFeed } from '../../lib/book-continuity';
 import {
     addFlowTick,
     aggregateHistory,
@@ -350,7 +351,10 @@ describe('分價（VolumeProfile）', () => {
     });
 });
 
+const feed = (state: 'opening' | 'open' | 'closed', code = '2330') => setQuoteFeed({ code } as never, 'Tick', false, state);
+
 describe('分價與走勢副圖共用一次下載', () => {
+    beforeEach(() => feed('open'));
     let now = Date.UTC(2026, 10, 5, 2, 0, 0);
     beforeEach(() => {
         resetLineFlowForTest();
@@ -421,6 +425,62 @@ describe('分價與走勢副圖共用一次下載', () => {
         await flush();
         expect(h.get().reloadFailed).toBe(false);
         expect(m.fetch).toHaveBeenCalledTimes(3);
+    });
+
+    it('離開期間訂閱中斷過：分價再開時重抓一次；副圖自己再開照舊不重抓；當日結束後才下載的不再重抓', async () => {
+        const day = '2026-11-05';
+        const h = retainVolumeProfile(contract, day, () => undefined);
+        await flush();
+        expect(h.get()).toMatchObject({ complete: true, dayDone: false });
+        h.release();
+        feed('closed');
+        now = Date.UTC(2026, 10, 5, 12, 0, 0); // 台北 20:00
+        feed('open');
+        retainLineFlow(contract, day, () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        const again = retainVolumeProfile(contract, day, () => undefined);
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        expect(again.get().complete).toBe(false); // 換上新的之前，手上的不算完整
+        await flush();
+        expect(again.get()).toMatchObject({ complete: true, dayDone: true });
+        again.release();
+        feed('closed');
+        now += 600_000;
+        retainVolumeProfile(contract, day, () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('開著時斷線：還沒重新訂閱成功前不算接回來也不重抓；接回來時距上次下載夠久才重抓一次，別檔的訂閱變動不觸發', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        await flush();
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        noteAllFeedsBroken();
+        expect(h.get()).toMatchObject({ complete: false, feed: null });
+        expect(m.fetch).toHaveBeenCalledTimes(1);
+        m.fetch.mockRejectedValue(new Error('timeout'));
+        noteFeedReplayed({ code: '2330', quote_type: 'Tick' });
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        await flush();
+        expect(h.get()).toMatchObject({ complete: false, reloadFailed: true });
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        feed('open', '2317');
+        expect(m.fetch).toHaveBeenCalledTimes(2);
+        h.release();
+    });
+
+    it('中斷後下一筆成交的累計量等於加總：證實沒有漏，不用重抓', async () => {
+        const h = retainVolumeProfile(contract, '2026-11-05', () => undefined);
+        await flush();
+        emit(live('09:59:00', 100, 1, 1, 16));
+        feed('closed');
+        feed('open');
+        expect(h.get()).toMatchObject({ liveTotal: 16, liveSure: false, complete: false });
+        emit(live('10:00:30', 100, 2, 1, 18));
+        expect(h.get()).toMatchObject({ liveTotal: 18, liveSure: true, complete: true, profile: { total: 18 } });
+        h.release();
+        now += FLOW_GAP_REFETCH_MIN_MS;
+        retainVolumeProfile(contract, '2026-11-05', () => undefined).release();
+        expect(m.fetch).toHaveBeenCalledTimes(1);
     });
 
     it('總量對不上：距上次下載夠久才馬上重抓，否則下次開啟時', async () => {
