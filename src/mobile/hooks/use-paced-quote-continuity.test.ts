@@ -73,7 +73,8 @@ it('離開交易頁後只剩成交：19 分鐘後回來，成交比五檔還舊�
     page();
     await wait(own.RELEASE_GRACE_MS);
     expect(m.unsubscribe).toHaveBeenCalledExactlyOnceWith(STOCK, 'BidAsk');
-    await wait(19 * 60_000);
+    for (let i = 0; i < 19 * 4; i++) { send('heartbeat', {}); await wait(15_000); }
+    expect([stream.getStreamStatus(), stream.streamConnectionEpoch()]).toEqual(['live', 1]); // 連線沒斷，只有五檔退訂
     const again = view();
     expect([again.bid(), again.old()]).toEqual([undefined, '99']); // 重新訂閱之前就不給
     own.retainContractQuotes(STOCK);
