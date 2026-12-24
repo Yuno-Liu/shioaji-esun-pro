@@ -276,6 +276,27 @@ describe('2 庫存讀取很慢', () => {
         expect(placed()).toEqual([]);
     });
 
+    it('漏接回報、只有券商對帳看得到的賣單：照樣算進去', async () => {
+        await start();
+        await rig.arm(input({ quantity: 5 }));
+        await rig.trade('2330', 1_000);
+        await run(5_000);
+        // sidecar 的快取沒有這筆，向券商更新才看得到
+        const before = structuredClone(rig.sidecar.trades);
+        rig.sidecar.trades.push(manualSell(5));
+        rig.sidecar.cachedTrades = before;
+        rig.sidecar.listAtStart = false;
+        rig.sidecar.delay = (path, body) => {
+            const ms = path === POSITIONS ? 200 : body.refresh === true ? 600 : 0;
+            return ms ? new Promise(r => { rig.clock.after(ms, () => { if (body.refresh === true) rig.sidecar.cachedTrades = null; r(); }); }) : undefined;
+        };
+        void rig.engine['readOrders'](true);
+        await rig.clock.advance(500);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(5_000);
+        expect(placed()).toEqual([]);
+    });
+
     it('回報後的清單剛讀失敗：送出前照樣重讀', async () => {
         await start();
         await rig.arm(input({ quantity: 5 }));

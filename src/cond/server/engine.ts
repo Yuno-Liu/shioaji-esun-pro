@@ -461,9 +461,14 @@ export class Engine {
         }
         const last = this.lastOrders;
         const newer = last?.instanceId === instanceId && last.startedAt > startedAt ? last : null;
-        if (!newer) this.lastOrders = { instanceId, startedAt, rows };
+        if (newer) {
+            // 只有向券商更新的那份看得到的委託也要算：較晚的那份可能來自 sidecar 還沒更新的快取
+            const idOf = ({ accountKey, code, side, ref }: OrderRow) => [accountKey, code, side, ref.orderDate, ref.ordno ?? ref.seqno ?? ref.tradeId ?? ''].join('|');
+            const known = new Set(newer.rows.map(idOf));
+            newer.rows = [...newer.rows, ...rows.filter(r => !known.has(idOf(r)))];
+        } else this.lastOrders = { instanceId, startedAt, rows };
         if (keys.length) this.host.step({ type: 'orderList', now, instanceId, refreshed: refresh, rows });
-        // 向券商更新的那次可能很久才回：對帳仍要用它，但目前的委託以較晚開始的那份為準
+        // 向券商更新的那次可能很久才回：對帳仍要用它，但同一筆委託以較晚開始的那份為準
         if (newer) this.host.step({ type: 'orderList', now, instanceId, refreshed: false, rows: newer.rows });
         return newer?.rows ?? rows;
     }
