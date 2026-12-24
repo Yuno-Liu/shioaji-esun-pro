@@ -829,7 +829,7 @@ export const summaryRow = style({
 
 export const summaryText = style({ flex: '1 1 auto', minWidth: 0 });
 
-/** 持倉列右側的平倉鍵；多筆時換行 */
+/** 持倉列右側的平倉鍵；多筆時換行、帳戶與數量也可以換行 */
 export const summaryActions = style({
     display: 'flex',
     flexWrap: 'wrap',
@@ -838,6 +838,12 @@ export const summaryActions = style({
     marginLeft: SPACE.s2,
     minWidth: 0,
 });
+
+/** 只有一個平倉鍵：不縮，擠的時候讓左邊的文字換行 */
+export const summaryActionsOne = style([summaryActions, { flexShrink: 0 }]);
+
+/** 「平倉」兩個字不拆成兩行 */
+export const summaryActionWord = style({ whiteSpace: 'nowrap' });
 
 export const summaryMuted = style({
     color: vars.color.mutedForeground,

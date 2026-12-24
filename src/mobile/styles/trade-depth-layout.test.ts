@@ -83,6 +83,12 @@ describe('「五檔｜明細｜公司」＋整股／盤中零股同列', () => {
         expect(available(360, 1.3)).toBeGreaterThanOrEqual(tabsBasis);
     });
 
+    it('持倉列的「平倉」：只有一個鍵時不縮，兩個字不拆成兩行；多個鍵時可以換行', () => {
+        expect(styleBlock('summaryActionsOne')).toMatch(/style\(\[summaryActions, \{ flexShrink: 0 \}\]\)/);
+        expect(styleBlock('summaryActionWord')).toMatch(/whiteSpace:\s*'nowrap'/);
+        expect(styleBlock('summaryActions')).toMatch(/flexWrap:\s*'wrap'/);
+    });
+
     it('舊的五檔區塊內工具列樣式已移除', () => {
         expect(source).not.toMatch(/ladderToolbar/);
     });

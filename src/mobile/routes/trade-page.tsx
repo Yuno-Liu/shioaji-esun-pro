@@ -600,9 +600,9 @@ function TradePositionSummary({ orderable, sym, isStock }: { orderable: string; 
     const [closeKey, setCloseKey] = useState<string | null>(null);
     const closeSheet = () => setCloseKey(null);
     /** 這一列底下的持倉：多筆（不同帳戶或分成多列）時按鈕寫出帳戶與數量 */
-    const closeButtons = (label: string) => {
+    const closeActions = (label: string) => {
         const rows = positions.filter(p => isSummaryPosition(p, orderable, sym) && summaryLabelOf(p, isStock) === label);
-        return rows.map(p => {
+        const buttons = rows.map(p => {
             const which = rows.length > 1 ? ` ${p.account ? mobileAccountLabel(p.account, priv) : '帳戶不明'} ${maskMoney(positionQtyText(p), privMoney)}` : '';
             return (
                 <button
@@ -613,10 +613,11 @@ function TradePositionSummary({ orderable, sym, isStock }: { orderable: string; 
                     onClick={() => setCloseKey(positionKey(p))}
                     data-testid='trade-position-close'
                 >
-                    平倉{which}
+                    <span className={styles.summaryActionWord}>平倉</span>{which}
                 </button>
             );
         });
+        return <span className={rows.length > 1 ? styles.summaryActions : styles.summaryActionsOne}>{buttons}</span>;
     };
     return (
         <div className={styles.summaryWrap}>
@@ -631,7 +632,7 @@ function TradePositionSummary({ orderable, sym, isStock }: { orderable: string; 
                                     {maskMoney(`${s.pnl > 0 ? '+' : ''}${fmtInt(Math.round(s.pnl))}`, privMoney)}
                                 </span>
                             </span>
-                            <span className={styles.summaryActions}>{closeButtons(s.label)}</span>
+                            {closeActions(s.label)}
                         </span>
                     ))}
                 {/* 外層承接卡片髮絲線，連結的 ::after 只當按壓層（見 trade.css.ts workingLinkRow） */}

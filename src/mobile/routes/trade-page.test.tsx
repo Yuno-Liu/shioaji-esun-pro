@@ -398,6 +398,9 @@ describe('TradePage', () => {
     it('持倉列的「平倉」：按了才載入面板並帶入那一筆持倉；只開面板，不送出', async () => {
         await render();
         expect(m.closeLoad).not.toHaveBeenCalled();
+        // 只有一個鍵：容器不縮、「平倉」不拆行
+        expect(byId('trade-position-close').parent!.props.className).toBe(tradeStyles.summaryActionsOne);
+        expect(view!.root.findAll(n => n.type === 'span' && n.props.className === tradeStyles.summaryActionWord).map(text)).toEqual(['平倉']);
         await act(async () => { byId('trade-position-close').props.onClick(); });
         expect(m.closeLoad).toHaveBeenCalledOnce();
         expect(m.closeProps.at(-1)!.position).toMatchObject({ code: '2330', quantity: 3000 });
@@ -415,6 +418,7 @@ describe('TradePage', () => {
         await render();
         const closes = () => view!.root.findAllByProps({ 'data-testid': 'trade-position-close' });
         expect(closes().map(text)).toEqual([expect.stringMatching(/^平倉 .*1111.*3張$/), expect.stringMatching(/^平倉 .*2222.*1張$/)]);
+        expect(closes()[0]!.parent!.props.className).toBe(tradeStyles.summaryActions);
         await act(async () => { closes()[1]!.props.onClick(); });
         expect(m.closeProps.at(-1)!.position).toMatchObject({ quantity: 1000 });
         m.usePrivacyMoney.mockReturnValue(true);
