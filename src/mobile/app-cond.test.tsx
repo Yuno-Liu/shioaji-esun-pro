@@ -7,7 +7,7 @@ const m = vi.hoisted(() => ({ watch: vi.fn(), wizardLoads: 0, absent: false }));
 
 vi.mock('../lib/stream', () => ({ ensureStream: () => undefined }));
 const TRADING = vi.hoisted(() => ({ trades: [] as object[], queries: { orders: { updatedAt: 1, error: null, needsReconcile: false, reasons: [] } } }));
-vi.mock('../lib/trading-state', () => ({ useTradingState: () => TRADING, reconcileOrdersOnce: vi.fn(), canReleaseOrder: () => false, RECONCILE_REASON_LABELS: {} }));
+vi.mock('../lib/trading-state', () => ({ useTradingState: () => TRADING, getTradingState: () => TRADING, subscribeTradingState: () => () => undefined, reconcileOrdersOnce: vi.fn(), canReleaseOrder: () => false, RECONCILE_REASON_LABELS: {} }));
 vi.mock('../lib/trade', () => ({ notify: vi.fn(), cancelAllOrders: vi.fn() }));
 vi.mock('../lib/shioaji', () => ({ cancelOrders: vi.fn() }));
 vi.mock('../hooks/use-stream', () => ({ useTradingLive: () => true, useQuote: () => undefined }));

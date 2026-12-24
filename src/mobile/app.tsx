@@ -9,7 +9,6 @@
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type RefObject } from 'react';
 import { Activity, Briefcase, ChartCandlestick, ClipboardList, Star, UserRound, type LucideIcon } from 'lucide-react';
-import { useTradingState } from '../lib/trading-state';
 import { ensureStream } from '../lib/stream';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
@@ -22,6 +21,7 @@ import { useFillSound } from './hooks/use-fill-sound';
 import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
 import { useRiskPnlFeed } from './hooks/use-risk-pnl-feed';
+import { useTradingValue } from './hooks/use-trading-value';
 import { useWakeLock } from './hooks/use-wake-lock';
 import { loadCondWatch, loadCondWizardSheet, loadHoldingsList, loadNoticeCenterSheet, loadRankingList, loadSearchSheet, loadWatchListSheet, loadWatchSparkline } from './lib/deferred-modules';
 import { formatRoute, isCanonicalHash, lastMarketSegment, navigate, parseHash, useHashRoute, type MobileRoute, type MobileTab } from './lib/hash-router';
@@ -226,11 +226,11 @@ function scrollToTop(target: HTMLElement | null): void {
 }
 
 function TabBar({ active, currentCode, onReselect }: { active: MobileTab; currentCode: string | null; onReselect: () => void }) {
-    const trading = useTradingState();
-    const working = countWorkingOrders(trading.trades);
+    // 只看這兩個值：持倉隨成交重估時不重繪分頁列
+    const working = useTradingValue(s => countWorkingOrders(s.trades));
     const { attention } = useCondLink();
     // queries 可能尚未提供（測試替身）：當作不需對帳
-    const reconcilePending = !!trading.queries?.orders?.needsReconcile;
+    const reconcilePending = useTradingValue(s => !!s.queries?.orders?.needsReconcile);
     return (
         <nav className={layout.tabBar} aria-label='主要分頁' data-testid='mobile-tab-bar'>
             {TAB_ORDER.map(tab => {
@@ -367,7 +367,7 @@ export function MobileShell() {
             <SheetRootContext.Provider value={sheetRootValue}>
                 <ShellSlotsContext.Provider value={slotsValue}>
                     <div ref={shellRef} className={layout.shell} data-testid='mobile-shell' data-sheet-open={sheetOpen ? 'true' : 'false'}>
-                        {/* 交易狀態訂閱只放在葉節點（本元件與 TabBar），lib 的 start 由它們的 effect 觸發 */}
+                        {/* 交易狀態訂閱只放在葉節點（本元件與 TabBar）；lib 的 start 由本元件的 effect 觸發，必須一直掛著 */}
                         <RiskPnlFeed />
                         <CondWatch />
                         <div className={layout.statusWrap} {...background}>
