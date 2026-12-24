@@ -466,8 +466,8 @@ function scheduleRetry(e: Entry): void {
         });
         return;
     }
+    // 時間到重新排隊時，enqueue 會連同等待恢復的一起取消；這裡不清 cancelRetry，否則那一個就取消不掉
     const timer = setTimeout(() => {
-        e.cancelRetry = null;
         if (e.holders > 0 && entries.get(e.key) === e && isDue(e, Date.now(), wallNow(e.kind))) enqueue(e);
     }, Math.max(0, e.retryAt - Date.now()));
     const query = { contract: e.contract, start: wallDate(e.target.start), end: wallDate(e.target.end), revision: e.revision };

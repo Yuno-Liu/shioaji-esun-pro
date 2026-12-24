@@ -671,6 +671,40 @@ describe('券商斷線恢復後補查', () => {
         expect(asked()).toEqual(['B1', 'B2', '2330']);
     });
 
+    it('恢復後又失敗，15 分鐘後讀到了：不再問伺服器狀態', async () => {
+        m.fetchKbars.mockRejectedValue(LOST);
+        show('C1');
+        await wait(SPARK_RETRY_MS / 2);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(2);
+        m.fetchKbars.mockReset().mockResolvedValue(bars());
+        await wait(SPARK_RETRY_MS / 2 + 2 * RECOVERY_POLL_MS);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(1);
+        expect(getSparklinePoints('C1')).toHaveLength(5);
+        const health = m.health.mock.calls.length;
+        await wait(6 * RECOVERY_POLL_MS);
+        expect(m.health).toHaveBeenCalledTimes(health);
+    });
+
+    it('斷線超過兩次重試間隔：恢復時每列只排一次，離開畫面後就不送出', async () => {
+        m.health.mockResolvedValue(DOWN);
+        m.fetchKbars.mockRejectedValue(LOST);
+        const off = show('C2');
+        show('C3');
+        await wait(2 * SPARK_RETRY_MS + 2 * RECOVERY_POLL_MS);
+        expect(m.fetchKbars).toHaveBeenCalledTimes(6); // 兩列各三次
+        // 兩個慢的占住佇列
+        m.fetchKbars.mockReset().mockImplementation((c: { code: string }) => (c.code.startsWith('B') ? new Promise(resolve => setTimeout(() => resolve(bars()), 60_000)) : Promise.resolve(bars())));
+        show('B1');
+        show('B2');
+        m.health.mockResolvedValue(UP);
+        await wait(3 * RECOVERY_POLL_MS);
+        expect(sparklineQueueForTest()).toEqual({ queued: 2, inflight: 2 });
+        off();
+        expect(sparklineQueueForTest()).toEqual({ queued: 1, inflight: 2 });
+        await wait(60_000);
+        expect(asked()).toEqual(['B1', 'B2', 'C3']);
+    });
+
     it('伺服器正常時的失敗（逾時）：照舊等 SPARK_RETRY_MS，伺服器狀態只問一次', async () => {
         m.fetchKbars.mockRejectedValue(new Error('timeout'));
         show('2330');
