@@ -859,7 +859,7 @@ GroupedSection：持倉：現股 3 張 · 均價 1,052.5 · +97,500 ／ 未成�
   - 零股五檔點價仍開零股下單面板（帶 `lot: 'IntradayOdd'`）。
 - 字級「大」時五檔表頭縮寫（收尾）：量欄同時渲染完整與縮寫兩個 span。縮寫 aria-hidden；字級大時完整標籤以 clip 視覺隱藏（不用 display:none）。交易頁與下單面板內嵌五檔共用。靜態檢查在 `styles/trade-depth-layout.test.ts`。
 - 選價列出現時（非全螢幕）以沒有 transform 的外層 `scrollIntoView({ block: 'nearest' })`，靠 main 的 `scroll-padding-bottom` 停在交易鍵列與分頁列之上（第二階段後修正：小螢幕或開副圖時原本會落在底部 chrome 後面）；減少動態時不平滑。
-- 持倉摘要每筆持倉右側有「平倉」（`trade-position-close`，44px）：開持倉頁同一個平倉面板，第一次按才載入（`load-position-close-sheet.ts`）。同一列有多筆持倉時各一個，寫出帳戶與數量。
+- 持倉摘要每筆持倉右側有「平倉」（`trade-position-close`，44px）：開持倉頁同一個平倉面板，第一次按才載入（`load-position-close-sheet.ts`）。同一列有多筆持倉時各一個，寫出帳戶與數量。只有一個鍵時不縮、由左邊的文字換行；「平倉」兩個字不拆成兩行。
 - 持倉摘要卡的「未成交：N 筆 ›」連結外包一層 `workingLinkRow`（第二階段後修正）：GroupedSection 的列間髮絲線（`card > * + *::after`）與連結 pressableRow 的按壓層原本共用同一個 `::after`，兩者都失效；現在髮絲線落在外層，`::after` 只當按壓層。
 - 精簡標頭顯示期間，main 的 `scroll-padding-top` 設為 `SIZE.compactBarH`，隱藏或卸載時移除（第二階段後修正）。原因：遮擋檢查發現 scrollIntoView 或焦點移動會把週期列停在精簡標頭後面。
 - **快速切換商品**（使用者需求：「股票代號及名稱那邊可以增加快速搜尋（支持模糊查詢）讓使用者可以快速切換股票」）：
@@ -1114,7 +1114,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - Segmented toggle［全部｜股票｜期貨｜選擇權］；PopUpButton 帳戶、排序；對帳／ResumeGateNote 用 InlineNote。
 - 依帳戶分組：footnote 組標頭（沿用文字）＋GroupedSection；每筆：代碼名稱、條件小膠囊、「多／空 N 張」（實心＋inkStrong）、損益 numMd；第二行均價、現價、報酬率 numSm；股票第三行昨餘、成本、市值（testid 沿用）；損益條改 `transform: scaleX(r)`（中線為 0 往兩側）；動作列［平倉］（**中性外框樣式**，避免與新單買賣鍵混淆）［加碼］［看圖 ›］與玉山「庫存明細」（立即展開＋150ms 淡入）。
 - 平倉流程不變（說明面板 → lib 確認面板 → 滑動確認）；加碼跨帳戶先開切換說明面板（沿用）。
-- 平倉面板（`components/position-close-sheet.tsx`，2026-12-24）由上而下：持倉與路由、［市價｜限價］、數量（可平倉數量、單位、Stepper、［全部］［一半］）、限價欄與快捷價（只在限價時）、將送出的內容、行為說明、取消／繼續。數量屬於確認步驟，不遮蔽。規則見規格 §6.6。
+- 平倉面板（`components/position-close-sheet.tsx`，2026-12-24）由上而下：持倉與路由、［市價｜限價］、數量（可平倉數量、單位、Stepper、［全部］［一半］）、限價欄與快捷價（只在限價時）、將送出的內容、行為說明、取消／繼續。數量屬於確認步驟，不遮蔽；滿一張時寫「2張（2,000 股）」，確認面板的股數平倉寫「2,000 股（2張）」。規則見規格 §6.6。
 - 今日損益（估）：摘要卡在累計損益下方多一行（`position-day-total`）與說明（`position-day-note`）；詳細列多一格（`position-day`），算不出來時「—」加原因（`position-day-reason`）。期權詳細列另有「到期」（`position-expiry`）。精簡列不顯示這兩項，點開才看得到。
 - 權證持倉（2026-11 上游同步後）：
   - 權證與股票走同一條下單路徑（lib `contractMarket`），可在持倉頁平倉。
@@ -1169,7 +1169,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
   - 警語：市價 IOC 可能以不利價格成交、未成交部分自動取消；非交易時段送出會被券商拒絕。含正式環境帳戶時另有強警示（danger）。
   - 滑塊「滑動送出 N 筆」：任一組環境未確認、單筆平倉或另一個批次進行中、下單面板／委託操作面板／確認進行中、閘門不允許時停用並顯示原因；清單、各組環境、停用原因改變時歸零（拖曳中也中止）。
 - 送出（`lib/batch-exit.ts` 的 `runBatchExit`）：滑動一次後依序逐筆送出，筆與筆之間至少 300ms。
-  - 每筆送出前以最新持倉重新驗證（同一持倉、數量、方向，`closePlanFor` 重算後相同），不同就「略過（持倉已變動）」並繼續。
+  - 每筆送出前以最新持倉重新驗證（同一持倉、數量、方向，`closePlanFor` 重算後相同），不同就「略過（持倉已變動）」並繼續。送出當下場上同方向的委託已佔用、剩下的不夠時，該筆「未送出」並繼續（2026-12-24）。
   - 閘門（`batchGateProblem`）不允許就停止其餘：手動下單確認設定仍開啟、畫面在前景、與滑動時同一次前景（resumeSeq 沒變）、連線、ResumeGate 允許新單。
   - 每筆仍經 `executeClose`（`placeStockExitByShares`／`placeQuickOrder`，beforeSend＝`closeBeforeSend`）與 lib 的 `requestOrderConfirm`；確認由 `lib/batch-exit-auth` 逐欄比對後自動核准，不顯示確認面板（§10 S10）。
   - 結果：成功＝已送出；確認被拒（內容或環境不符、非預期的確認、等待伺服器模式逾時）＝這筆未送出並中止其餘；未送出（券商拒絕等 mutationNotStarted）＝記錄原因，閘門仍允許就繼續；結果未知＝通知、對帳並停止，不重送（S8）。整張已送出而零股腳失敗時一律算結果未知，不會報成未送出。
