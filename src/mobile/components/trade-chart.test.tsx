@@ -149,6 +149,7 @@ import { reloadChartIntervalPrefsForTest, setChartBucketAnchor } from '../../lib
 import type { ChartPeriod } from '../lib/chart-ranges';
 import { resetChartLogScaleForTest, setChartLogScale } from '../lib/chart-log-scale';
 import { getLimitRange, resetLimitRangeForTest, setLimitRange } from '../lib/chart-limit-range';
+import { getChartDay } from '../lib/chart-day';
 import { resetLineFlowForTest } from '../lib/line-flow';
 import { resetLineIndicatorSettingsForTest, setLineIndicatorSettings } from '../lib/line-indicators';
 import { getMobileDeviceSettings, MOBILE_DEVICE_SETTINGS_KEY, resetMobileDeviceSettingsForTest, setMobileDeviceSettings } from '../lib/mobile-device-settings';
@@ -279,6 +280,37 @@ async function emit(over: Record<string, unknown>) {
     });
     await tick(150);
 }
+
+describe('交出圖表顯示的交易日（分價用同一天）', () => {
+    it.each(['line', '5m', '1D'] as const)('%s：最近一個有資料的交易日；下一個交易日的成交進來後跟著換；卸載後清掉', async period => {
+        expect(getChartDay('2330')).toBeNull();
+        await render([], period);
+        expect(getChartDay('2330')).toBe('2026-11-05');
+        expect(getChartDay('2317')).toBeNull();
+        if (period === 'line') m.fetchChartHistory.mockResolvedValue({ ...KBARS, datetime: ['2026-11-06 09:01:00', '2026-11-06 09:02:00'] });
+        await emit({ date: '2026-11-06', time: '09:02:30', close: '1080', volume: 1, total_volume: 31 });
+        await tick(200);
+        expect(getChartDay('2330')).toBe('2026-11-06');
+        await unmount();
+        expect(getChartDay('2330')).toBeNull();
+    });
+
+    it('歷史讀取失敗：目前（或即將開始）的時段；指數、權證不交出', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 10, 5, 23, 0, 0)); // 台北 11/6 07:00
+        m.fetchChartHistory.mockRejectedValue(new Error('timeout'));
+        await render([], 'line');
+        expect(getChartDay('2330')).toBe('2026-11-06');
+        await unmount();
+        m.fetchChartHistory.mockResolvedValue(KBARS);
+        for (const over of [{ code: 'IX0001', security_type: 'IND' }, { code: '030392', security_type: 'WRT' }]) {
+            const c = { ...contract, ...over } as ContractInfo;
+            await act(async () => { view = create(createElement(TradeChart, { code: c.code, contract: c, period: 'line', lines: [] }), { createNodeMock: nodeMock }); });
+            await tick(50);
+            expect(getChartDay(c.code)).toBeNull();
+            await unmount();
+        }
+    });
+});
 
 describe('我的成交標記', () => {
     const last = () => m.fillProps.at(-1)! as { market: string; minutes: number; bars: { get(): { bars: { time: number }[]; version: number } } };

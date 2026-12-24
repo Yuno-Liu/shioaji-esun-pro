@@ -135,6 +135,7 @@ import {
     type MobileIndicator,
     type MobileIndicatorSettings,
 } from '../lib/mobile-indicators';
+import { clearChartDay, setChartDay } from '../lib/chart-day';
 import { buyRatio, dateOfWallClock, flowView, lineFlowSupported, retainLineFlow, type FlowStatus, type FlowView, type LineFlowSnapshot } from '../lib/line-flow';
 import { thresholdIndex, thresholdLabel, useLineIndicatorSettings, type LineIndicatorSettings } from '../lib/line-indicators';
 import { useMobileDeviceSettings } from '../lib/mobile-device-settings';
@@ -404,6 +405,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
     const lineSettingsRef = useRef<LineIndicatorSettings>(lineSettings);
     lineSettingsRef.current = lineSettings;
     const lineSettingsKey = `${lineSettings.flow}|${lineSettings.bigSmall}|${lineSettings.threshold}`;
+    useEffect(() => () => clearChartDay(code), [code]);
     /** 走勢副圖設定改變：在既有圖表上增減副圖、換門檻（不重建圖表） */
     const flowRebuildRef = useRef<() => void>(() => undefined);
     /** 市場轉接（台股原本的函式；美股見 lib/chart-market.ts） */
@@ -1291,6 +1293,16 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             if (!mk.us) setChartWindow(old => (old?.start === next?.start && old?.end === next?.end ? old : next));
         };
         noteWindow();
+        /** 圖上最新的交易日（「分價」用同一天）：走勢＝目前時段，K 線＝最後一根；沒有資料時＝目前時段 */
+        let dayShown: string | null = null;
+        const noteDay = () => {
+            if (!lineFlowSupported(ct)) return;
+            const time = (isLine ? win?.start : bars[bars.length - 1]?.time) ?? sessionWindowFor(mk.kind, mk.now()).start;
+            const day = dateOfWallClock(time);
+            if (day === dayShown) return;
+            dayShown = day;
+            setChartDay(code, day);
+        };
         /** 走勢：可見範圍＝整個時段（含右側未到的空白） */
         const fitSession = () => {
             if (axisStart === null) return;
@@ -1452,6 +1464,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             cumV = sumVolume();
             dirtyFrom = -1;
             loaded = true;
+            noteDay();
             applySessionAxis();
             syncUsBase();
             const keep = !isLine && range !== null && live.length > 0;
@@ -1518,6 +1531,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
                         // 走勢載入失敗時仍以目前時段接即時成交
                         if (isLine && !win) win = sessionWindowFor(mk.kind, mk.now());
                         noteWindow();
+                        noteDay();
                         applySessionAxis();
                         syncUsBase();
                         fitSession();
@@ -1605,6 +1619,7 @@ export function TradeChart({ code, contract: listed, period, lines: givenLines, 
             const px = volumeOnly ? last!.close : price;
             if (!last || time > last.time) {
                 bars.push({ time, open: px, high: px, low: px, close: px, volume });
+                noteDay();
                 if (last && volume > own) backfill.set(time, volume - own);
                 if (volumeOnly) unpriced.add(bars[bars.length - 1]!);
                 if (dirtyFrom < 0) dirtyFrom = bars.length - 1;
