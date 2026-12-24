@@ -4,15 +4,18 @@
 // 獨立成葉節點：損益隨行情變動時只重繪這一塊，不重繪上面的輸入欄。
 
 import { useSyncExternalStore } from 'react';
+import { useAccounts } from '../../../lib/account-store';
 import { maskMoney, usePrivacyMoney } from '../../../lib/privacy';
 import { dailyLossLimitReached, getDailyPnl, getDailyPnlKnown, subscribeRiskSettings, useRiskSettings } from '../../../lib/risk';
 import { fmtSigned } from '../../../lib/utils/format';
+import { useTradingValue } from '../../hooks/use-trading-value';
 import { fmtInt } from '../../lib/num-format';
 import * as styles from '../../styles/account.css';
 
 export const RISK_LOSS_TEXT = {
     unread: '尚未讀取',
-    partial: '期貨帳務還沒讀到，這個數字可能不完整。',
+    partial: (positions: boolean, futures: boolean) =>
+        `${[positions ? '' : '持倉', futures ? '' : '期貨帳務'].filter(Boolean).join('和')}還沒讀到，這個數字可能不完整。`,
     off: '沒有啟用上限',
     reached: '已達上限，新倉封鎖中（平倉照常）',
     counted: '計入：全部持倉從買進到現在的未實現損益（券商數字，不只今天的漲跌），加目前選取期貨帳戶的「期貨平倉損益」。',
@@ -22,7 +25,13 @@ export const RISK_LOSS_TEXT = {
 export function RiskLossNow() {
     const risk = useRiskSettings();
     const pnl = useSyncExternalStore(subscribeRiskSettings, () => Math.round(getDailyPnl()));
-    const known = useSyncExternalStore(subscribeRiskSettings, getDailyPnlKnown);
+    const reported = useSyncExternalStore(subscribeRiskSettings, getDailyPnlKnown);
+    // lib 要持倉和期貨保證金都讀到才算完整；沒有可用的期貨帳戶就沒有保證金可讀，讀到持倉就是完整的
+    const { selectedFutures, loaded, loadError } = useAccounts();
+    const positionsRead = useTradingValue(s => s.queries.positions.updatedAt !== null);
+    const marginRead = useTradingValue(s => s.margin !== undefined);
+    const noFutures = loaded && !loadError && !selectedFutures;
+    const known = reported || (positionsRead && noFutures);
     const reached = useSyncExternalStore(subscribeRiskSettings, dailyLossLimitReached);
     const priv = usePrivacyMoney();
     // 還沒讀完時的 0 不是損益；不是 0 就是已經讀到的部分，上限也用它判斷，所以照實顯示並註明
@@ -41,7 +50,7 @@ export function RiskLossNow() {
                 <span data-testid='risk-loss-now'>{unread ? RISK_LOSS_TEXT.unread : maskMoney(fmtSigned(pnl, 0), priv)}</span>
             </div>
             <p className={styles.note} data-testid='risk-loss-scope'>
-                {!known && !unread ? RISK_LOSS_TEXT.partial : ''}{RISK_LOSS_TEXT.counted}{RISK_LOSS_TEXT.notCounted}
+                {!known && !unread ? RISK_LOSS_TEXT.partial(positionsRead, noFutures || marginRead) : ''}{RISK_LOSS_TEXT.counted}{RISK_LOSS_TEXT.notCounted}
             </p>
         </>
     );
