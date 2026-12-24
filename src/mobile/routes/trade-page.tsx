@@ -8,6 +8,7 @@
 // ├ 週期列（components/chart-period-row；預設［走勢］［1分］［5分］［15分］［60分］［日］，圖表工具列「週期」可改）＋交易圖表（委託線、成本線、漲跌停、參考價）
 // ├ 五檔／明細／公司 Segmented（tabs）＋同列右側［整股｜盤中零股］（股票；明細、公司分頁時隱藏但保留狀態、窄螢幕換行）
 // │   （五檔買賣同列：委買量｜買價｜賣價｜委賣量、量條、五檔總量、買賣比與內外盤比）
+// │   （明細：components/ticks-panel；股票、ETF 可切換［明細｜分價］，分價第一次打開才延遲載入與下載）
 // │   （公司：components/company/company-tab，切到該分頁才延遲載入並讀 shioaji-data；只導覽與開外部連結，不下單）
 // │   （加權、櫃買沒有五檔與公司資料：這一塊整個換成漲跌家數與影響指數最多的股票，components/market/index-overview，延遲載入）
 // ├ 持倉摘要（每筆持倉一個［平倉］，開與持倉頁相同的平倉面板，延遲載入）・未成交 N 筆 ›（#/orders；GroupedSection）
@@ -64,7 +65,7 @@ import {
     TradeKeepContext,
     useStepTab,
 } from '../components/symbol-nav';
-import { TickList } from '../components/tick-list';
+import { TicksPanel } from '../components/ticks-panel';
 import { TradeChart } from '../components/trade-chart';
 import { loadTradeChipsSheet } from '../components/trade-info/load-trade-chips-sheet';
 import { TradeInfoStrip } from '../components/trade-info/trade-info-strip';
@@ -840,8 +841,8 @@ function TradeView({ code, onOpenSwitch, switchOpen, switchRef }: { code: string
                 </div>
             )}
             {!indexItem && panel === 'depth' && <DepthWithTrades code={sym} contract={contract} oddLot={oddLot} />}
-            {/* 明細同公司分頁：第一次切入才掛載，切走只隱藏（不重抓歷史；隱藏時不重繪，TickList 內部處理） */}
-            {!indexItem && contract && <TickList code={sym} contract={contract} active={panel === 'ticks'} />}
+            {/* 明細同公司分頁：第一次切入才掛載，切走只隱藏（不重抓歷史；隱藏時不重繪，TickList 內部處理）；股票與 ETF 可切換成分價 */}
+            {!indexItem && contract && <TicksPanel code={sym} contract={contract} active={panel === 'ticks'} />}
             {/* 用上一檔／下一檔換到指數時分頁仍記著「公司」（下一檔股票沿用），但指數沒有公司資料 */}
             {!indexItem && companyMounted && (
                 <div hidden={panel !== 'company'} data-testid='trade-company'>
