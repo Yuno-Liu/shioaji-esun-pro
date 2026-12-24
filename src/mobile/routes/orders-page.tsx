@@ -475,6 +475,7 @@ interface OrderRowProps {
 const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, onToggle, onOpen }: OrderRowProps) {
     const meta = useEsunOrderMeta(trade);
     const privMoney = usePrivacyMoney();
+    const releasable = canReleaseOrder(trade);
     const working = isWorkingTrade(trade);
     const avail = orderActionAvailability(trade, meta);
     const id = orderRowId(trade);
@@ -493,9 +494,10 @@ const OrderRow = memo(function OrderRow({ trade, selecting, selected, disabled, 
             title={selecting ? (locked ? SHARED_ORDER_REASON : undefined) : '查看委託明細'}
             onClick={() => (selecting ? onToggle(id) : onOpen(id))}
         >
-            <OrderLines trade={trade} meta={meta} mask={privMoney} />
+            {/* 等使用者到券商核對的委託照實顯示數量 */}
+            <OrderLines trade={trade} meta={meta} mask={privMoney && !releasable} />
             {/* 更新委託後仍沒有結果：明細面板提供「我已核對，釋放股數」 */}
-            {!selecting && canReleaseOrder(trade) && <span className={styles.msg} data-testid='order-unconfirmed'>結果未確認，點開處理</span>}
+            {!selecting && releasable && <span className={styles.msg} data-testid='order-unconfirmed'>結果未確認，點開處理</span>}
         </button>
     );
     return (

@@ -561,6 +561,15 @@ describe('OrdersPage — 遮蔽金額', () => {
             await act(async () => { closeOrderAction(); });
         }
     });
+
+    it('等使用者核對的委託（結果未確認）數量照實顯示，其他列照樣遮蔽', async () => {
+        h.privMoney = true;
+        setState([{ ...trade('u1', { order: { quantity: 97 } }), released: false } as AccountedTrade, trade('o1', { order: { quantity: 43 } })]);
+        await render();
+        expect(text(testIdIn(row('u1')!, 'order-price')[0]!)).toBe('1,080 × 97 張');
+        expect(text(row('u1')!)).not.toContain('•••••');
+        expect(text(testIdIn(row('o1')!, 'order-price')[0]!)).toBe('1,080 × ••••• 張');
+    });
 });
 
 describe('OrdersPage — 委託列新欄位', () => {

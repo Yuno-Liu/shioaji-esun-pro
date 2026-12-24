@@ -1076,7 +1076,7 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - 列上動作 Chip（`order-row-price`、`order-row-qty`、`order-row-cancel`）只呼叫 `openOrderAction(id, 'price'|'qty'|'cancel')`；改價、減量受既有閘門停用規則，刪單不受限（沿用）。
 - 選取模式：勾選圈 44px、列內容右移；`orders-select-toolbar`（已選 N 筆、全選／全不選、完成）與「刪除已選（N 筆）」（`orders-cancel-selected`）以 `ShellSlot slot="bottom"` 放在分頁列上方（測試原地渲染）；按下開批次刪單面板（仍需滑動確認）。切分頁或帳戶清除選取（沿用）。
 - 成交分頁：精簡列＋尾端合計 GroupedSection（遮蔽沿用）。載入 Skeleton（保留「委託載入中…」）；空狀態 EmptyState（`orders-empty` 文字沿用）。
-- 遮蔽金額：委託列、委託明細與成交分頁的委託、成交、剩餘、已取消數量，以及券商訊息裡的張股口元數字，都以 ••••• 顯示；進度條的無障礙名稱不含數量。價格、成交均價不遮蔽。改價、減量、刪單面板與全部刪單、批次刪單是確認用，照實顯示（`OrderLines` 的 `mask` 只由委託頁傳入）。
+- 遮蔽金額：委託列、委託明細與成交分頁的委託、成交、剩餘、已取消數量，以及券商訊息裡的張股口元數字，都以 ••••• 顯示；進度條的無障礙名稱不含數量。價格、成交均價不遮蔽。改價、減量、刪單面板與全部刪單、批次刪單是確認用，照實顯示（`OrderLines` 的 `mask` 只由委託頁傳入）；標示「結果未確認，點開處理」的委託，在委託列與明細面板也照實顯示，使用者要拿數量到券商核對是哪一筆。
 - 明細面板：large、GroupedSection＋成交時間軸（圓點＋細線）。
 - **名稱規則**（委託列、成交列、委託明細與委託操作面板的摘要、帳戶頁已實現損益列；`lib/contract-names.ts`）：商品一律名稱為主、代碼為次（「名稱 代碼」，aria-label 也含兩者）。名稱來源依序為資料本身的名稱（`trade.contract.name`、損益列或玉山成交明細的 name）→ 全域合約快取（`useContract`）→ 都沒有時以 `ensureContract(code)` 查一次。每個不重複代碼本 session 最多查一次，失敗或查到的名稱就是代碼（例如權證）不重試，只顯示代碼。只讀合約，不訂閱行情、不送委託。委託列與成交列的第一行不換行（`orders.css.ts` 的 FIRST_LINE：`flexWrap: 'nowrap'`）：只有名稱以省略號縮短，代碼、買賣膠囊、徽章與時間不縮，名稱到達時列高不變（`orders-first-line.test.ts`）。
 

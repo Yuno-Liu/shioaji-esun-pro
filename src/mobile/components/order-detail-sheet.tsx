@@ -12,6 +12,7 @@
 //   顯示規則（orderActionAvailability）、閘門與滑動確認全部沿用 order-action-sheet.tsx，這裡不呼叫任何 lib 交易函式。
 //   其他通路的委託（isSharedOrder）不提供動作，顯示 SHARED_ORDER_REASON。
 // - 遮蔽金額：所有數量與券商訊息裡的數量以 ••••• 顯示；改價、減量、刪單在委託操作面板確認，那裡照實顯示。
+//   可以釋放的委託（結果未確認）例外，照實顯示：使用者要拿數量到券商核對是哪一筆。
 // - 「我已核對，釋放股數」（買單「不再計入」）：canReleaseOrder(trade) 時才在欄位上方出現（與 footer 的刪單隔開）；
 //   兩段確認同桌面 ReleaseOrderButton。只呼叫 releaseUnconfirmedOrder（本機可賣股數計算），不送出也不刪除委託。
 // - 版面（設計規格 §7.6）：large 面板；標頭（方向膠囊、商品＝名稱為主代碼為次、狀態；標題「委託明細 名稱 代碼」）＋GroupedSection 欄位＋成交時間軸（圓點＋細線，純 CSS）；
@@ -127,7 +128,7 @@ function DetailBody({ trade, working, releasable, onClose }: {
 }) {
     const meta = useEsunOrderMeta(trade);
     const priv = usePrivacyMode();
-    const privMoney = usePrivacyMoney();
+    const privMoney = usePrivacyMoney() && releasable === null; // 等使用者核對的委託照實顯示
     const qty = (n: number) => maskMoney(fmtInt(n), privMoney);
     const account = tradeAccountOf(trade);
     const route = useRowRoute(account); // 該筆委託帳戶自己的環境
