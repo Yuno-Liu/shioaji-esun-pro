@@ -92,7 +92,9 @@ describe('DisplayCard transparency', () => {
     it('「遮蔽金額」的說明寫清楚遮蔽什麼、哪些仍會顯示', async () => {
         await act(async () => { view = create(createElement(DisplayCard)); });
         const all = textOf(view!.root);
-        for (const word of ['持股、委託、成交、條件單的數量', '圖表上的委託線', '成交回報通知', '送出前的確認畫面']) expect(all).toContain(word);
+        const [hidden, shown] = [all.split('以 ••••• 顯示：')[1]!.split('仍顯示實際數字：')[0]!, all.split('仍顯示實際數字：')[1]!];
+        for (const word of ['額度', '持股、委託、成交、條件單的數量', '帳戶頁的成交價', '已實現獲利率']) expect(hidden).toContain(word);
+        for (const word of ['委託頁與條件單的價格', '均價、兩平價、報酬率', '期貨平倉價', '圖表上的委託線', '委託與成交回報通知', '結果未確認的委託', '送出前的確認畫面']) expect(shown).toContain(word);
     });
 
     it('existing display controls keep their testIds and still write the theme store', async () => {

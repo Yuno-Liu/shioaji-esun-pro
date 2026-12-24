@@ -44,7 +44,7 @@ import { isEsunBroker, validateEsunOrderPriceMutation } from '../../lib/esun/ord
 import { canUpdateOrderPrice, isOddLot, lotLabel, orderQtyUnit } from '../../lib/odd-lot';
 import type { MutationIntent } from '../../lib/mutation-intent';
 import { octypeLabel, PRICE_TYPE_LABEL } from '../../lib/order-conditions';
-import { maskMoney, usePrivacyMode } from '../../lib/privacy';
+import { maskMoney, secretMoney, usePrivacyMode } from '../../lib/privacy';
 import { isSharedOrder, orderRowId, SHARED_ORDER_REASON, shownOrderNo } from '../../lib/shared-order';
 import { cancelOrder, updateOrderPrice, updateOrderQty } from '../../lib/shioaji';
 import { assertTradingLive, notify } from '../../lib/trade';
@@ -529,8 +529,9 @@ function useMutationRunner(kind: MutationKind, account: TradeAccount | null, row
 /**
  * 改價／減量送出後確認真的有改到，並通知結果。模組層函式：面板關閉、換頁後仍會通知；絕不 reject。
  * before＝送出前的委託列；since＝送出前的時間；change.quantity 是減少量。
+ * what＝照實的內容：結果未知或無法判斷時使用者要拿來核對，不遮蔽；done＝已生效時的內容（減量的數量可遮蔽）。
  */
-async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string): Promise<ChangeResult> {
+async function notifyAmendResult(before: Trade, change: MutationIntent, since: number, what: string, done = what): Promise<ChangeResult> {
     const label = change.kind === 'price' ? '改價' : '減量';
     let timer: ReturnType<typeof setTimeout> | undefined;
     // 確認過程出錯或卡住＝不知道有沒有改到
@@ -547,7 +548,7 @@ async function notifyAmendResult(before: Trade, change: MutationIntent, since: n
     // confirmed 也包含委託已結束（全部成交、已刪單）：不能說成已生效
     const row = findTradeRow(getTradingState().trades, orderRowId(before));
     if (row && isWorkingTrade(row)) {
-        notify({ kind: 'ok', title: `${label}已生效`, body: what });
+        notify({ kind: 'ok', title: `${label}已生效`, body: done });
         return result;
     }
     notify({
@@ -882,7 +883,9 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                         // 以送出當下的剩餘量換算減少量（期間部分成交時仍維持使用者要的「新的剩餘數量」）
                         const before = latest.current;
                         const now = remainingWorkingOrderQuantity(before);
-                        const what = `${trade.contract.code} 剩餘 ${now} → ${n} ${unit}`;
+                        const change = `${now} → ${n} ${unit}`;
+                        const what = `${trade.contract.code} 剩餘 ${change}`;
+                        const done = `${trade.contract.code} 剩餘 ${secretMoney(change)}`; // 通知渲染時依遮蔽金額顯示
                         const sentAt = Date.now();
                         void runner.run('改量', () => {
                             // 上一次減量的結果還沒確認：剩餘量可能是舊的，再送會重複減
@@ -894,10 +897,10 @@ function QtyForm({ trade, working, gateReason, gate, runner, onBack, onCancelIns
                             // 同步接手：runner 的 amend 鎖在這之後才解除，中間沒有空窗
                             const confirmed = trackUnsettled('qtyConfirm', rowId);
                             const deadline = Date.now() + AMEND_RESULT_MAX_MS;
-                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what)
+                            void notifyAmendResult(before, { kind: 'qty', quantity: qtyReduction(now, n) }, sentAt, what, done)
                                 .then(result => (result === 'unconfirmed' ? untilQtyChanged(before, deadline) : undefined))
                                 .finally(confirmed);
-                            notify({ kind: 'info', title: '減量已送出', body: `${what}；等待確認` });
+                            notify({ kind: 'info', title: '減量已送出', body: `${done}；等待確認` });
                         }, { gated: true });
                     }}
                 />

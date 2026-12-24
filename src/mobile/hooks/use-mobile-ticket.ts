@@ -40,6 +40,7 @@ import { defaultOrderTypeFor, futuresOrderProblem, orderTypeDisabledReason, PRIC
 import { reconcileAfterUnknownOutcome } from '../../lib/order-outcome';
 import { esunStockLegProblem } from '../../lib/order-route';
 import { orderStatusWithNumber } from '../../lib/order-status-label';
+import { secretMoney } from '../../lib/privacy';
 import { checkOrderAllowed, dailyLossLimitReached, useRiskSettings } from '../../lib/risk';
 import { notify, OrderConfirmCancelled } from '../../lib/trade';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -774,7 +775,7 @@ export function useMobileTicket(ticket: TicketRequest, contract: ContractInfo) {
             notify({
                 kind: 'ok',
                 title: '委託已送出',
-                body: `${ticketActionText(fields, isFutures)} ${contract.code} ${fields.quantity} ${unit}・${orderStatusWithNumber(trade)}`,
+                body: `${ticketActionText(fields, isFutures)} ${contract.code} ${secretMoney(`${fields.quantity} ${unit}`)}・${orderStatusWithNumber(trade)}`,
             });
             closeThisTicket();
         } catch (err) {

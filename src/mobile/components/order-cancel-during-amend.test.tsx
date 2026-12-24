@@ -78,7 +78,7 @@ vi.mock('../../lib/esun/dispatch', async original => ({
         return { ...before, account: acc, status: { ...before.status, ...CANCELLED } };
     },
 }));
-vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false }));
+vi.mock('../../lib/privacy', () => ({ usePrivacyMode: () => false, secretMoney: (t: string) => t }));
 vi.mock('./route-badge', () => ({ useRowRoute: () => null, useOrderRoute: () => null, routeBadgeText: () => '' }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'acct' }));
 

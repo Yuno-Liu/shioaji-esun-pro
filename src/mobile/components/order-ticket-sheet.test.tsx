@@ -80,6 +80,7 @@ vi.mock('../../lib/privacy', () => ({
     usePrivacyMode: () => false,
     usePrivacyMoney: () => h.privMoney,
     maskMoney: (text: string, priv: boolean) => (priv ? '•••••' : text),
+    secretMoney: (text: string) => (h.privMoney ? '•••••' : text),
 }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: m.submit }));
@@ -627,10 +628,22 @@ describe('OrderTicketSheet — 結果處理（§7.2）', () => {
         const n = m.notify.mock.calls[0]![0];
         expect(n.kind).toBe('ok');
         expect(n.title).toBe('委託已送出');
+        expect(n.body).toContain('2330 1 張・');
         expect(n.body).toContain('#1234');
         expect(getMobileUi().ticket).toBeNull();
         // 面板關閉（元件卸載）後，同一個擷取結果失效：確認中被關閉的舊流程不會再送
         expect(m.submit.mock.calls[0]![1].isContextCurrent()).toBe(false);
+    });
+
+    it('遮蔽金額：「委託已送出」的通知不顯示數量', async () => {
+        h.privMoney = true;
+        m.submit.mockResolvedValue({ status: { status: 'Submitted' }, order: { id: 'o1', seqno: '1234' } });
+        await open({ code: '2330', action: 'Buy' });
+        await pressPreview();
+        const { title, body } = m.notify.mock.calls[0]![0];
+        expect(title).toBe('委託已送出');
+        expect(body).toContain('2330 •••••・');
+        expect(body).not.toContain('1 張');
     });
 
     it('cancelled: shows 已取消 and keeps the ticket open', async () => {

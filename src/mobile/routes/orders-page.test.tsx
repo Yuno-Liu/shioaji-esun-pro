@@ -70,6 +70,7 @@ vi.mock('../../lib/privacy', () => ({
     usePrivacyMode: () => h.privMode,
     usePrivacyMoney: () => h.privMoney,
     maskMoney: (text: string, priv: boolean) => (priv ? '•••••' : text),
+    secretMoney: (text: string) => text,
 }));
 vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchTickBands: () => undefined }));
 vi.mock('../components/route-badge', () => ({

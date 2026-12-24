@@ -94,8 +94,10 @@ export function DisplayCard() {
                 <span className={styles.settingLabel}>
                     <span>遮蔽金額</span>
                     <span className={styles.settingHint}>
-                        餘額、損益、市值、交割款，以及持股、委託、成交、條件單的數量以 ••••• 顯示。
-                        價格、報酬率、圖表上的委託線、成交回報通知，和送出前的確認畫面（下單、改價、減量、刪單、平倉、啟用條件單）仍顯示實際數字
+                        以 ••••• 顯示：餘額、損益、市值、費用、交割款、額度；持股、委託、成交、條件單的數量；持倉明細與帳戶頁的成交價、已實現獲利率
+                    </span>
+                    <span className={styles.settingHint}>
+                        仍顯示實際數字：行情、委託頁與條件單的價格；持倉列的均價、兩平價、報酬率；期貨平倉價；圖表上的委託線；委託與成交回報通知；結果未確認的委託；輸入的數量與送出前的確認畫面
                     </span>
                 </span>
                 <Switch checked={privMoney} label='遮蔽金額' onChange={setPrivacyMoney} testId='display-privacy-money' />
