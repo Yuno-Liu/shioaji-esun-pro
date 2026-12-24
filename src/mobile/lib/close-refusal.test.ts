@@ -248,6 +248,21 @@ describe('回報比券商的回應早到', () => {
         expect(said()).toHaveLength(1);
         expect(shownNotices([general])).toEqual([]);
     });
+    it('說明這邊出錯：平倉的結果照舊，其他保留的回報照樣顯示', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const watch = watchClose(stockPlan())!;
+        watch.sending();
+        const broken = vi.fn(() => { throw new Error('畫面出錯'); });
+        const show = vi.fn();
+        claimOrderNotice(refusal('8'), broken);
+        claimOrderNotice(refusal('9'), show);
+        expect(() => watch.sent([{ order: { get id(): string { throw new Error('資料不完整'); } } }] as never)).not.toThrow();
+        expect(() => watch.done()).not.toThrow();
+        expect(broken).toHaveBeenCalledTimes(1);
+        expect(show).toHaveBeenCalledTimes(1);
+        warn.mockRestore();
+    });
+
     it('送出失敗：保留的回報照常顯示', async () => {
         const watch = watchClose(stockPlan())!;
         watch.sending();
@@ -363,6 +378,24 @@ describe('離開期間被退回', () => {
         stop();
         resetCloseRefusalForTest();
         stop = startCloseRefusals();
+        publish();
+        await flush();
+        expect(said()).toHaveLength(1);
+    });
+
+    it('只從委託清單得知、讀持倉的途中那一列不見：不當成說過，再看到時才說一次', async () => {
+        sent([row('1')]);
+        const refused = row('1', { status: REFUSED });
+        h.read.mockImplementationOnce(async () => { setState({ trades: [] }); });
+        publish({ trades: [refused] });
+        await flush();
+        expect(h.notify).not.toHaveBeenCalled();
+        const reads = h.read.mock.calls.length;
+        await flush(60_000);
+        expect(h.read).toHaveBeenCalledTimes(reads);
+        publish({ trades: [refused] });
+        await flush();
+        expect(said().map(s => s[0])).toEqual(['平倉沒有成功，部位還在']);
         publish();
         await flush();
         expect(said()).toHaveLength(1);

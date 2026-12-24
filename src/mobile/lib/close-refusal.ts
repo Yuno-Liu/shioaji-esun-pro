@@ -87,6 +87,9 @@ export interface CloseWatch {
     done(): void;
 }
 
+/** 這裡只負責說明：自己出錯時不能讓已送出的平倉變成失敗，也不能擋住送出 */
+const quiet = <A extends unknown[]>(run: (...args: A) => void) => (...args: A) => { try { run(...args); } catch (error) { console.warn('close-refusal', error); } };
+
 export function watchClose(plan: ClosePlan): CloseWatch | null {
     if (!tracks(plan)) return null;
     const { account, contract, action } = plan;
@@ -94,7 +97,7 @@ export function watchClose(plan: ClosePlan): CloseWatch | null {
     const mine: Sending = { market, codes: [contract.code, contract.target_code ?? ''].filter(Boolean), action, held: [] };
     return {
         sending: () => { sending.add(mine); },
-        sent(trades) {
+        sent: quiet((trades: Parameters<CloseWatch['sent']>[0]) => {
             const group = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
             const rows = trades.flatMap(t => (t?.order ? [{ ...t, account } as AccountedTrade] : [])).filter(t => !isUnidentified(t));
             if (!rows.length) return;
@@ -105,12 +108,12 @@ export function watchClose(plan: ClosePlan): CloseWatch | null {
                 ...rows.map((t, i): Tracked => ({ key: keys[i]!, ev: eventKey(market, t.order.id), group, at: Date.now(), env })),
             ];
             save();
-        },
-        done() {
+        }),
+        done: quiet(() => {
             sending.delete(mine);
-            for (const { ev, show, at } of mine.held.splice(0)) if (!claimReport(ev, show, at)) show();
+            for (const { ev, show, at } of mine.held.splice(0)) quiet(() => { if (!claimReport(ev, show, at)) show(); })();
             scan();
-        },
+        }),
     };
 }
 
@@ -215,6 +218,8 @@ async function tell(groups: ReadonlySet<string>): Promise<void> {
         // 讀取期間同一次平倉的另一筆也被退回：下一次讀完再一起說
         if (legs.some(c => c.refused && !c.told && !known.has(c))) continue;
         const refused = legs.filter(c => c.refused && !c.told).map(c => ({ row: rowOf(c, s), ev: reports.get(c.key) }));
+        // 只從委託清單得知、讀取期間那一列又不見了（例如切換環境）：先不算說過，再看到時再說
+        if (refused.every(r => !r.row && !r.ev)) continue;
         for (const c of legs) if (c.refused) c.told = true;
         save();
         const notice = closeRefusalNotice(refused, legs.every(c => c.refused), fresh ? s : null);

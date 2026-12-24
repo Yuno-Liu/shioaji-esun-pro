@@ -1634,16 +1634,18 @@ export function useWatchlist(holdings?: WatchlistHoldings) {
             clearTimeout(timer);
             if (!stopped && gap !== undefined) timer = setTimeout(() => void read(), gap);
         };
+        const editing = () => structureBusyRef.current || pendingMutations.current.size > 0 || failedSaves.current.size > 0;
         const read = async () => {
             // 看不到畫面時不讀，回到前景會再排
             if (reading || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) return;
             const gap = RECOVER_GAPS_MS[recoverTries.current++];
-            if (structureBusyRef.current || pendingMutations.current.size > 0 || failedSaves.current.size > 0) return plan(gap);
+            if (editing()) return plan(gap);
             reading = true;
             last = Date.now();
             try {
                 const lists = await refreshLists();
-                if (!stopped && lists.length > 0) return retryLoad({ auto: true });
+                // 讀取期間使用者改了清單：等那次有結果再載入，剛刪的才不會又出現
+                if (!stopped && lists.length > 0 && !editing()) return retryLoad({ auto: true });
             } catch (error) {
                 if ((error as { status?: unknown } | null)?.status === 403) return;
             } finally {

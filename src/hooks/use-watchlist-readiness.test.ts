@@ -1159,6 +1159,42 @@ it('開啟時伺服器一直回空的清單、之後才有：也會自己讀回�
     noWrites();
 });
 
+it('自動重讀的途中使用者移除一檔：等移除有結果，不會把它又放回畫面', async () => {
+    vi.useFakeTimers();
+    data.set('sj-pro-active-watchlist', 'first');
+    const list = (...codes: string[]) => [{ id: 'first', name: '我的自選', contracts: codes.map((code) => ({ code, security_type: 'STK' })) }];
+    mocks.fetchLists.mockResolvedValue(list('A', 'B'));
+    await act(async () => { root = create(createElement(Probe)); });
+    await wait(1_000);
+    mocks.fetchLists.mockImplementation(async () => { throw down(); });
+    await act(async () => { state.retryLoad(); });
+    await wait(50_000);
+    expect(state).toMatchObject({ loading: false, loadError: true });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['A', 'B']);
+    // 自動重讀開始、還沒有回應
+    let answer!: (lists: unknown) => void;
+    mocks.fetchLists.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await wait(RECOVER_GAPS_MS[0]!);
+    expect(answer).toBeTypeOf('function');
+    let removed!: (value: unknown) => void;
+    mocks.remove.mockImplementationOnce(() => new Promise((resolve) => { removed = resolve; }));
+    let removing!: Promise<unknown>;
+    await act(async () => { removing = Promise.resolve(state.removeSymbol('A')); });
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    const reads = mocks.fetchLists.mock.calls.length;
+    mocks.fetchLists.mockResolvedValue(list('A', 'B'));
+    await act(async () => { answer(list('A', 'B')); });
+    await wait(1_000);
+    expect(mocks.fetchLists).toHaveBeenCalledTimes(reads);
+    mocks.fetchLists.mockResolvedValue(list('B'));
+    await act(async () => { removed(list('B')[0]); await removing; });
+    await wait(1_000);
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B']);
+    await wait(RECOVER_GAPS_MS[1]!);
+    expect(state).toMatchObject({ loadError: false });
+    expect(state.items.map(({ contract }) => contract.code)).toEqual(['B']);
+});
+
 it('沒有權限（403）或存順序失敗：不自動重讀，要由使用者重試', async () => {
     const more = await bootWithoutBroker(async () => { throw Object.assign(new Error('403'), { status: 403 }); });
     await wait(3_600_000);
