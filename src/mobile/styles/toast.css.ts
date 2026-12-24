@@ -232,6 +232,27 @@ export const close = style([
     },
 ]);
 
+/** 「查看委託」：在內文下方；頂部精簡模式不顯示（展開後才有） */
+export const view = style([
+    focusRing,
+    {
+        ...TEXT.callout,
+        fontWeight: 700,
+        gridColumn: '2',
+        justifySelf: 'start',
+        minHeight: TOUCH_MIN,
+        margin: 0,
+        padding: 0,
+        border: 0,
+        background: 'transparent',
+        color: vars.color.accent,
+        cursor: 'pointer',
+        selectors: {
+            [`${TOP_COMPACT} &`]: { display: 'none' },
+        },
+    },
+]);
+
 /** 頂部精簡模式的「+N」計數 */
 export const more = style({
     ...TEXT.caption,

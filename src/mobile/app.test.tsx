@@ -25,6 +25,7 @@ vi.mock('../lib/trading-state', () => {
 });
 vi.mock('./components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => createElement('div', { 'data-testid': 'mock-toast-host' }) }));
+vi.mock('./components/away-summary-host', () => ({ AwaySummaryHost: () => createElement('div', { 'data-testid': 'mock-away-host' }) }));
 vi.mock('./components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => createElement('div', { 'data-testid': 'mock-confirm-sheet' }) }));
 vi.mock('./components/bottom-sheet', () => ({
     BottomSheet: ({ open, children, testId }: { open: boolean; children: unknown; testId?: string }) =>
@@ -116,6 +117,7 @@ function expectPersistentChromeMounted() {
     expect(byTestId('mock-status-bar')).toHaveLength(1);
     expect(byTestId('mobile-tab-bar')).toHaveLength(1);
     expect(byTestId('mock-toast-host')).toHaveLength(1);
+    expect(byTestId('mock-away-host')).toHaveLength(1);
     expect(byTestId('mock-confirm-sheet')).toHaveLength(1);
 }
 

@@ -23,6 +23,7 @@ vi.mock('./secure-context-gate', () => ({
 }));
 vi.mock('../components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('../components/toast-host', () => ({ ToastHost: () => null }));
+vi.mock('../components/away-summary-host', () => ({ AwaySummaryHost: () => null }));
 vi.mock('../components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => null }));
 vi.mock('../components/order-ticket-sheet', () => ({ OrderTicketSheet: () => null }));
 vi.mock('../components/order-action-sheet', () => ({ OrderActionSheet: () => null }));

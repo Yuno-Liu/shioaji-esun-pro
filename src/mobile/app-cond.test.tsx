@@ -21,6 +21,7 @@ vi.mock('./components/route-badge', () => ({ routeBadgeText: () => '', useRowRou
 vi.mock('../lib/working-order-quantity', () => ({ remainingWorkingOrderQuantity: (t: { remaining: number }) => t.remaining }));
 vi.mock('./components/status-bar', () => ({ StatusBar: () => null }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => null }));
+vi.mock('./components/away-summary-host', () => ({ AwaySummaryHost: () => null }));
 vi.mock('./components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => null }));
 vi.mock('./components/order-ticket-sheet', () => ({ OrderTicketSheet: () => null }));
 // 委託頁只在清單有資料時才用到其他匯出（這裡的清單是空的）

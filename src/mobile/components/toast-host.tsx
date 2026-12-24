@@ -17,6 +17,8 @@
 // - 按住任一通知時暫停全部 TTL，放開以剩餘時間續算。
 // - 拖曳離場：往錨點邊緣 1:1、反向橡皮筋；放手 projected = offset + project(v, .998)，超過 40px 或速度 ≥500px/s
 //   （往錨點邊緣）離場，否則以放手速度彈回。拖曳後 350ms 內攔下 click。減少動態：只淡入淡出、放手直接定位。
+// - 帶著委託的通知（離開期間的整理，lib/away-notice.ts）：點一下打開那些委託，並有「查看委託」鍵；停留 9 秒。
+//   有面板時照舊先展開內文，再按「查看委託」。
 // - 動畫由 motion/spring.ts 直接寫 element.style（transform／opacity）；測試環境（ref 為 null）走同步模式立即完成。
 
 import { CircleCheck, Info, TriangleAlert, X } from 'lucide-react';
@@ -24,6 +26,7 @@ import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, us
 import { describeOrderReport } from '../../lib/order-report';
 import { onOrderEvent } from '../../lib/stream';
 import { onNotice, type AppNotice } from '../../lib/trade';
+import { awayItemsOf, openAwayView, type AwayItem } from '../lib/away-notice';
 import { useRevealTextCompat } from '../lib/reveal-compat';
 import { useSheetStack } from '../lib/sheet-stack';
 import { suppressClicksAfterDrag, usePointerDrag, type PointerLike } from '../motion/gesture';
@@ -41,6 +44,8 @@ interface ToastItem {
     kind: ToastKind;
     title: string;
     lines: { text: string; dir?: 'up' | 'down' }[];
+    /** 可以點開的委託 */
+    orders?: AwayItem[] | null;
     /** 退場中（動畫結束才移除）：不計入前景、疊放與上限 */
     leaving: boolean;
 }
@@ -144,6 +149,7 @@ interface HostApi {
     dismiss(id: number): void;
     exited(id: number): void;
     activate(id: number): void;
+    openOrders(id: number): void;
     hold(): void;
     release(): void;
 }
@@ -306,6 +312,19 @@ function ToastCard({ item, anchor, front, depth, reduced, reveal, api }: CardPro
             {item.lines.map((l, i) => (
                 <span key={i} className={l.dir ? styles.line[l.dir] : styles.line.plain}>{reveal(l.text)}</span>
             ))}
+            {item.orders && (
+                <button
+                    type='button'
+                    className={styles.view}
+                    data-testid='toast-view-orders'
+                    onClick={e => {
+                        e.stopPropagation();
+                        api.openOrders(item.id);
+                    }}
+                >
+                    查看委託
+                </button>
+            )}
             <button
                 type='button'
                 className={styles.close}
@@ -406,8 +425,8 @@ export function ToastHost() {
             }, TOAST_EXPAND_MS);
         };
         const host = {
-            push(kind: ToastKind, title: string, lines: ToastItem['lines']) {
-                const item: ToastItem = { id: nextId.current++, kind, title, lines, leaving: false };
+            push(kind: ToastKind, title: string, lines: ToastItem['lines'], orders: ToastItem['orders'] = null) {
+                const item: ToastItem = { id: nextId.current++, kind, title, lines, orders, leaving: false };
                 const active = listRef.current.filter(t => !t.leaving);
                 const victims = new Set(pickToastEvictions([...active, item]));
                 victims.forEach(clearTtl);
@@ -417,7 +436,7 @@ export function ToastHost() {
                     return keepNew ? [...next, item] : next;
                 });
                 if (keepNew) {
-                    ttl.current.set(item.id, { timer: null, remaining: TTL_MS[kind], startedAt: 0 });
+                    ttl.current.set(item.id, { timer: null, remaining: orders ? TTL_MS.err : TTL_MS[kind], startedAt: 0 });
                     startTtl(item.id);
                 }
             },
@@ -425,6 +444,12 @@ export function ToastHost() {
             exited(id: number) {
                 clearTtl(id);
                 commit(l => l.filter(t => t.id !== id));
+            },
+            openOrders(id: number) {
+                const orders = listRef.current.find(t => t.id === id && !t.leaving)?.orders;
+                if (!orders) return;
+                dismiss(id);
+                openAwayView(orders);
             },
             activate(id: number) {
                 const count = listRef.current.filter(t => !t.leaving).length;
@@ -434,6 +459,7 @@ export function ToastHost() {
                     else { setExpanded(true); touchExpand(); }
                     return;
                 }
+                if (listRef.current.some(t => t.id === id && t.orders)) { host.openOrders(id); return; }
                 if (count <= 1) { dismiss(id); return; } // 單則：點一下關閉（沿用）
                 if (!expandedRef.current) { setExpanded(true); touchExpand(); return; }
                 dismiss(id);
@@ -472,7 +498,9 @@ export function ToastHost() {
             api.push(d.kind, d.title, d.lines);
         });
         const offNotice = onNotice((n) => {
-            api.push(noticeToastKind(n), n.title, n.body ? [{ text: n.body }] : []);
+            const orders = awayItemsOf(n);
+            const lines = n.body ? (orders ? n.body.split('\n') : [n.body]) : [];
+            api.push(noticeToastKind(n), n.title, lines.map(text => ({ text })), orders);
         });
         return () => {
             offOrder();
