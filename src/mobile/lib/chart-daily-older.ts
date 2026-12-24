@@ -6,6 +6,7 @@
 //   早於 seam（較新那段的第一根 1 分 K）的才收，再由 joinDaily 把同一天的兩半合成一根——不會少一半，也不會算兩次。
 // - 第一段（chart-history-cache）的起始日在載入更早的資料後固定（base）：隔天重抓仍從同一天起，與舊資料接得上。
 //   第一段的第一根和當時不同（seam 對不上）時整份丟掉，不硬接。
+// - 有夜盤的期貨、選擇權：同一次回應同時聚合出「只有日盤」的日 K（dayBars），切換「僅日盤」不必再查。
 // - 流量：同一時間全程式只有一個請求，換商品時先前的還沒回來就等它。已經送出的，換了商品照樣聚合、存進快取
 //   （流量已經花了，換回來不必再查）；換回來時若已經在排隊，輪到時直接用剛存的那一段。每段查之前先看流量，用完或已用八成就不查；
 //   查完再看一次，用完了就整段不要（可能只回了伺服器存過的那幾天）。失敗不自動重試，也不走 fetchKbars（它會重試 3 次）。
@@ -40,6 +41,8 @@ export interface OlderDaily {
     from: string;
     /** 較早各段的日 K；最後一根可能只有半天，另一半在第一段（joinDaily 合併） */
     bars: Candle[];
+    /** 同一段資料只算日盤的日 K（有夜盤的商品才有） */
+    dayBars?: Candle[];
     /** 最早一根 1 分 K 的時間；還沒有資料時＝seam */
     firstTime: number;
     /** 前面確定沒有資料了 */
@@ -143,6 +146,8 @@ export interface OlderPart {
     older: OlderDaily;
     /** 這次多出來的那一段 */
     part: Candle[];
+    /** 那一段只算日盤的日 K（有夜盤的商品才有） */
+    dayPart?: Candle[];
 }
 /** 查詢途中換走、回來時沒有圖可接的那一段：已經換回來的圖還停在 prev，輪到它時直接用這份 */
 let missed: { key: string; prev: OlderDaily; got: OlderPart } | null = null;
@@ -153,6 +158,8 @@ export interface OlderRequest {
     from: OlderDaily;
     /** 1 分 K 標籤 → 日 K 標籤（圖表的 labelTime） */
     label: (time: number) => number;
+    /** 有夜盤的商品：這根 1 分 K 是不是日盤的 */
+    isDay?: (time: number) => boolean;
     /** 已換商品、換週期或離開：不再送出；已經送出的回來後只存快取 */
     cancelled: () => boolean;
     /** 第一段的起點已經變了，接不上：回來的不用也不存 */
@@ -175,7 +182,7 @@ export async function loadOlderPart(req: OlderRequest): Promise<OlderPart | null
     }
 }
 
-async function loadPart({ contract, from: prev, label, cancelled, stale }: OlderRequest): Promise<OlderPart | null> {
+async function loadPart({ contract, from: prev, label, isDay, cancelled, stale }: OlderRequest): Promise<OlderPart | null> {
     const finish = (key: string, got: OlderPart): OlderPart | null => {
         if (stale?.()) return null;
         const left = cancelled();
@@ -198,6 +205,7 @@ async function loadPart({ contract, from: prev, label, cancelled, stale }: Older
         const wanted = shiftDate(from, -partDays);
         const start = wanted < limit ? limit : wanted;
         let part: Candle[];
+        let dayPart: Candle[] | undefined;
         // 送出前就記下：等待期間換了伺服器位址，也不會存到別台的名下
         const key = keyOf(contract);
         try {
@@ -205,19 +213,21 @@ async function loadPart({ contract, from: prev, label, cancelled, stale }: Older
             // 分鐘資料只活在這一行：聚合後就丟
             const minutes = kbarsToCandles(answer).filter(b => b.time < prev.firstTime);
             part = aggregate(minutes, 1440, 0, label);
+            dayPart = isDay && aggregate(minutes.filter(b => isDay(b.time)), 1440, 0, label);
             from = start;
             const after = await checkQuoteQuota(true);
             if (after === 'used') throw new OlderStopError('quota-used');
             if (after === 'unknown' && (part.length === 0 || hasHole(part, start, prev.firstTime))) throw new OlderStopError('quota-unknown');
             if (part.length > 0) {
-                return finish(key, { older: { ...prev, from, bars: joinDaily(part, prev.bars), firstTime: minutes[0]!.time, earliest: false }, part });
+                const day = dayPart && { dayBars: joinDaily(dayPart, prev.dayBars ?? []) };
+                return finish(key, { older: { ...prev, from, bars: joinDaily(part, prev.bars), ...day, firstTime: minutes[0]!.time, earliest: false }, part, ...(dayPart && { dayPart }) });
             }
         } catch (e) {
             if (cancelled()) return null;
             throw e instanceof OlderStopError ? e : new OlderStopError('failed');
         }
         empty += 1;
-        if (empty >= 2 || from <= limit || cancelled()) return finish(key, { older: { ...prev, from, earliest: empty >= 2 }, part });
+        if (empty >= 2 || from <= limit || cancelled()) return finish(key, { older: { ...prev, from, earliest: empty >= 2 }, part, ...(dayPart && { dayPart }) });
     }
 }
 
