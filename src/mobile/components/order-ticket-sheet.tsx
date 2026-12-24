@@ -7,7 +7,7 @@
 //   第一列：RouteBadge、帳戶（ticket-account）、鎖說明鍵（切換一行說明）、可當沖標籤
 //   → 精簡報價（中性島）→ 方向鍵 DirectionToggle → [整股｜零股]＋條件摘要（同列，點開三組分段）
 //   → 價格標籤列（即時價＋價別 PopUpButton）＋Stepper → 快捷價 6 欄 → 數量標籤列＋Stepper → 數量 4 欄
-//   → 持有與可賣、「一半／全部」→ 資訊（中性島）→ 提示（InlineNote）→ 內嵌五檔（中性島）；
+//   → 持有與可賣、「一半／全部」→ 盤中零股用金額算股數 → 資訊（中性島）→ 提示（InlineNote）→ 內嵌五檔（中性島）；
 //   footer（SheetFooter）：狀態行（回饋 → 第一個停用原因 → 摘要）＋CTA（文字恰為 previewText）。
 // 期貨／選擇權沒有單位與信用，倉別與效期直接以分段顯示。
 //
@@ -68,6 +68,7 @@ import { RouteBadge } from './route-badge';
 import { TicketStockConditions } from './ticket/ticket-conditions';
 import { TicketHoldingRow } from './ticket/ticket-holding';
 import { TicketInfo } from './ticket/ticket-info';
+import { TicketOddAmount } from './ticket/ticket-odd-amount';
 import { TicketQuoteRow } from './ticket/ticket-quote-row';
 
 export type TicketTone = 'buy' | 'sell' | null;
@@ -89,6 +90,9 @@ export const WAITING_QUOTE = '等待行情';
 export const AWAITING_PRICE_NOTE = '正在取得最新價…；也可以自己輸入，或點漲停、跌停、平盤';
 /** 選擇權夜盤：漲停、跌停、平盤快捷價停用的原因 */
 export const NO_SESSION_VALUES_NOTE = '漲跌停與參考價是日盤的，選擇權夜盤沒有提供';
+
+/** 依「上次用零股」開啟 */
+export const ODD_LOT_MEMORY_NOTE = '這檔上次用零股，已帶入盤中零股（以股計）';
 
 /** 限價偏離提醒門檻：|限價 − 成交| ÷ 成交 超過此比例才提醒（股票 3%、期權 1.5%；只提醒、不阻擋） */
 export const PRICE_DEVIATION_WARN = Object.freeze({ stock: 0.03, derivative: 0.015 });
@@ -315,6 +319,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
             <DirectionToggle value={fields.action} disabled={busy} onChange={v => t.setAction(v)} />
 
             {!isFutures && <TicketStockConditions t={t} contract={contract} />}
+            {t.lotFromMemory && <InlineNote tone='info' testId='ticket-lot-memory'>{ODD_LOT_MEMORY_NOTE}</InlineNote>}
 
             {isFutures && (
                 <>
@@ -469,6 +474,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
                 onPick={key => t.setQuantity(Number(key))}
             />
             {account && <TicketHoldingRow t={t} contract={contract} account={account} trading={trading} max={qtyMax} />}
+            {t.intradayOdd && <TicketOddAmount t={t} account={account} />}
 
             <TicketInfo
                 contract={contract}

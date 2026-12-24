@@ -1,4 +1,4 @@
-// 下單面板：持有與可賣、「全部／一半」、期權保證金與到期日。
+// 下單面板：持有與可賣、「全部／一半」、盤中零股用金額算股數、記住上次的單位、期權保證金與到期日。
 // 平倉判斷用真的 lib/conditional/exit-intent；交易狀態由測試直接給，不打任何 API、不開連線。
 import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
@@ -44,11 +44,15 @@ vi.mock('../../lib/trading-state', () => ({
 }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 
+import { OrderConfirmCancelled } from '../../lib/trade';
+import { notStarted } from '../lib/errors';
 import { closeTicket, openTicket, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
+import { rememberTicketLot } from '../lib/ticket-lot-memory';
 import { resetUnsettledForTest, trackUnsettled } from '../lib/unsettled';
-import { OrderTicketSheet } from './order-ticket-sheet';
+import { ODD_LOT_MEMORY_NOTE, OrderTicketSheet } from './order-ticket-sheet';
 import { HOLDING_TEXT } from './ticket/ticket-holding';
+import { ODD_AMOUNT_TEXT } from './ticket/ticket-odd-amount';
 
 const stock = { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', target_code: null, reference: 100, limit_up: 110, limit_down: 90, day_trade: 'Yes', update_date: '' };
 const future = { code: 'TXFA7', name: '台指期', security_type: 'FUT', exchange: 'TAIFEX', target_code: null, reference: 100, limit_up: 110, limit_down: 90, day_trade: '', multiplier: 200, tick: 1, update_date: '', last_trading_date: '2099/01/20' };
@@ -74,6 +78,8 @@ async function open(req: Partial<Parameters<typeof openTicket>[0]> = {}) {
     if (!view) await act(async () => { view = create(createElement(OrderTicketSheet)); });
 }
 const reopen = async (req: Partial<Parameters<typeof openTicket>[0]> = {}) => { await act(async () => { closeTicket(); }); await open(req); };
+/** 盤中零股、整股：哪一個被選著 */
+const lot = () => ['整股', '零股'].find(l => view!.root.findAllByType('button').find(b => text(b).trim() === l)!.props['aria-pressed'] === true);
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -178,6 +184,104 @@ describe('持有與可賣', () => {
         expect(qty()).toBe('2');
         await click('新倉');
         expect(all('ticket-exit-all')).toHaveLength(0);
+    });
+});
+
+describe('盤中零股用金額算股數', () => {
+    it('只在盤中零股出現；按了才帶入，之後改價不會自己改數量', async () => {
+        await open({ action: 'Buy' });
+        expect(all('ticket-odd-amount')).toHaveLength(0);
+        await click('零股');
+        await type('ticket-amount', '10,000');
+        expect(at('ticket-amount-note')).toBe(ODD_AMOUNT_TEXT.needPrice);
+        expect(all('ticket-amount-apply')[0]!.props.disabled).toBe(true);
+        await type('ticket-price', '100');
+        expect(at('ticket-amount-note')).toBe('約 99 股：9,900 元＋手續費約 14 元');
+        expect(qty()).toBe('1');
+        await press('ticket-amount-apply');
+        expect(qty()).toBe('99');
+        await type('ticket-price', '105');
+        expect(qty()).toBe('99');
+        await type('ticket-amount', '50');
+        expect(at('ticket-amount-note')).toBe(ODD_AMOUNT_TEXT.tooSmall);
+        expect(all('ticket-amount-apply')[0]!.props.disabled).toBe(true);
+        await type('ticket-amount', '900000');
+        expect(at('ticket-amount-note')).toContain('零股上限 999 股');
+        expect(h.submit).not.toHaveBeenCalled();
+    });
+
+    it('遮蔽金額：結果遮住，帶入的股數照實', async () => {
+        h.privMoney = true;
+        await open({ action: 'Buy', lot: 'IntradayOdd', price: 100 });
+        await type('ticket-amount', '10000');
+        expect(at('ticket-amount-note')).toBe('約 ••••• 股：••••• 元＋手續費約 ••••• 元');
+        await press('ticket-amount-apply');
+        expect(qty()).toBe('99');
+    });
+});
+
+describe('記住上次用整股還是零股', () => {
+    const send = async () => { await type('ticket-price', '100'); await press('ticket-preview'); };
+    it('零股送出後，下次買進直接是零股、寫明，而且不帶整股價；整股送出後恢復整股', async () => {
+        await open({ action: 'Buy' });
+        await click('零股');
+        await send();
+        expect(h.submit).toHaveBeenCalledOnce();
+        await reopen({ action: 'Buy' });
+        expect([lot(), at('ticket-lot-memory'), all('ticket-price')[0]!.props.value]).toEqual(['零股', ODD_LOT_MEMORY_NOTE, '']);
+        await click('整股');
+        expect([lot(), at('ticket-lot-memory'), all('ticket-price')[0]!.props.value]).toEqual(['整股', null, '100']);
+        await press('ticket-preview');
+        await reopen({ action: 'Buy' });
+        expect(lot()).toBe('整股');
+    });
+
+    it('只切換沒送出、取消或未送出：不記', async () => {
+        for (const error of [null, new OrderConfirmCancelled(), notStarted('x')]) {
+            if (error) h.submit.mockRejectedValueOnce(error);
+            await reopen({ action: 'Buy' });
+            await click('零股');
+            if (error) await send();
+            await reopen({ action: 'Buy' });
+            expect(lot()).toBe('整股');
+        }
+        expect(h.submit).toHaveBeenCalledTimes(2);
+    });
+
+    it('不用在了結：賣出照整股開；有空單時買進也是；賣出零股不會記住', async () => {
+        rememberTicketLot({ code: '2330', security_type: 'STK' }, true);
+        await open({ action: 'Sell' });
+        expect(lot()).toBe('整股');
+        h.state = { ...h.state, positions: [cash(1000, { direction: 'Sell', cond: 'ShortSelling' })] };
+        await reopen({ action: 'Buy' });
+        expect(lot()).toBe('整股');
+        store.clear();
+        h.state = { ...h.state, positions: [cash(500)] };
+        await reopen({ action: 'Sell', lot: 'IntradayOdd' });
+        await send();
+        expect(h.submit).toHaveBeenCalledOnce();
+        await reopen({ action: 'Buy' });
+        expect(lot()).toBe('整股');
+    });
+
+    it('開啟後改成賣出：回到整股；使用者已填股數就不動（避免 50 股變成張）', async () => {
+        rememberTicketLot({ code: '2330', security_type: 'STK' }, true);
+        await open({ action: null });
+        expect(lot()).toBe('零股');
+        await click('賣出');
+        expect([lot(), qty(), at('ticket-lot-memory')]).toEqual(['整股', '1', null]);
+        await reopen({ action: 'Buy' });
+        await type('ticket-qty', '50');
+        await click('賣出');
+        expect([lot(), qty()]).toEqual(['零股', '50']);
+    });
+
+    it('指定整股或帶價格（五檔、圖表）開啟：不套用', async () => {
+        rememberTicketLot({ code: '2330', security_type: 'STK' }, true);
+        await open({ action: 'Buy', lot: 'Common' });
+        expect(lot()).toBe('整股');
+        await reopen({ action: null, price: 99.5, source: 'depth' });
+        expect([lot(), all('ticket-price')[0]!.props.value]).toEqual(['整股', '99.5']);
     });
 });
 

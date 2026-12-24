@@ -6,8 +6,9 @@
 // 相容：不用 color-mix()、:has()、CSS linear()；只動畫 transform／opacity；減少動態時停止轉環與淡入。
 import { keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { vars } from '../../theme.css';
+import { focusRing } from './primitives.css';
 import { sj } from './theme-vars.css';
-import { DUR, EASE, MORE_CONTRAST, RADIUS, REDUCED_MOTION, SIZE, SPACE, TOUCH_MIN } from './tokens';
+import { DUR, EASE, INPUT_FONT_SIZE, MORE_CONTRAST, RADIUS, REDUCED_MOTION, SIZE, SPACE, TOUCH_MIN } from './tokens';
 import { NUM, NUMERIC, TEXT } from './typography.css';
 
 export const form = style({
@@ -299,7 +300,7 @@ export const deviation = style([footnote, {
     boxShadow: `inset 3px 0 0 ${vars.color.warning}`,
 }]);
 
-// ---- 持有與可賣（中性島；放不下時按鍵換到下一行） ----
+// ---- 持有與可賣、用金額算股數（中性島；放不下時按鍵換到下一行） ----
 
 export const holdingRow = style({
     display: 'flex',
@@ -338,6 +339,42 @@ export const holdingKeys = style({
     gap: SPACE.s2,
     marginLeft: 'auto',
 });
+
+export const amountLabel = style({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: SPACE.s1,
+    flex: '1 1 9rem',
+    minWidth: 0,
+});
+
+export const amountInput = style([focusRing, {
+    width: '100%',
+    minWidth: 0,
+    height: TOUCH_MIN,
+    margin: 0,
+    padding: `0 ${SPACE.s3}`,
+    boxSizing: 'border-box',
+    borderRadius: RADIUS.md,
+    border: `1px solid ${vars.color.borderBright}`,
+    background: sj.elevatedBg,
+    color: vars.color.foreground,
+    fontFamily: 'inherit',
+    fontSize: INPUT_FONT_SIZE,
+    ...NUMERIC,
+    selectors: {
+        '&:disabled': { opacity: 0.45 },
+    },
+}]);
+
+/** 與輸入框底部對齊；點擊區由 Chip 擴到 TOUCH_MIN */
+export const amountKey = style({ alignSelf: 'flex-end' });
+
+export const amountNote = style([muted, NUMERIC, {
+    flex: '1 0 100%',
+    margin: 0,
+    overflowWrap: 'anywhere',
+}]);
 
 // ---- 資訊（中性島兩欄） ----
 
