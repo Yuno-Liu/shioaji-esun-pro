@@ -7,6 +7,11 @@ vi.mock('../../lib/trading-state', () => ({
     getTradingState: () => ({ loading: m.loading }),
     subscribeTradingState: (l: () => void) => { m.listeners.add(l); return () => { m.listeners.delete(l); }; },
 }));
+const server = vi.hoisted(() => ({ simulation: true as boolean | undefined, listeners: new Set<() => void>() }));
+vi.mock('../../lib/server-info-store', () => ({
+    knownServerInfo: () => (server.simulation === undefined ? undefined : { simulation: server.simulation }),
+    subscribeServerInfo: (l: () => void) => { server.listeners.add(l); return () => { server.listeners.delete(l); }; },
+}));
 const gate = vi.hoisted(() => ({ state: 'ready', listeners: new Set<() => void>() }));
 vi.mock('./resume-gate-runtime', () => ({
     getResumeGate: () => ({ state: gate.state }),
@@ -21,6 +26,7 @@ beforeEach(() => {
     done.mockReset();
     m.loading = false;
     gate.state = 'ready';
+    server.simulation = true;
     startReconnectRefresh();
 });
 afterEach(() => { vi.useRealTimers(); });
@@ -39,7 +45,7 @@ it('等 ResumeGate 同步與 lib 的讀取都結束', async () => {
     m.listeners.forEach(l => l());
     await vi.advanceTimersByTimeAsync(0);
     expect(done).toHaveBeenCalledOnce();
-    expect(m.listeners.size + gate.listeners.size).toBe(0);
+    expect(m.listeners.size + gate.listeners.size + server.listeners.size).toBe(0);
 });
 
 it('沒有要讀的：很快就繼續；一直讀不完：最多等 MAX_WAIT_MS', async () => {
@@ -52,5 +58,31 @@ it('沒有要讀的：很快就繼續；一直讀不完：最多等 MAX_WAIT_MS'
     expect(done).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(1);
     expect(done).toHaveBeenCalledTimes(2);
-    expect(m.listeners.size + gate.listeners.size).toBe(0);
+    expect(m.listeners.size + gate.listeners.size + server.listeners.size).toBe(0);
+});
+
+it('前景中斷線再連上、/info 很慢：知道伺服器模式、委託與持倉讀完後才繼續', async () => {
+    server.simulation = undefined; // 連線時 lib 清掉模式；ResumeGate 沒有同步
+    open();
+    await vi.advanceTimersByTimeAsync(READS_START_MS * 5);
+    expect(done).not.toHaveBeenCalled();
+    server.simulation = true;
+    server.listeners.forEach(l => l());
+    await vi.advanceTimersByTimeAsync(READS_START_MS / 2);
+    m.loading = true; // 得知模式後 lib 才開始讀
+    m.listeners.forEach(l => l());
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(done).not.toHaveBeenCalled();
+    m.loading = false;
+    m.listeners.forEach(l => l());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(done).toHaveBeenCalledOnce();
+    expect(m.listeners.size + gate.listeners.size + server.listeners.size).toBe(0);
+});
+
+it('一直不知道伺服器模式：最多等 MAX_WAIT_MS', async () => {
+    server.simulation = undefined;
+    open();
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+    expect(done).toHaveBeenCalledOnce();
 });
