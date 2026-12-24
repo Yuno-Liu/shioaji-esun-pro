@@ -76,6 +76,11 @@ vi.mock('../../hooks/use-watchlist', async () => {
     };
 });
 vi.mock('../../lib/product-search', () => ({ searchProducts: m.searchProducts }));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 vi.mock('../lib/hash-router', () => ({ navigate: m.navigate }));
 // 指數列的即時報價：與 useQuote 假實作共用同一份 m.quotes／m.listeners
 vi.mock('../../lib/stream', () => ({

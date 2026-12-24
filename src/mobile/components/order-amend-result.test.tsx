@@ -42,6 +42,8 @@ import { AMEND_RESULT_MAX_MS, ORDER_ACTION_TEXT, OrderActionSheet } from './orde
 import { SlideToConfirm } from './slide-to-confirm';
 import { noticeToastKind } from './toast-host';
 
+/** 改價／減量都把送出前的檢查交給 lib */
+const gated = { beforeSend: expect.any(Function) };
 const sinopac = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
 const esun = { account_type: 'S', broker_id: '8840', account_id: '0099887' };
 type Kind = 'price' | 'qty';
@@ -121,7 +123,7 @@ describe.each([
 
     it('減量：以減少量和送出前的已取消量判斷，只減一部分不算', async () => {
         await send('qty');
-        expect(m.updateQty).toHaveBeenCalledWith('o1', 2);
+        expect(m.updateQty).toHaveBeenCalledWith('o1', 2, gated);
         m.trades = [row(account, { cancel_quantity: 2 })];
         await tick(1_000);
         expect(titles()).toEqual(['減量已送出']);
@@ -230,7 +232,7 @@ describe.each([['永豐', sinopac], ['玉山', esun]])('%s：減量等待確認�
         await type('order-action-qty', '1');
         expect(slide().props.disabled).toBe(false);
         await confirm();
-        expect(m.updateQty.mock.calls).toEqual([['o1', 2], ['o1', 1]]);
+        expect(m.updateQty.mock.calls).toEqual([['o1', 2, gated], ['o1', 1, gated]]);
     });
 
     it('改單鎖解除時已經接手：送出成功的通知發出當下就擋住', async () => {
@@ -258,7 +260,7 @@ describe.each([['永豐', sinopac], ['玉山', esun]])('%s：減量等待確認�
         await type('order-action-price', '1085');
         expect(slide().props.disabled).toBe(false);
         await confirm();
-        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('o1', 1085);
+        expect(m.updatePrice).toHaveBeenCalledExactlyOnceWith('o1', 1085, gated);
         await open('cancel');
         expect(slide().props.disabled).toBe(false);
         m.cancelOrder.mockResolvedValue(row(account, { status: 'Cancelled', cancel_quantity: 5 }));

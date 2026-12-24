@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ContractInfo } from './types/contract';
 const m = vi.hoisted(() => ({ resolve: vi.fn(), emit: undefined as undefined | ((e: unknown) => void) }));
-vi.mock('./shioaji', () => ({ resolveContract: m.resolve }));
+vi.mock('./shioaji', () => ({ resolveContract: m.resolve, fetchContractInfo: m.resolve }));
 vi.mock('./stream', () => ({ registerCodeAlias: vi.fn(), onContractEvent: (l: (e: unknown) => void) => { m.emit = l; return () => { m.emit = undefined; }; } }));
 vi.mock('./tick-bands', () => ({ prefetchTickBands: vi.fn() }));
 import { getCachedContract, primeContract, refreshCachedContracts } from './contracts-cache';

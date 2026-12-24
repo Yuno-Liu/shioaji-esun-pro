@@ -6,6 +6,11 @@ import type { ContractInfo } from '../../../lib/types/contract';
 
 const h = vi.hoisted(() => ({ quote: undefined as unknown }));
 vi.mock('../../../hooks/use-stream', () => ({ useQuote: () => h.quote }));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 
 import { TicketQuoteRow, ticketChangeText } from './ticket-quote-row';
 
@@ -57,6 +62,13 @@ describe('上一個時段的價（上游 #674、#659）', () => {
         expect(at('ticket-quote-waiting')).toEqual(['等待成交']);
         expect(at('ticket-quote-change')).toEqual([]);
         expect(at('ticket-quote-volume')[0]).toContain('單:—　總:—');
+    });
+
+    it('今天的成交之後訂閱中斷過：不顯示它，等快照或新的成交', async () => {
+        h.quote = { tick: { ...old, date: '2026/12/23', time: '10:01:00' }, tradeOld: true };
+        await show(stock);
+        expect(at('ticket-quote-price')).toEqual(['997']);
+        expect(at('ticket-quote-waiting')).toEqual(['等待成交']);
     });
 
     it('沒有開盤的證據（假日）：照舊顯示最近的成交', async () => {

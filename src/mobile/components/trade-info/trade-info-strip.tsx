@@ -10,7 +10,6 @@
 // 小條改畫最低到最高、振幅以報價自身的參考價計（同桌面 quote-board）。
 
 import type { ReactNode } from 'react';
-import { useQuote } from '../../../hooks/use-stream';
 import type { ContractInfo } from '../../../lib/types/contract';
 import {
     dayTradeChip,
@@ -28,6 +27,7 @@ import {
     type InfoChip,
     type RangeInfo,
 } from '../../lib/trade-info';
+import { usePacedQuote } from '../../hooks/use-paced-quote';
 import type { HeaderStats } from '../../lib/quote-display';
 import { srOnly } from '../../styles/primitives.css';
 import * as styles from '../../styles/trade-info.css';
@@ -78,7 +78,7 @@ function Chip({ chip, children }: { chip: InfoChip; children?: ReactNode }) {
 
 /** 價位在停板：讀完整報價（含五檔）判斷鎖住與否；只在這時掛載 */
 function LimitChipWithBook({ code, contract, price }: { code: string; contract: ContractInfo; price: number }) {
-    const quote = useQuote(code);
+    const quote = usePacedQuote(code);
     const chip = limitChip(limitKind(contract, price, true, quote?.bidask));
     return chip ? <Chip chip={chip} /> : null;
 }

@@ -21,6 +21,8 @@ const m = vi.hoisted(() => {
             state: 'ready' | 'resyncing' | 'stale-data' | 'failed'; since: number; checks: null; staleAcknowledged: boolean; resumeSeq: number; message: string | null;
         },
         trading: {} as Record<string, unknown>,
+        /** 畫面上的（節流中還沒跟上時和 trading 不同）；未設定時同 trading */
+        shown: undefined as Record<string, unknown> | undefined,
         accounts: {} as { accounts: unknown[]; selectedStock: unknown; selectedFutures: unknown },
         contracts: {} as Record<string, unknown>,
         /** useContract 呼叫次數（每個持倉列每次渲染呼叫一次；稽核 P2 重繪範圍） */
@@ -140,6 +142,8 @@ vi.mock('../hooks/use-mobile-ticket', () => ({
     classifyTicketOutcome: (err: unknown) =>
         err instanceof m.OrderConfirmCancelled ? 'cancelled' : (err as { mutationNotStarted?: boolean } | null)?.mutationNotStarted === true ? 'not-sent' : 'unknown',
 }));
+// 顯示的節流見 hooks/use-paced-trading-state.test.ts
+vi.mock('../hooks/use-paced-trading-state', () => ({ usePacedTradingState: () => m.shown ?? m.trading }));
 vi.mock('../hooks/use-resume-gate', () => ({ useResumeGate: () => m.gate }));
 vi.mock('../lib/resume-gate-runtime', () => ({
     getResumeGate: () => m.gate,
@@ -232,6 +236,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     resetUnsettledForTest();
     m.live = true;
+    m.shown = undefined;
     m.gate = { state: 'ready', since: 0, checks: null, staleAcknowledged: false, resumeSeq: 0, message: null };
     m.accounts = { accounts: [stockAcc, stockAcc2, futAcc], selectedStock: stockAcc, selectedFutures: futAcc };
     m.contracts = { '2330': stk2330, TXFL6: txf };
@@ -1995,6 +2000,24 @@ describe('多選市價出清（§7.7、§10 S10）', () => {
         await act(async () => { slide()!.props.onConfirm(); });
         for (const f of sendFns()) expect(f).not.toHaveBeenCalled();
         expect(isBatchExitActive()).toBe(false);
+    });
+
+    it('每筆送出前讀最新的持倉，不讀畫面上還沒更新的：執行中數量改變的那一筆略過', async () => {
+        fakeLib();
+        await render();
+        await click(one('position-select-mode'));
+        await click(one('position-select-all'));
+        await click(one('position-clear-out'));
+        await waitFor('batch-exit-sheet');
+        m.placeStockExitByShares.mockImplementationOnce(async () => {
+            sent.push('first');
+            m.shown = m.trading; // 畫面停在舊的
+            setPositions(mixed().map(p => (p.id === 4 ? { ...p, quantity: 1000 } : p)) as AccountedPosition[]);
+            return [];
+        });
+        await act(async () => { slide()!.props.onConfirm(); });
+        await waitFor('batch-exit-summary');
+        expect(sent).toEqual(['first', '2317 Buy 1000', 'TXFL6 Sell 2']);
     });
 
     it('已核准、送出中按「停止剩餘」：這筆照常送完，其餘未送出', async () => {

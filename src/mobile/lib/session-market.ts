@@ -25,7 +25,8 @@ const TRIAL_BELONGS_MS = 12 * 3600_000;
 
 /** trade：最近一筆真實成交（呼叫端已排除試撮）。opened：useLastOpen() */
 export function sessionMarket<T extends Timed>(
-    quote: { tick?: Timed; bidask?: Timed } | null | undefined,
+    /** oldBook：訂閱中斷過的五檔（use-paced-quote），不能點價，但仍能證明開過盤 */
+    quote: { tick?: Timed; bidask?: Timed; oldBook?: Timed } | null | undefined,
     trade: T | undefined,
     snapshot: Snapshot | null | undefined,
     opened: number,
@@ -37,7 +38,7 @@ export function sessionMarket<T extends Timed>(
         return { trade: oldTrade ? undefined : trade, snapshot: oldSnapshot ? undefined : snap, waiting: false, unproven: false };
     }
     const proof = (f: Timed | undefined) => (f?.simtrade && marketTime(f.date, f.time) - opened > TRIAL_BELONGS_MS ? undefined : f);
-    const frames = { tick: proof(quote?.tick), bidask: proof(quote?.bidask) } as Parameters<typeof sessionOpened>[0];
+    const frames = { tick: proof(quote?.tick), bidask: proof(quote?.bidask ?? quote?.oldBook) } as Parameters<typeof sessionOpened>[0];
     if (sessionOpened(frames, snap, opened)) return { trade: undefined, snapshot: undefined, waiting: true, unproven: false };
     return { trade, snapshot: snap, waiting: false, unproven: oldTrade || (oldSnapshot && snap.close > 0) };
 }

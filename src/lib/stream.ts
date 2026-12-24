@@ -8,6 +8,7 @@ import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
 import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
+import { isFeedClosed, isOldFrame, markOldFrame, noteAllFeedsBroken, onFeedBreak } from './book-continuity';
 import { isTrialFrame } from './trial-frame';
 import {
     normalizeOrderEvent,
@@ -103,6 +104,8 @@ function emitFullContractRefresh(
     action: 'RECONNECT' | 'MAINTENANCE',
     eventId: string,
     publishedAt: string,
+    /** Fork：這個視窗自己什麼時候通知（預設立即）；彈出視窗一律立即通知 */
+    local: (emit: () => void) => void = emit => emit(),
 ) {
     const change: ContractChangeEvent = {
         event_id: eventId,
@@ -115,9 +118,14 @@ function emitFullContractRefresh(
         info_scope: 'ALL',
         info_shards: [],
     };
-    emitContractChange(change);
+    local(() => emitContractChange(change));
     shared?.publish({ kind: 'event', name: 'contract_event', raw: JSON.stringify(change) });
 }
+
+// Fork hook（src/mobile/lib/reconnect-refresh.ts）：重新連線後，這個視窗的商品重讀等它完成
+// （手機先讀委託與持倉）。不設定時立即通知。
+let reconnectRefreshWait: (() => Promise<void>) | null = null;
+export function setReconnectRefreshWait(wait: (() => Promise<void>) | null) { reconnectRefreshWait = wait; }
 
 // React 通知採 50ms 批次 — 開盤 tick 風暴（多面板×多檔訂閱）下逐筆
 // 同步喚醒所有 useSyncExternalStore 訂閱者，會被 React 19 判定成巢狀
@@ -159,6 +167,29 @@ function emitQuote(code: string, oddLot = false) {
     }
 }
 
+// Fork：訂閱或連線中斷過，手上的五檔與成交就不再是現在的（lib/book-continuity）；沒有指定代碼＝全部
+function breakFrames(code: string, type: 'Tick' | 'BidAsk', oddLot: boolean) {
+    const q = (oddLot ? oddQuotes : quotes).get(code);
+    const fresh = (type === 'BidAsk' ? [q?.bidask] : [q?.tick, q?.lastTrade]).filter(f => !!f && !isOldFrame(f));
+    if (fresh.length === 0) return;
+    for (const f of fresh) markOldFrame(f!);
+    emitQuote(code, oddLot);
+}
+function breakAllFrames() {
+    noteAllFeedsBroken();
+    for (const type of ['Tick', 'BidAsk'] as const) {
+        for (const code of quotes.keys()) breakFrames(code, type, false);
+        for (const code of oddQuotes.keys()) breakFrames(code, type, true);
+    }
+}
+onFeedBreak((codes, type, oddLot) => {
+    for (const code of codes) {
+        breakFrames(code, type, oddLot);
+        const alias = codeAlias.get(code);
+        if (alias) breakFrames(alias, type, oddLot);
+    }
+});
+
 // 伺服器端落後丟掉的事件：SDK 1.8.1 起在同一條 SSE 送 `<事件>_gap`
 // （{"type":"lagged","dropped":N}；台股 tick_stk／tick_fop 目前不送，美股成交、kbar、
 // scanner 等會送）。先記下來，查成交漏收（#555）。K 線的量用累計量相減，漏掉的
@@ -183,6 +214,7 @@ function setStatus(s: StreamStatus) {
     if (status !== s) {
         if (s === 'live') connectionEpoch += 1;
         status = s;
+        breakAllFrames(); // Fork：斷線期間漏掉的五檔與成交不會補送
         statusListeners.forEach((l) => l());
     }
     if (shared?.isOwner()) shared.publish({ kind: 'status', status: s, heartbeat: lastHeartbeat });
@@ -190,6 +222,9 @@ function setStatus(s: StreamStatus) {
 
 function handleTick(raw: string) {
     const tick = JSON.parse(raw) as SseTick;
+    // Fork：退訂後才晚到的，之後不會再更新
+    const late = isFeedClosed(tick.code, 'Tick', !!tick.intraday_odd);
+    if (late) markOldFrame(tick);
     if (tick.intraday_odd) {
         // 零股：獨立 store、不進 onAnyTick（成交明細／整股觸價只看整股）
         ingestOddTick(tick);
@@ -197,7 +232,11 @@ function handleTick(raw: string) {
     }
     ingestTick(tick);
     const alias = codeAlias.get(tick.code);
-    if (alias) ingestTick({ ...tick, code: alias });
+    if (alias) {
+        const aliased = { ...tick, code: alias };
+        if (late) markOldFrame(aliased);
+        ingestTick(aliased);
+    }
 }
 
 // 美股（#198）：轉成 SseTick／SseBidAsk，code 是 `US:CODE`，與台股同一個 store
@@ -385,6 +424,9 @@ function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): Quote
 
 function handleBidAsk(raw: string) {
     const bidask = JSON.parse(raw) as SseBidAsk;
+    // Fork：退訂後才晚到的，之後不會再更新
+    const late = isFeedClosed(bidask.code, 'BidAsk', !!bidask.intraday_odd);
+    if (late) markOldFrame(bidask);
     if (bidask.intraday_odd) {
         oddQuotes.set(bidask.code, nextBidAskState(oddQuotes.get(bidask.code), bidask));
         emitQuote(bidask.code, true);
@@ -392,7 +434,11 @@ function handleBidAsk(raw: string) {
     }
     ingestBidAsk(bidask);
     const alias = codeAlias.get(bidask.code);
-    if (alias) ingestBidAsk({ ...bidask, code: alias });
+    if (alias) {
+        const aliased = { ...bidask, code: alias };
+        if (late) markOldFrame(aliased);
+        ingestBidAsk(aliased);
+    }
 }
 
 function ingestBidAsk(bidask: SseBidAsk) {
@@ -831,7 +877,8 @@ function replay(onlyCapabilities: boolean): Promise<void> {
     });
     return replaying;
 }
-function resubscribeAll(): Promise<void> { return replay(false); }
+// Fork：送完才算接上，這之前讀的快照可能漏掉成交（lib/book-continuity）
+function resubscribeAll(): Promise<void> { return replay(false).finally(noteAllFeedsBroken); }
 /** 測試用：直接跑一次重播（不經 SSE 重連） */
 export function replayRegisteredSubscriptionsForTest(): Promise<void> { return replay(false); }
 function resubscribeCapabilities(): Promise<void> {
@@ -1170,12 +1217,20 @@ function connect() {
         if (silentConnections === 0) retryDelay = 1000;
         heartbeatSinceOpen = false;
         markActivity();
+        const firstLive = connectionEpoch === 0;
+        const source = es;
         setStatus('live');
         // SSE does not replay contract changes missed while disconnected —
         // re-query on every successful connection so a daily update cannot
         // stay stale.
         const now = new Date().toISOString();
-        emitFullContractRefresh('RECONNECT', `reconnect:${now}`, now);
+        emitFullContractRefresh('RECONNECT', `reconnect:${now}`, now, emit => {
+            // Fork：頁面剛開、第一次就連上：商品才剛讀，不重讀，也不打斷還在載入的自選清單
+            if (firstLive && startupFailures === 0 && pageAge() < STARTUP_WINDOW_MS) return;
+            if (!reconnectRefreshWait) emit();
+            // 等待期間又斷線：下一次連上會再通知
+            else void reconnectRefreshWait().finally(() => { if (es === source) emit(); });
+        });
         if (everDown) {
             everDown = false;
             void resubscribeAll(); // server may have restarted — replay subs
@@ -1267,6 +1322,7 @@ async function watchMaintenance() {
         const h = (await res.json()) as { last_maintenance?: string };
         const lm = h.last_maintenance ?? null;
         if (lastMaintenance !== null && lm !== lastMaintenance) {
+            breakAllFrames(); // Fork：訂閱已經斷了，重新訂閱後的才是現在的
             await resubscribeAll();
             // Contract events are not replayed. The server can rebuild its
             // client while this EventSource reconnects, so use maintenance as

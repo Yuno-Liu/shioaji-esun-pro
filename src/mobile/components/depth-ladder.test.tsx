@@ -9,10 +9,17 @@ import type { AccountedTrade } from '../../lib/types/order';
 
 const quoteMock = vi.hoisted(() => ({ useQuote: vi.fn(), useStreamStatus: vi.fn(() => 'live') }));
 vi.mock('../../hooks/use-stream', () => quoteMock);
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
 
 const storeMock = vi.hoisted(() => ({ openTicket: vi.fn() }));
 vi.mock('../lib/mobile-store', () => storeMock);
 
+import { setQuoteFeed } from '../../lib/book-continuity';
+import { BOOK_WAIT_MAX_MS, BOOK_WAIT_MS } from '../hooks/use-paced-quote';
 import * as tradeStyles from '../styles/trade.css';
 import { DepthLadder, depthBook, depthMaxVolume, depthOddCapable, DepthOddToggle, type DepthLadderProps } from './depth-ladder';
 
@@ -314,10 +321,74 @@ describe('DepthLadder（page）', () => {
 
     it('沒有五檔：顯示提示，不顯示總量列與比例條', async () => {
         quoteMock.useQuote.mockImplementation(() => undefined);
-        await render();
+        vi.useFakeTimers();
+        try {
+            await render();
+            // 剛進頁：第一份五檔還沒到，先畫 5 列空格並說明載入中，不說沒有報價
+            expect(allById('depth-row-5')).toHaveLength(1);
+            expect(text(byId('depth-total'))).toBe('五檔載入中…');
+            expect(text(byId('depth-ladder'))).not.toContain('尚無五檔報價');
+            // 訂閱還沒送出（慢速網路）：3 秒從訂閱後才開始算
+            await act(async () => { await vi.advanceTimersByTimeAsync(BOOK_WAIT_MS * 2); });
+            expect(text(byId('depth-total'))).toBe('五檔載入中…');
+            await act(async () => { setQuoteFeed(contract, 'BidAsk', false, 'open'); });
+            await act(async () => { await vi.advanceTimersByTimeAsync(BOOK_WAIT_MS - 1); });
+            expect(text(byId('depth-total'))).toBe('五檔載入中…');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        } finally {
+            setQuoteFeed(contract, 'BidAsk', false, 'closed');
+            vi.useRealTimers();
+        }
         expect(text(byId('depth-ladder'))).toContain('尚無五檔報價');
         expect(allById('depth-total')).toHaveLength(0);
         expect(allById('depth-ratio')).toHaveLength(0);
+    });
+
+    it('訂閱中斷過的舊五檔：先等新的；等不到就標示時間，價位不能點、不判鎖漲停；新的到了才能點', async () => {
+        // 委買一在漲停、沒有委賣：現在的五檔會標「鎖漲停」
+        const oldBook = { ...BIDASK, time: '10:01:05.123456', bid_price: ['1175', '1170', '0', '0', '0'], bid_volume: [500, 9, 0, 0, 0], ask_price: ['0', '0', '0', '0', '0'], ask_volume: [0, 0, 0, 0, 0] };
+        quoteMock.useQuote.mockImplementation(() => ({ oldBook, tick: { ...TICK, close: '1175', price_chg: '191' }, lastDir: 0, seq: 1, flashSeq: 0 }));
+        const onPick = vi.fn();
+        vi.useFakeTimers();
+        try {
+            await render([], { onPick });
+            expect(text(byId('depth-total'))).toBe('五檔載入中…');
+            expect(text(byId('depth-ladder'))).not.toContain('1,175');
+            expect(allById('depth-old')).toHaveLength(0);
+            await act(async () => { await vi.advanceTimersByTimeAsync(BOOK_WAIT_MAX_MS); }); // 訂閱一直沒有結果
+        } finally {
+            vi.useRealTimers();
+        }
+        expect(text(byId('depth-bid-1'))).toContain('1,175');
+        expect(text(byId('depth-old'))).toContain('11/05 10:01:05');
+        expect(byId('depth-ladder').findAllByType('button')).toHaveLength(0);
+        expect(allById('depth-lock')).toHaveLength(0);
+        quoteMock.useQuote.mockImplementation(() => ({ bidask: BIDASK, tick: TICK, lastDir: 0, seq: 2, flashSeq: 0 }));
+        await act(async () => { view!.update(createElement(DepthLadder, { code: '2330', contract, trades: [], onPick })); });
+        expect(allById('depth-old')).toHaveLength(0);
+        await act(async () => { byId('depth-bid-1').props.onClick(); });
+        expect(onPick).toHaveBeenCalledExactlyOnceWith(984, 'bid');
+    });
+
+    it('超過 30 秒沒有新的五檔：標示它的時間，照樣可以點價；新的到了就拿掉', async () => {
+        const onPick = vi.fn();
+        const show = (time: string) => quoteMock.useQuote.mockImplementation(() => ({ bidask: { ...BIDASK, time }, tick: TICK, lastDir: 0, seq: 1, flashSeq: 0 }));
+        vi.useFakeTimers({ now: Date.UTC(2026, 10, 5, 2, 0, 1) }); // 台北 10:00:01
+        try {
+            show('10:00:00');
+            await render([], { onPick });
+            await act(async () => { await vi.advanceTimersByTimeAsync(28_999); });
+            expect(allById('depth-quiet')).toHaveLength(0);
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(text(byId('depth-quiet'))).toBe('11/05 10:00:00 的五檔，之後沒有收到新的');
+            await act(async () => { byId('depth-bid-1').props.onClick(); });
+            expect(onPick).toHaveBeenCalledExactlyOnceWith(984, 'bid');
+            show('10:00:30');
+            await act(async () => { view!.update(createElement(DepthLadder, { code: '2330', contract, trades: [], onPick })); });
+            expect(allById('depth-quiet')).toHaveLength(0);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 });
 

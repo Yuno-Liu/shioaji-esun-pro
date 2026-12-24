@@ -1,6 +1,6 @@
 // src/mobile/routes/positions-page.tsx — 持倉（規格 §6.6）
 //
-// - 資料：useTradingState().positions（含帳戶；現價隨即時 tick 更新）；帳戶篩選「全部」或單一帳戶；
+// - 資料：usePacedTradingState().positions（含帳戶；現價與損益隨即時 tick 更新，每秒最多約 4 次；數量等其他改變立即顯示）；帳戶篩選「全部」或單一帳戶；
 //   市場分段「全部／股票／期貨／選擇權」（期權依商品 security_type；商品資料未載入時不歸類）；
 //   排序「券商順序／損益／報酬率／市值／代碼」；依帳戶分組並顯示小計（筆數、市值、損益）。
 //   queries.positions 的對帳原因 banner；「⟳」＝refreshTradingState('positions')，6 秒冷卻。
@@ -75,7 +75,7 @@ import { esunStockLegProblem } from '../../lib/order-route';
 import { creditExitLabel, stockExitFor, type CreditExitCond } from '../../lib/stock-exit-cond';
 import { notify, placeQuickOrder, placeStockExitByShares } from '../../lib/trade';
 import { discountText, type TradingCostSettings } from '../../lib/trading-cost-settings';
-import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, useTradingState, type TradingQueryStatus } from '../../lib/trading-state';
+import { getTradingState, RECONCILE_REASON_LABELS, refreshTradingState, type TradingQueryStatus } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Action } from '../../lib/types/order';
 import type { Account, AccountedPosition, Position, StockPosition } from '../../lib/types/portfolio';
@@ -110,6 +110,7 @@ import { RouteBadge } from '../components/route-badge';
 import { CondCloseNote, CondPositionButton } from '../components/cond/cond-entry';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from '../components/route-error-boundary';
 import { classifyTicketOutcome, OUTCOME_UNKNOWN_TITLE } from '../hooks/use-mobile-ticket';
+import { usePacedTradingState } from '../hooks/use-paced-trading-state';
 import { useResumeGate } from '../hooks/use-resume-gate';
 import { notStarted } from '../lib/errors';
 import { batchSummaryText, runBatchExit, type BatchExitItem, type BatchItemState } from '../lib/batch-exit';
@@ -1115,7 +1116,7 @@ interface BatchCandidate {
 }
 
 export function PositionsPage() {
-    const trading = useTradingState();
+    const trading = usePacedTradingState();
     const accounts = useAccounts();
     const live = useTradingLive();
     const gate = useResumeGate();
@@ -1457,9 +1458,9 @@ export function PositionsPage() {
     }
     // 不能開始的原因（預覽面板停用滑塊並顯示）：單筆平倉進行中、另一個批次仍在處理（例如離開本頁前開始的）、下單面板或確認進行中、閘門
     const batchBlock = closing || batchActive || dispatching || switchLocked ? POSITIONS_TEXT.batchBusy : gateProblem;
-    const latestLive = useRef({ positions, live });
+    const latestLive = useRef(live);
     useLayoutEffect(() => {
-        latestLive.current = { positions, live };
+        latestLive.current = live;
     });
 
     const startBatch = async (envs: ReadonlyMap<string, boolean | undefined>) => {
@@ -1491,10 +1492,11 @@ export function PositionsPage() {
         try {
             await runBatchExit(items, {
                 current: (item) => {
-                    const p = latestLive.current.positions.find(x => positionKey(x) === item.key);
+                    // 畫面的持倉有節流：這裡直接讀最新的
+                    const p = getTradingState().positions.find(x => positionKey(x) === item.key);
                     return p ? { position: p, plan: closePlanFor(p, getCachedContract(p.code)) } : null;
                 },
-                gateProblem: () => batchGateProblem(latestLive.current.live, startSeq),
+                gateProblem: () => batchGateProblem(latestLive.current, startSeq),
                 execute: executeClose,
                 stopRequested: () => batchStopRef.current,
                 onState: (i, st) => {

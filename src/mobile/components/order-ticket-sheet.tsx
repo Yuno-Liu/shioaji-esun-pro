@@ -30,7 +30,6 @@ import { ODD_LOT_MAX_SHARES, ODD_LOT_WAITING, orderQtyUnit, SHARES_PER_LOT } fro
 import { FUTURES_OCTYPES, ORDER_TYPES, orderTypeDisabledReason, PRICE_TYPE_LABEL, priceTypeDisabledReason, priceTypesFor } from '../../lib/order-conditions';
 import { maskMoney, usePrivacyMode, usePrivacyMoney } from '../../lib/privacy';
 import { manualStockCreditHint } from '../../lib/stock-exit-cond';
-import { useTradingState } from '../../lib/trading-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { FuturesOCType, FuturesPriceType, OrderType } from '../../lib/types/order';
 import {
@@ -46,6 +45,7 @@ import {
     type PriceSource,
     type TicketFields,
 } from '../hooks/use-mobile-ticket';
+import { useTradingExceptPrices } from '../hooks/use-trading-view';
 import { closeTicket, US_NO_TRADE_TEXT, useMobileUi, type TicketRequest } from '../lib/mobile-store';
 import { isUsKey } from '../lib/product-key';
 import { formatNumber, formatToTick } from '../lib/num-format';
@@ -206,7 +206,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
     const t = useMobileTicket(ticket, contract);
     const priv = usePrivacyMode();
     const privMoney = usePrivacyMoney();
-    const trading = useTradingState();
+    const trading = useTradingExceptPrices();
     const [priceBlurred, setPriceBlurred] = useState(false);
     const [lockNoteOpen, setLockNoteOpen] = useState(false);
     const [flashKey, setFlashKey] = useState(0);

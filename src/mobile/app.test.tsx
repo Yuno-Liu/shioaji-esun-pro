@@ -19,7 +19,10 @@ const m = vi.hoisted(() => ({
 }));
 
 vi.mock('../lib/stream', () => ({ ensureStream: () => undefined }));
-vi.mock('../lib/trading-state', () => ({ useTradingState: () => ({ trades: [] }) }));
+vi.mock('../lib/trading-state', () => {
+    const state = { trades: [] };
+    return { useTradingState: () => state, getTradingState: () => state, subscribeTradingState: () => () => undefined };
+});
 vi.mock('./components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => createElement('div', { 'data-testid': 'mock-toast-host' }) }));
 vi.mock('./components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => createElement('div', { 'data-testid': 'mock-confirm-sheet' }) }));

@@ -167,6 +167,78 @@ it('shows the first resolved product while another watchlist contract is still p
     expect(state.items.map((item) => item.contract.code)).toEqual(['A', 'B']);
 });
 
+// fork：價格不等最慢的一檔商品資料
+const pendingInfo = (slow: string[]) => {
+    const finish = new Map<string, () => void>();
+    const info = (code: string) => ({ code, security_type: 'STK', exchange: 'TSE', target_code: null });
+    mocks.info.mockImplementation((code: string) => slow.includes(code)
+        ? new Promise((resolve) => { finish.set(code, () => resolve(info(code))); })
+        : Promise.resolve(info(code)));
+    return finish;
+};
+const askedCodes = () => mocks.snapshots.mock.calls.map(([contracts]) => contracts.map(({ code }: { code: string }) => code));
+const prices = () => state.items.map((item) => [item.contract.code, item.snapshot?.close]);
+
+it('一檔商品資料很慢：其他列先出現並有價格，順序照清單；慢的到了只補查它自己', async () => {
+    vi.useFakeTimers();
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['A', 'B', 'C', 'D'].map((code) => ({ code, security_type: 'STK' })) },
+    ]);
+    const finish = pendingInfo(['B']);
+    mocks.snapshots.mockImplementation(async (contracts: { code: string }[]) => contracts.map(({ code }) => ({ code, close: code.charCodeAt(0), datetime: '2026-12-24T09:00:00' })));
+    await act(async () => { root = create(createElement(Probe)); });
+    expect(askedCodes()).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(prices()).toEqual([['A', 65], ['C', 67], ['D', 68]]);
+    expect(state.loading).toBe(true); // 還不能編輯
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(askedCodes()).toEqual([['A', 'C', 'D']]);
+    await act(async () => { finish.get('B')!(); });
+    expect(state.loading).toBe(false);
+    expect(prices()).toEqual([['A', 65], ['B', 66], ['C', 67], ['D', 68]]);
+    expect(askedCodes()).toEqual([['A', 'C', 'D'], ['B']]);
+});
+
+it('載入中換清單：舊清單不再查價，也不蓋掉新清單', async () => {
+    vi.useFakeTimers();
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['A', 'B'].map((code) => ({ code, security_type: 'STK' })) },
+        { id: 'second', name: '第二組', contracts: [{ code: 'X', security_type: 'STK' }] },
+    ]);
+    const finish = pendingInfo(['B']);
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => { state.setActiveList('second'); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+    await act(async () => { finish.get('B')!(); });
+    expect(state.items.map((item) => item.contract.code)).toEqual(['X']);
+    expect(askedCodes()).toEqual([['X']]);
+});
+
+it('第一次載入中收到商品異動：不丟掉已讀的重來，讀完再重讀一次', async () => {
+    vi.useFakeTimers();
+    mocks.fetchLists.mockResolvedValue([
+        { id: 'first', name: '我的自選', contracts: ['A', 'B'].map((code) => ({ code, security_type: 'STK' })) },
+    ]);
+    const finish = pendingInfo(['B']);
+    await act(async () => { root = create(createElement(Probe)); });
+    await act(async () => {
+        mocks.contractEvent?.({ base_changed: true, info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.info).toHaveBeenCalledTimes(2);
+    mocks.info.mockImplementation(async (code: string) => ({ code, security_type: 'STK', exchange: 'TSE', target_code: null, reference: 200 }));
+    await act(async () => { finish.get('B')!(); });
+    expect(mocks.info).toHaveBeenCalledTimes(4);
+    expect(state.loading).toBe(false);
+    expect(state.items.map((item) => [item.contract.code, item.contract.reference])).toEqual([['A', 200], ['B', 200]]);
+    // 之後的異動照常立即重讀
+    await act(async () => {
+        mocks.contractEvent?.({ base_changed: true, info_changed: true, security_type: 'STK' });
+        await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(mocks.info).toHaveBeenCalledTimes(6);
+});
+
 it('keeps the final custom order on the server after rapid moves complete out of order', async () => {
     mocks.fetchLists.mockResolvedValue([
         { id: 'first', name: '我的自選', contracts: ['A', 'B', 'C'].map((code) => ({ code, security_type: 'STK' })) },

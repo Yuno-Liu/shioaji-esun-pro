@@ -1451,7 +1451,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 
 - 只動畫 transform／opacity；手勢與彈簧在同一 rAF 迴圈直接寫 style，拖曳中不 setState（滑塊只在跨 5% 與門檻時更新語意 state）；will-change 只在動畫期間。
 - 模糊層：底部 chrome 一片＋通知；面板開啟時 chrome 實心；canvas 上方與 sticky 列不模糊。
-- 即時資料節流沿用：行情 50ms 合併、自選列 100ms、圖表 100ms；PriceFlash 同格 ≥350ms、只閃可見格；量條 120ms scaleX。
+- 即時資料節流沿用：行情 50ms 合併、自選列、交易頁標頭、五檔、下單面板與圖表 100ms、持倉頁現價與損益 250ms；PriceFlash 同格 ≥350ms、只閃可見格；量條 120ms scaleX。
 - 自選改版後，每次進入自選頁的請求上限如下（自選清單本身由 WatchlistProvider 常駐讀取，不另計）：
   - 處置清單 GET ≤1（30 分鐘內 0）。
   - 指數快照 POST ≤1（10 分鐘內 0）。
@@ -1518,6 +1518,12 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
   - 持倉頁每秒 50 筆：JS 149 → 102 ms/s，主執行緒 360 → 314 ms/s。
   - 自選頁大致持平（每秒 300 筆 181 → 186 ms/s，在誤差內）。
   - 兩次都只有零星 1 筆 64–88ms 長任務。主執行緒其餘時間主要是樣式、版面與繪製（P12，需實機 trace 再處理）。
+- **行情與交易狀態的重繪範圍**（2026-12-24）：
+  - `hooks/use-paced-quote.ts`：閒置時第一筆立即顯示，之後每 100 ms 顯示最新的一筆。交易頁標頭只看成交；下單面板只看成交價、買一、賣一（加上試撮與換分鐘，用來判斷開盤）；五檔看成交與五檔（內外盤比、鎖漲跌停、價位著色都來自成交）。
+  - 進入試撮前最後一筆真實成交還沒顯示時，先顯示它再顯示試撮，避免「上一筆真實成交」漏掉。
+  - 下單面板的交易狀態用 `hooks/use-trading-view.ts`：只有持倉現價與損益改變時不重繪；當日虧損上限到達或解除時照樣重繪。
+  - 分頁列用 `hooks/use-trading-value.ts` 只看未成交筆數與是否需要對帳。風控損益餵送（`use-risk-pnl-feed.ts`）不節流。
+  - 持倉頁用 `hooks/use-paced-trading-state.ts`：現價與損益每 250 ms 更新，其他改變立即顯示。
 - **首屏**：本輪後手機首屏 **217.7 KiB**（16 個 JS），仍在 ≤218 KiB 內但只剩 0.3 KiB。增加的 1.2 KiB 是殼層必須常駐的閒置預載排程、`preload()` 與快取格式化（`lib/utils/ticksize` 原本就在首屏，沒有重複帶入）。桌面 `index.html` 771.6 KiB、`approval.html` 79.2 KiB 不變。**之後再加首屏程式碼前必須先拆分**，候選：自選編輯模式才用到的 `watch-reorder.ts` 改延遲載入。
 - **上游同步後**（2026-11-06，上游 65 個提交）：手機首屏 **218.9 KiB**（16 個 JS），**超過本節目標 0.9 KiB**，仍遠低於規格 §9.4 的 400 KB。增加的 1.2 KiB 全在共用的 `src` chunk（上游 lib：搜尋改版、權證市場分類等），手機自有 chunk 沒變。下一步：把 `watch-reorder.ts` 拆成編輯模式才載入（`useListReorder` 由列表元件一直呼叫，需把編輯模式列表拆成延遲元件，另案處理）。桌面 `index.html` 802.7 KiB（上游新功能）、`approval.html` 79.3 KiB。
 - **第 1 期**（2026-11-08）：
@@ -1544,7 +1550,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 - **第 3 批**（2026-11-09，走勢 X 軸固定與漲跌停範圍，全在交易頁 chunk）：首屏 **222,495 bytes**（不變，差異為 chunk 雜湊的 gzip 浮動）。
 - **第 5 批**（2026-11-09，漲停／跌停標示、盤中異動名稱、產業成分股）：首屏 **222,772 bytes（15 個 JS）**，+85（相對 main 222,687；含後續排行以 change_type 標示與窄螢幕排行列 CSS）：`quoteLimit` 判斷、列上的 class 切換與無障礙名稱、`limitPrice` 兩個 class；「漲停／跌停」文字放在 CSS `::before`，不佔 JS。名稱查詢佇列（`lib/contract-names`）與成分股清單都在延遲載入的 chunk。試合併量測：＋股期固定清單（PR #12）**223,247 bytes**；＋PR #12＋今日額度即時化（PR #13）**223,254 bytes**，都在下一行調整後的 ≤219 KiB（224,256 bytes）內。
 - **首屏目標調整**（2026-11-09，主代理決定）：手機首屏 JS（gzip）目標由 ≤218 KiB（223,232 bytes）放寬為 **≤219 KiB（224,256 bytes）**。原因：使用者要求的功能必須放在首屏共用程式碼——QuoteRow 的漲停／跌停標示（第 5 批）與股期固定清單的分頁與排序入口（PR #12），兩者都已先壓到最小（文字放 CSS、邏輯延遲載入）；之後任何首屏增量都要先在首屏刪減等量位元組。
-- 未處理（需要修改 `src/lib`，R2 不允許，列入 §16）：trading-state 每筆 tick 重算全部持倉並發布、每秒以 BroadcastChannel 傳出整份 state（P2 根因、P14）；SSE 第一次連線就發 RECONNECT 合約刷新，冷啟動同一份合約抓 3 次（P4）；自選快照等全部合約 info 才讀，LCP 被最慢的一筆卡住（P5）；首屏帶入 Tauri 橋接、閃電下單模組、MockEsunDriver 與玉山整合（P6、P7、P8、P15，稽核估計合計約 50 KiB gzip）。
+- 未處理（需要修改 `src/lib`，R2 不允許，列入 §16）：trading-state 每筆 tick 重算全部持倉並發布、每秒以 BroadcastChannel 傳出整份 state（P2 根因、P14）；~~SSE 第一次連線就發 RECONNECT 合約刷新，冷啟動同一份合約抓 3 次（P4）；自選快照等全部合約 info 才讀，LCP 被最慢的一筆卡住（P5）~~（2026-12-24 已處理，見[規格 §7.4](mobile-trading-spec.md)「商品資料的重讀」）；首屏帶入 Tauri 橋接、閃電下單模組、MockEsunDriver 與玉山整合（P6、P7、P8、P15，稽核估計合計約 50 KiB gzip）。
 - **第 3 批**（2026-11-09，已實現損益自訂區間）：首屏 **222,529 bytes**（+17：segmented 的 wrap 變體在首屏 `ui/segmented`；卡片、日期欄、驗證與玉山視窗都在延遲載入的帳戶頁 chunk），在 223,232 內。
 - **第 4 批**（2026-11-09，自選固定清單「股期近月／遠月」與排序）：首屏 **223,125 bytes（15 個 JS）**，+439：兩個分頁標籤、兩個 lazy 入口、顯示順序與排序鍵槽、固定清單時隱藏編輯入口、排序檢視隱藏上移／下移；清單與排序邏輯都在延遲載入的 `futures-list`（3.3 KiB gzip）與 `watch-sort`（2.8 KiB gzip）chunk，在 223,232 內。
 - **第 6 批**（2026-11-09，持倉排序、產業列排序；以 accept/p5＝main＋PR #12／#13／#14 為基準 223,263）：首屏 **223,278 bytes**（+15），在 ≤219 KiB（224,256）內；持倉排序在延遲載入的 `holdings-list`（靜態匯入 `watch-sort`）、產業排序在市場頁 chunk，沒有新的首屏程式碼（差異為 chunk 雜湊的 gzip 浮動）。
@@ -1644,12 +1650,12 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
     - 債券 ETF 證交稅停徵目前寫到 2026-12-31（只限代號 B 結尾的被動式）。行政院 2026-10-01 通過修法草案，擬延長到 2036-12-31，並自 2027-01-01 納入主動式債券 ETF（代號 D 結尾），尚待立法院三讀；通過後需要更新共用模組。
     - 玉山庫存明細的融資利息估算沿用桌面元件 `src/components/esun-position-details.tsx` 的 `esunMarginLotEstimates`，仍計到今天，和手機損益明細的 T+2 不一致；玉山明細原有的券商「損益平衡價」與成本推導照舊保留。
 17. 2026-11-06 安全與效能稽核後的殘留項目（需要修改 `src/lib`、部署環境或使用者決定，本輪未處理）：
-    - 改價、減量只在呼叫 lib 之前同步檢查一次 ResumeGate 與 LIVE；lib 內 `prepareOrderMutation` 有 await，這段期間切到背景或進入 resyncing 仍會送出（稽核 F6）。要補需讓 `updateOrderPrice`／`updateOrderQty` 支援 `beforeDispatch`（上游 lib）。
+    - ~~改價、減量只在呼叫 lib 之前檢查一次 ResumeGate 與 LIVE（稽核 F6）~~：2026-12-24 已修正。`updateOrderPrice`／`updateOrderQty` 可帶 `beforeSend`（永豐與玉山），手機在 lib 的等待（查價格、取鎖、對帳）之後、送出前一刻再檢查一次環境切換、ResumeGate 與 LIVE；不通過就是「未送出」，不鎖住減量、也不留下等待確認的紀錄。
     - 只允許一個 Tailscale 帳號（F1）：**可以使用，預設關閉**。設定 `WEB_ALLOWED_TAILSCALE_LOGIN` 後由 nginx 檢查 `Tailscale-User-Login`；啟用前要先照 mobile.md 實測標頭無法偽造。沒有啟用時，能連到主機 443 的 tailnet 裝置都能下單，仍靠 ACL 只允許自己的裝置、不用 funnel。
     - ~~嚴格 CSP（F2）~~：**已完成**。建置時由 `vite.fork.config.ts` 寫進 `mobile.html`，inline 開機檢查以 sha256 雜湊放行（mobile.md「nginx 安全設定」）。
     - 部署掛載（F9）：**可以使用，預設關閉**。設定 `ESUN_CONFIG_HOST_DIR` 與 `ESUN_CERTS_HOST_DIR` 把玉山的檔案放到獨立目錄（esun.md）；沒有設定時，bridge 仍唯讀掛載整個專案根目錄（含 `.env`），兩個 sidecar 共用 `./certs`。容器權限的部分已完成：web 與永豐 sidecar 都有 `no-new-privileges`。
     - 遮蔽金額是否涵蓋委託數量（F11）：已決定涵蓋（§7.6、§7.8）；圖上委託線標籤仍顯示數量，設定的說明已寫明。
-    - 效能：trading-state 每筆 tick 重算全部持倉並發布、每秒以 BroadcastChannel 傳出整份 state；冷啟動合約重複抓 3 次；LCP 等全部合約 info；首屏帶入桌面專用與玉山模組（§13 末）。
+    - 效能：trading-state 每筆 tick 重算全部持倉並發布、每秒以 BroadcastChannel 傳出整份 state；首屏帶入桌面專用與玉山模組（§13 末）。
     - 實機待確認：iOS 15.4（沒有 `requestIdleCallback`）預載後切分頁不再閃「載入中」；Android 省流量模式只預載必要模組；HSTS 生效後不要再用 `http://<機器>.ts.net:8080` 開啟；精簡列在 360／390 寬三檔字級的換行（期權列最高約 109px）。
 
 18. 第 1 期的實機項目（目前只有單元測試與靜態檢查）：
@@ -1741,7 +1747,7 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
     - 未證實：盤中零股五檔以零股 tick 的 price_chg 推回參考價，需要零股實際資料。
     - 延後，需要使用者決定或先驗證：
       - 交易圖表的圖例與委託線標籤改成小 store（1,846 行元件，風險較高）。
-      - 持倉頁淨損益快取：先量測，小於 1ms/s 就不做。
+      - ~~持倉頁淨損益快取：先量測，小於 1ms/s 就不做。~~ 已量測並改為節流（2026-12-24，開發機 Node、20 檔持倉）：淨損益計算每次發布 0.14 ms，整頁渲染 2.5 ms（React 開發版），每秒最多 20 次約 50 ms/s。現價與損益改成每秒約 4 次後約 10 ms/s（推算，未在手機實測）。
       - 持倉與委託頁「⟳ 更新」行為一致。
       - 走勢與迷你走勢的基準改用報價參考價。
       - 標頭漲跌停徽章的同交易日檢查。

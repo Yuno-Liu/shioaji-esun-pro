@@ -1,3 +1,4 @@
+import { setQuoteFeed } from './book-continuity';
 import { getApiBase } from './runtime';
 import { subscribeQuote, unsubscribeQuote } from './shioaji';
 import { getStreamStatus, isStreamOwner, subscribeStatusStore, subscribeStreamOwner } from './stream';
@@ -98,11 +99,17 @@ function desiredNow() {
     // retainQuote() in the main-window trigger engine (no localStorage peek).
     return desired;
 }
+/** Fork：訂閱中斷過就標記手上的五檔、成交是舊的（lib/book-continuity） */
+function noteFeed({ contract, type, odd }: Desired, state: Parameters<typeof setQuoteFeed>[3]) {
+    if (type !== 'Quote') setQuoteFeed(contract, type, odd === true, state);
+}
 async function subscribeKey(key: string, value: Desired, failed: Set<string>) {
     // 先記再送：請求送出後頁面才卸載，訂閱也不會漏記
     remember(key, value);
     channel?.postMessage({ kind: 'held', keys: [key] }); // 別的分頁正準備清理時也要看得到
+    noteFeed(value, 'opening');
     try { await subscribeQuote(value.contract, value.type, ...oddOpts(value)); active.set(key, value); } catch { failed.add(key); /* reconnect registry/manual re-acquire retries */ }
+    noteFeed(value, 'open');
 }
 function sync(immediate = false) {
     if (!canOwn()) { channel?.postMessage({ kind: 'desired', client, locked, desired: [...local.values()].map(v => v.desired) }); return; }
@@ -128,7 +135,8 @@ function sync(immediate = false) {
                 if (!canOwn()) return;
                 if (desiredNow().has(key)) continue;
             }
-            try { await unsubscribeQuote(value.contract, value.type, ...oddOpts(value)); active.delete(key); forget(key); } catch { scheduleReleaseRetry(); /* preserve ownership; retried by scheduleReleaseRetry or a later sync */ }
+            noteFeed(value, 'closed');
+            try { await unsubscribeQuote(value.contract, value.type, ...oddOpts(value)); active.delete(key); forget(key); } catch { noteFeed(value, 'open'); scheduleReleaseRetry(); /* preserve ownership; retried by scheduleReleaseRetry or a later sync */ }
         }
     });
 }
@@ -276,6 +284,18 @@ export function retainContractQuotes(contract: ContractBase, options?: RetainOpt
     if (options?.oddLot && contract.security_type !== 'STK') return () => undefined;
     const releases = (contract.security_type === 'IND' ? ['Quote'] as const : ['Tick', 'BidAsk'] as const).map(t => retainQuote(contract, t, options));
     return () => releases.forEach(release => release());
+}
+/** Fork（src/mobile/lib/quiet-book.ts）：再送一次還在用的成交與五檔訂閱（別的裝置可能退掉了），排在同一個佇列；失敗過的重新訂閱 */
+export function resendContractQuotes(contract: ContractBase, options?: RetainOptions): Promise<void> {
+    const keys = (['Tick', 'BidAsk'] as const).map(type => keyOf(options?.oddLot ? { contract, type, odd: true } : { contract, type }));
+    return queue = queue.catch(() => undefined).then(async () => {
+        for (const key of keys) {
+            const value = desiredNow().get(key);
+            if (!value || !canOwn()) continue;
+            if (active.has(key)) await subscribeQuote(value.contract, value.type, ...oddOpts(value)).catch(() => undefined);
+            else await subscribeKey(key, value, new Set());
+        }
+    });
 }
 function dispose() {
     stopStatus();

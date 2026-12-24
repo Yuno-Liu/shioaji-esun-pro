@@ -28,7 +28,6 @@ import { ChevronDown, Star } from 'lucide-react';
 import { memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Ref } from 'react';
 import { flushSync } from 'react-dom';
 import { useSessionValues } from '../../hooks/use-session-values';
-import { useQuote } from '../../hooks/use-stream';
 import { contractMarket } from '../../lib/contract-market';
 import { ensureContract, useContract } from '../../lib/contracts-cache';
 import { useFuturesTitleTag } from '../../lib/futures-title';
@@ -56,6 +55,7 @@ import { loadTradeChipsSheet } from '../components/trade-info/load-trade-chips-s
 import { TradeInfoStrip } from '../components/trade-info/trade-info-strip';
 import { useDocumentVisible } from '../components/trade-info/use-document-visible';
 import { TradeSwitchSheet } from '../components/trade-switch-sheet';
+import { sameTrade, usePacedQuote } from '../hooks/use-paced-quote';
 import { chartPriceLines, formatLinePrice, priceLinesKey } from '../lib/chart-model';
 import { DEFAULT_CHART_PERIOD, isChartPeriod, type ChartPeriod } from '../lib/chart-ranges';
 import { createFocusProxy, type FocusProxy } from '../lib/focus-proxy';
@@ -401,7 +401,7 @@ function WatchStar({ contract }: { contract: ContractInfo | undefined }) {
 const NO_CONTRACT: Parameters<typeof useSessionValues>[0] = { security_type: 'IND', update_date: '', limit_up: 0, limit_down: 0, reference: 0 };
 
 function Header({ code, contract, onOpenSwitch, switchOpen = false, switchRef, info }: { code: string; contract: ContractInfo | undefined; info?: InfoEntry } & SwitchEntry) {
-    const quote = useQuote(code, { narrow: true });
+    const quote = usePacedQuote(code, { same: sameTrade });
     const tick = quote?.tick;
     // 試撮期間仍以本頁看過的上一筆真實成交為最新價
     const lastReal = useRef<HeaderTick | undefined>(undefined);

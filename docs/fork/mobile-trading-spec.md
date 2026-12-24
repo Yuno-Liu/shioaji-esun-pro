@@ -441,7 +441,7 @@ createRoot(document.getElementById('root')!).render(
 └──────────────────────────────────────────┘
 ```
 
-- 資料：`useWatchlist()`（伺服器端清單，與桌面共用）；即時價 `useQuote(code, { narrow: true })`。
+- 資料：`useWatchlist()`（伺服器端清單，與桌面共用）；即時價 `useTickQuote(code)`（`src/mobile/hooks/use-paced-quote.ts`）：可見列只訂成交，不訂五檔；指數與美股的訂法不變。
 - **只有可見列訂閱行情**（虛擬清單＋IntersectionObserver），離開畫面由 `RELEASE_GRACE_MS`（1.5 秒，`src/lib/quote-ownership.ts`）後釋放，控制訂閱數與流量。
 - 點一列 → `#/trade/:code`；長按 → 刪除／移動。
 - 搜尋：`searchProducts(query, 10)`，結果可「加入自選」或直接開啟交易頁。
@@ -478,7 +478,7 @@ createRoot(document.getElementById('root')!).render(
 └──────────────────────────────────────────────┘
 ```
 
-**標頭**：`useContract(code)` 取得名稱、漲跌停、參考價、`day_trade`；即時價格 `useQuote(code)`。股票顯示漲跌停與「可當沖／不可當沖」；期貨顯示到期月份與交易時段（`sessionWindowFor()`）。
+**標頭**：`useContract(code)` 取得名稱、漲跌停、參考價、`day_trade`；即時價格 `usePacedQuote(code, { same: sameTrade })`（只看成交，每秒最多重繪約 10 次）。股票顯示漲跌停與「可當沖／不可當沖」；期貨顯示到期月份與交易時段（`sessionWindowFor()`）。
 
 **交易圖表（`trade-chart.tsx`，lightweight-charts v5）**
 
@@ -556,10 +556,20 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
           …（共買賣各五檔）
 ```
 
-- 資料：`useQuote(code)` 的 BidAsk。
+- 資料：`usePacedQuote(code)` 的 BidAsk，每秒最多重繪約 10 次。
+- 第一份五檔還沒到（自選列不訂五檔，進頁才開始）：先畫 5 列空格與「五檔載入中…」，高度不變；訂閱送出後 3 秒內都沒有才顯示「尚無五檔報價」（訂閱一直沒有結果時最多等 15 秒）。
+- 訂閱中斷過的五檔（離開後退訂、斷線、伺服器維護；`src/lib/book-continuity.ts`）一律不當現在的，和最近成交的時間無關：下單面板的買一、賣一與零股價、條件單的五檔數值、鎖漲跌停標示都不用它，直到收到新的五檔。五檔畫面剛進頁時先等新的；等不到（例如收盤後不再送）才顯示舊的，標示日期時間，價位不能點。
+- 最後一筆成交用同一套記錄（2026-12-24）：訂閱中斷過的成交，圖表、清單與交易頁標頭照樣顯示，但下單面板（整股與盤中零股）和條件單的預設價不當它是現在的價。
+  - 整股與期權：重讀一次快照，不用快取的（`src/mobile/hooks/use-live-snapshot.ts`；只有成交訂閱送出後才讀的才算）。快照或新的成交到達前，「成交」停用；下單面板的價格欄先是參考價並標示來源，由第一個到達的補帶；條件單的價格欄先空白。使用者輸入或點選過的價格不會被蓋掉。快照讀不到時不自己重試，可以自己輸入，或用漲停、跌停、平盤。
+  - 盤中零股沒有快照，只等新的零股行情。
+  - 一直訂閱著、只是很久沒成交的，成交價照用。
+- **別的裝置會讓這個頁面收不到行情**（2026-12-24）：伺服器的訂閱是所有裝置共用的，另一台裝置（手機、桌面）離開同一檔時會退訂，這個頁面的連線還在，也不會收到通知。
+  - 處理方式（`src/mobile/lib/quiet-book.ts`，只有手機）：看著台股或期權的五檔時（交易頁、下單面板、條件單建立面板），頁面在前景、串流 LIVE、在一般交易時段內（股票 09:00–13:30；期權 08:45–13:45、15:00–05:00），30 秒沒有收到五檔就再送一次成交與五檔的訂閱，之後最多每 30 秒一次。
+  - 限制：被退訂後最多約 30 秒收不到行情，這段期間的五檔與成交不會補回來，也**不會**標成舊的；下單面板的買一、賣一與成交可能是退訂前的價。五檔的時間超過 30 秒時，五檔下方會顯示它的時間；成交沒有這個標示。整股五檔還在更新、只有成交被退訂時也不會發現。
+  - 不處理：自選與持倉的可見列（只訂成交）、指數、美股、桌面。國定假日不另外判斷，會照樣重送。
 - 點任一價位 → 開啟下單面板並帶入該價（**只帶價，不決定買賣**）。
 - 自己的未成交委託在對應價位標示「我 買2」。
-- 盤中零股商品切換「零股」時改用 `useQuote(code, { oddLot: true })`。
+- 盤中零股商品切換「零股」時改用 `usePacedQuote(code, { oddLot: true })`。
 
 **逐筆明細（`tick-list.tsx`）**：先以 `fetchLastTicks(contract, 50)` 取得最近 50 筆，再接 `onAnyTick()`；最多保留 200 筆；內外盤以 `tick_type`（1 外盤、2 內盤）著色。
 
@@ -691,7 +701,7 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 └────────────────────────────────────────┘
 ```
 
-- 資料：`useTradingState().positions`（現價會被即時 tick 更新）；`queries.positions` 的對帳原因同委託頁。
+- 資料：`usePacedTradingState().positions`（現價會被即時 tick 更新，畫面每秒最多約 4 次；批次出清每筆送出前直接讀 `getTradingState()`）；`queries.positions` 的對帳原因同委託頁。
 - **平倉**：
   - 股票：`stockExitFor(direction, cond, shares)`（`src/lib/stock-exit-cond.ts:22`）回傳字串時顯示原因、不送出；否則 `placeStockExitByShares(contract, exit, shares, account, { orderCond })`。行為：**整張以市價（IOC）、零股以漲跌停價的盤中零股限價**送出，確認只出現一次（`src/lib/trade.ts:403-418`）。平倉前的說明面板需寫明這一點。
   - 期貨：`placeQuickOrder(contract, 反向, null, 口數, { account, ocType: 'Cover' })`（市價 IOC；確認由 `confirmManualOrders` 觸發，手機已強制開啟）。
@@ -878,7 +888,7 @@ export type MobileOrderInput =
 | 刪單 | 確認面板 | `cancelOrder(tradeId)` | 只有回讀確認已取消才 resolve；否則 `CANCEL_UNCONFIRMED`（結果未知，勿重送） |
 | 全部刪單 | 確認面板（筆數、帳戶） | `cancelAllOrders()` → 回傳筆數 | 先以 `refresh: true` 取得權威委託再逐筆刪 |
 
-- 改價、減量受 ResumeGate 與 `useTradingLive()` 控制；**刪單與全部刪單在 `resyncing` 時仍允許**（降低風險的動作）。若委託其實已成交，刪單不會成立，結果依 lib 的回讀判定顯示（「未送出」或「結果未知」），照 §7.2 處理。
+- 改價、減量受 ResumeGate 與 `useTradingLive()` 控制：滑動完成時檢查一次，lib 等待（查價格、取鎖、對帳）之後、送出前一刻再由 `beforeSend` 檢查一次（永豐與玉山相同），不通過就是「未送出」；**刪單與全部刪單在 `resyncing` 時仍允許**（降低風險的動作）。若委託其實已成交，刪單不會成立，結果依 lib 的回讀判定顯示（「未送出」或「結果未知」），照 §7.2 處理。
 - 風控鎖不擋刪單（`checkOrderAllowed()` 只用於新單）。
 
 ### 7.4 ResumeGate（手機特有：回前景重新同步）
@@ -920,6 +930,12 @@ export type MobileOrderInput =
   - **連線燈號與讀取分開**：①② 成立（連線確認恢復）就顯示 LIVE；③④ 讀完前 gate 仍是 `resyncing`，新單、改價、減量照樣擋下，由下單面板說明原因。實機紀錄顯示連線立即恢復，但委託與持倉要約 10 秒才讀完，燈號原本要等到那時。
   - **不重複讀取**：重連時 lib 自己會完整讀一次委託、持倉與餘額。這次讀取若在 ①② 成立之後才開始，讀完直接採用；更早開始的可能漏掉中斷期間的回報，不採用，等它結束後重讀。
   - 讀取期間斷線又連上：③④ 作廢，在新連線上重讀（中斷期間可能漏收回報）。
+- **商品資料的重讀**（2026-12-24）：
+  - 重新連線後仍會重讀這個視窗用過的所有商品（斷線期間可能換了參考價、漲跌停），但先讓委託與持倉讀完，最多等 15 秒（`src/mobile/lib/reconnect-refresh.ts`）。還不知道伺服器模式（`/info` 沒回）時委託與持倉還沒開始讀，也要等。
+  - 自選清單與商品快取共用同一次讀取，每檔一次（`src/lib/contract-reread.ts`）；型別與代碼已知的商品只讀詳細資料，少一次請求，權證除外。
+  - 頁面剛開（15 秒內）、第一次就連上時不重讀。第一次連上之前失敗過、或很久才連上，照樣重讀。
+  - 自選清單第一次載入中收到商品異動：不重來，讀完再重讀一次。
+  - 自選清單第一次載入超過 0.3 秒還有商品沒讀到：查到的列先顯示並一次查價，不等最慢的一檔；全部讀到前仍不能編輯。查價只用查到的商品資料，不用清單存的舊月份代碼。
   - 回前景後才收到斷線事件時立即重連一次（每次同步最多一次），不等 1 秒退避。
   - 假資料實測（依實機紀錄加入回應延遲）：回到 LIVE 由 12.0～14.3 秒變為 0.1～2.6 秒；可以下單由 12.1～14.4 秒變為 5.5～8.0 秒。
 - 只用 `visibilitychange`、`pagehide`、`pageshow`（iOS 與 Android 皆支援）；不依賴僅 Chromium 才有的 `freeze`／`resume` 事件。
@@ -987,11 +1003,11 @@ export function useRiskPnlFeed(): void {
 | 每日流量 | `GET /api/v1/auth/usage` | （`server-monitor` 的 `parseUsage()`） | 帳戶頁 |
 | 訂閱委託回報 | `POST /api/v1/auth/subscribe_trade` | `subscribeTradeReports()`（`boot.ts:577`） | 啟動時自動 |
 | 合約資訊 | `GET /api/v1/data/contracts/{code}/info` | `fetchContractInfo()`（`shioaji.ts:235`）／`useContract()` | 交易頁 |
-| 快照 | `POST /api/v1/data/snapshots` | `fetchSnapshots()`（`shioaji.ts:387`） | 交易頁、ResumeGate |
+| 快照 | `POST /api/v1/data/snapshots` | `fetchSnapshots()`（`shioaji.ts:387`） | 交易頁、ResumeGate、下單面板與條件單（沒有可用的成交時，`use-live-snapshot.ts`） |
 | K 線（1 分） | `POST /api/v1/data/kbars` | `fetchChartHistory()`（`chart-history.ts:14`） | 圖表 |
 | 逐筆 | `POST /api/v1/data/ticks` | `fetchLastTicks()`（`shioaji.ts:429`） | 明細 |
 | 排行（P2） | `POST /api/v1/data/scanner` | `fetchScanner()`（`shioaji.ts:442`） | — |
-| 訂閱／退訂行情 | `POST /api/v1/stream/subscribe`／`unsubscribe` | `useQuote()` → `retainContractQuotes()` | 各頁 |
+| 訂閱／退訂行情 | `POST /api/v1/stream/subscribe`／`unsubscribe` | `usePacedQuote()`／`useQuote()` → `retainContractQuotes()`；自選列 `useTickQuote()` → `retainQuote(…, 'Tick')`；五檔 30 秒沒動靜時 `resendContractQuotes()` | 各頁 |
 | 串流 | `GET /api/v1/stream/data?region=TW`（SSE） | `ensureStream()` | 全域 |
 | 下單 | `POST /api/v1/order/place_order` | `placeStockOrder()`／`placeFuturesOrder()` | 下單面板 |
 | 改價／改量 | `POST /api/v1/order/update_price`／`update_qty` | `updateOrderPrice()`／`updateOrderQty()` | 委託頁 |
@@ -1111,7 +1127,7 @@ K 線端點只回 1 分 K，資料量與天數成正比（股票每日約 270 �
 |---|---|---|
 | 首次載入 JS（gzip） | ≤ 400 KB | 加總 `dist/mobile.html` 引用的 script／modulepreload 的 gzip 大小；超過時於 PR 說明原因。**基準**：原型探針入口（已引用 MVP 會用到的 `src/lib` 模組、React、lightweight-charts，尚無畫面元件）為 17 個 JS、約 285 KiB gzip（868 KiB 未壓縮）；桌面 `index.html` 為 26 個 JS、約 763 KiB gzip |
 | 首屏可互動（4G、中階手機） | ≤ 3 秒 | 實機量測 |
-| 行情更新重繪 | 行情 store 已以 `QUOTE_FLUSH_MS`（50 ms，`src/lib/stream.ts:118`）合併通知；自選列表再以 100 ms 節流重繪（≤ 10 fps） | DevTools Performance |
+| 行情更新重繪 | 行情 store 已以 `QUOTE_FLUSH_MS`（50 ms，`src/lib/stream.ts:118`）合併通知；自選列表、交易頁標頭、五檔、下單面板再以 100 ms 節流重繪（≤ 10 fps）；持倉頁的現價與損益 250 ms（約 4 fps），數量等其他改變立即顯示 | DevTools Performance |
 | 記憶體 | 圖表 ≤ 5,000 根；明細 ≤ 200 筆 | 實機 30 分鐘不持續成長 |
 
 ---

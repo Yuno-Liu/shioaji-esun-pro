@@ -22,7 +22,7 @@ const m = vi.hoisted(() => ({
     },
 }));
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: m.fetchTradingLimits, ...m.send }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading, getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
 // 永豐額度的時段閘門：模擬環境隨時可查（時段外的委託事件見 use-trading-limits-window.test.tsx）
 vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => ({ simulation: true }), knownServerInfo: () => ({ simulation: true }) }));
 

@@ -21,14 +21,13 @@ vi.mock('../../hooks/use-stream', () => ({
     useTradingLive: () => true,
     useStreamStatus: () => 'live',
 }));
-// 與 lib 相同：since 之前的快照只在 latest
-vi.mock('../../hooks/use-display-book', () => ({
-    useSnapshotBaseline: (_c: string, _s: unknown, contract: unknown, since: number) => ({
-        snapshot: h.snapshot && Date.parse(`${h.snapshot.datetime!.replace(' ', 'T')}+08:00`) >= since ? h.snapshot : undefined,
-        latest: h.snapshot,
-        contract,
-    }),
-}));
+// 手機的節流行情 hook 沿用上面的 useQuote 假實作（節流與篩選見 hooks/use-paced-quote.test.ts）
+vi.mock('../hooks/use-paced-quote', async importOriginal => {
+    const { useQuote } = await import('../../hooks/use-stream');
+    return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
+});
+// 面板重讀的市場快照：測試直接決定內容，不讀 API（何時重讀見 hooks/use-ticket-continuity.test.ts）
+vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: h.snapshot, loading: false }) }));
 const accounts = vi.hoisted(() => {
     const base = { signed: true, person_id: '', username: '', broker_id: '9A95', account_id: '0123456' };
     return { S: { ...base, account_type: 'S' }, F: { ...base, account_type: 'F' } };
@@ -46,7 +45,10 @@ vi.mock('../../lib/tick-bands', () => ({ bandTickFor: () => undefined, prefetchT
 vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: h.submit }));
 vi.mock('./route-badge', () => ({ useOrderRoute: () => ({ esun: false, broker: '永豐', simulation: true }), RouteBadge: () => null }));
 vi.mock('./account-switch-sheet', () => ({ mobileAccountLabel: () => 'A' }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => ({ trades: [], positions: [], queries: { positions: { updatedAt: 1 }, orders: { updatedAt: 1 } } }) }));
+vi.mock('../../lib/trading-state', () => {
+    const state = { trades: [], positions: [], queries: { positions: { updatedAt: 1 }, orders: { updatedAt: 1 } } };
+    return { getTradingState: () => state, subscribeTradingState: () => () => undefined };
+});
 vi.mock('./ticket/ticket-info', () => ({ TicketInfo: () => null }));
 vi.mock('./depth-ladder', () => ({ DepthLadder: () => null }));
 
@@ -98,6 +100,29 @@ afterEach(async () => {
     view = undefined;
     vi.useRealTimers();
     vi.unstubAllGlobals();
+});
+
+describe('訂閱中斷過的五檔', () => {
+    it('買一、賣一停用，也不當零股價；只用來證明已開盤；新的五檔到了才能點', async () => {
+        const oldBook = book('23', '10:01:00', '99', '101');
+        h.quote = { oldBook };
+        h.oddQuote = { oldBook };
+        await open(stock, tpe(23, 10, 20));
+        expect([chipOff('買一'), chipOff('賣一')]).toEqual([true, true]);
+        expect(textAt('ticket-quote-waiting')).toBe(WAITING_TRADE); // 今天開過盤，只是還沒成交
+        h.quote = { bidask: book('23', '10:20:01', '95', '96') };
+        await rerender();
+        expect([chipOff('買一'), chipOff('賣一')]).toEqual([false, false]);
+        await pick('買一');
+        expect(price()).toBe('95');
+    });
+
+    it('盤中零股：舊的零股五檔不當零股價', async () => {
+        h.oddQuote = { oldBook: book('23', '10:01:00', '99', '101') };
+        await open(stock, tpe(23, 10, 20), { lot: 'IntradayOdd' });
+        expect([chipOff('買一'), chipOff('賣一'), chipOff('成交')]).toEqual([true, true, true]);
+        expect(textAt('ticket-live-price')).toContain(ODD_LOT_WAITING);
+    });
 });
 
 describe('選擇權夜盤的漲跌停與參考價（#659）', () => {
