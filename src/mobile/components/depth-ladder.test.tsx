@@ -18,7 +18,7 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
 const storeMock = vi.hoisted(() => ({ openTicket: vi.fn() }));
 vi.mock('../lib/mobile-store', () => storeMock);
 
-import { setBookFeed } from '../../lib/book-continuity';
+import { setQuoteFeed } from '../../lib/book-continuity';
 import { BOOK_WAIT_MAX_MS, BOOK_WAIT_MS } from '../hooks/use-paced-quote';
 import * as tradeStyles from '../styles/trade.css';
 import { DepthLadder, depthBook, depthMaxVolume, depthOddCapable, DepthOddToggle, type DepthLadderProps } from './depth-ladder';
@@ -331,12 +331,12 @@ describe('DepthLadder（page）', () => {
             // 訂閱還沒送出（慢速網路）：3 秒從訂閱後才開始算
             await act(async () => { await vi.advanceTimersByTimeAsync(BOOK_WAIT_MS * 2); });
             expect(text(byId('depth-total'))).toBe('五檔載入中…');
-            await act(async () => { setBookFeed(contract, false, 'open'); });
+            await act(async () => { setQuoteFeed(contract, 'BidAsk', false, 'open'); });
             await act(async () => { await vi.advanceTimersByTimeAsync(BOOK_WAIT_MS - 1); });
             expect(text(byId('depth-total'))).toBe('五檔載入中…');
             await act(async () => { await vi.advanceTimersByTimeAsync(1); });
         } finally {
-            setBookFeed(contract, false, 'closed');
+            setQuoteFeed(contract, 'BidAsk', false, 'closed');
             vi.useRealTimers();
         }
         expect(text(byId('depth-ladder'))).toContain('尚無五檔報價');

@@ -256,9 +256,9 @@ export function newForm(purpose: Purpose, now: number, seed: Partial<WizardForm>
     };
 }
 
-/** 還沒填價格的欄位帶入預設：停損低 5%、停利高 5%，其他用目前價 */
-export function fillDefaultPrices(form: WizardForm, contract: ContractInfo, last: number | null, now: number): WizardForm {
-    const base = last ?? (contract.reference > 0 ? contract.reference : null);
+/** 還沒填價格的欄位帶入預設：停損低 5%、停利高 5%，其他用目前價。last：null＝沒有成交，用參考價；undefined＝還不知道目前價，先不帶 */
+export function fillDefaultPrices(form: WizardForm, contract: ContractInfo, last: number | null | undefined, now: number): WizardForm {
+    const base = last === undefined ? null : last ?? (contract.reference > 0 ? contract.reference : null);
     const factor = (l: LeafForm) => (form.purpose === 'exit' && l.kind === 'price' ? (l.f.mode === 'touchGte' ? 1.05 : 0.95) : 1);
     let changed = false;
     const leaves = form.leaves.map(l => {

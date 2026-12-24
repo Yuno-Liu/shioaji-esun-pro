@@ -60,10 +60,8 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
     const { useQuote } = await import('../../hooks/use-stream');
     return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
 });
-// 市場快照（沒有真實成交時的價格來源）：測試直接決定快照內容，不讀取任何 API
-vi.mock('../../hooks/use-display-book', () => ({
-    useSnapshotBaseline: (_code: string, _supplied: unknown, contract: unknown) => ({ snapshot: h.snapshot, contract }),
-}));
+// 面板重讀的市場快照：測試直接決定內容，不讀 API（何時重讀見 hooks/use-ticket-continuity.test.ts）
+vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: h.snapshot, loading: false }) }));
 vi.mock('../../lib/account-store', () => ({
     useAccounts: () => ({ accounts: [], selectedStock: h.selected.S, selectedFutures: h.selected.F, loaded: true, loadError: false }),
 }));

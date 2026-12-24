@@ -8,7 +8,7 @@ import { apiPost } from './api';
 import type { SseBidAsk, SseIndexQuote, SseTick } from './types/market';
 import { rememberIndexClose } from './index-close-quote';
 import { isUsIndexExchange, usIndexLinkKey } from './contract-key';
-import { isBookFeedClosed, isOldBook, markOldBook, onBookBreak } from './book-continuity';
+import { isFeedClosed, isOldFrame, markOldFrame, noteAllFeedsBroken, onFeedBreak } from './book-continuity';
 import { isTrialFrame } from './trial-frame';
 import {
     normalizeOrderEvent,
@@ -167,22 +167,26 @@ function emitQuote(code: string, oddLot = false) {
     }
 }
 
-// Fork：訂閱或連線中斷過，手上的五檔就不再是現在的（lib/book-continuity）；沒有指定代碼＝全部
-function breakBook(code: string, oddLot: boolean) {
-    const book = (oddLot ? oddQuotes : quotes).get(code)?.bidask;
-    if (!book || isOldBook(book)) return;
-    markOldBook(book);
+// Fork：訂閱或連線中斷過，手上的五檔與成交就不再是現在的（lib/book-continuity）；沒有指定代碼＝全部
+function breakFrames(code: string, type: 'Tick' | 'BidAsk', oddLot: boolean) {
+    const q = (oddLot ? oddQuotes : quotes).get(code);
+    const fresh = (type === 'BidAsk' ? [q?.bidask] : [q?.tick, q?.lastTrade]).filter(f => !!f && !isOldFrame(f));
+    if (fresh.length === 0) return;
+    for (const f of fresh) markOldFrame(f!);
     emitQuote(code, oddLot);
 }
-function breakAllBooks() {
-    for (const code of quotes.keys()) breakBook(code, false);
-    for (const code of oddQuotes.keys()) breakBook(code, true);
+function breakAllFrames() {
+    noteAllFeedsBroken();
+    for (const type of ['Tick', 'BidAsk'] as const) {
+        for (const code of quotes.keys()) breakFrames(code, type, false);
+        for (const code of oddQuotes.keys()) breakFrames(code, type, true);
+    }
 }
-onBookBreak((codes, oddLot) => {
+onFeedBreak((codes, type, oddLot) => {
     for (const code of codes) {
-        breakBook(code, oddLot);
+        breakFrames(code, type, oddLot);
         const alias = codeAlias.get(code);
-        if (alias) breakBook(alias, oddLot);
+        if (alias) breakFrames(alias, type, oddLot);
     }
 });
 
@@ -210,7 +214,7 @@ function setStatus(s: StreamStatus) {
     if (status !== s) {
         if (s === 'live') connectionEpoch += 1;
         status = s;
-        breakAllBooks(); // Fork：斷線期間漏掉的五檔不會補送
+        breakAllFrames(); // Fork：斷線期間漏掉的五檔與成交不會補送
         statusListeners.forEach((l) => l());
     }
     if (shared?.isOwner()) shared.publish({ kind: 'status', status: s, heartbeat: lastHeartbeat });
@@ -218,6 +222,9 @@ function setStatus(s: StreamStatus) {
 
 function handleTick(raw: string) {
     const tick = JSON.parse(raw) as SseTick;
+    // Fork：退訂後才晚到的，之後不會再更新
+    const late = isFeedClosed(tick.code, 'Tick', !!tick.intraday_odd);
+    if (late) markOldFrame(tick);
     if (tick.intraday_odd) {
         // 零股：獨立 store、不進 onAnyTick（成交明細／整股觸價只看整股）
         ingestOddTick(tick);
@@ -225,7 +232,11 @@ function handleTick(raw: string) {
     }
     ingestTick(tick);
     const alias = codeAlias.get(tick.code);
-    if (alias) ingestTick({ ...tick, code: alias });
+    if (alias) {
+        const aliased = { ...tick, code: alias };
+        if (late) markOldFrame(aliased);
+        ingestTick(aliased);
+    }
 }
 
 // 美股（#198）：轉成 SseTick／SseBidAsk，code 是 `US:CODE`，與台股同一個 store
@@ -414,8 +425,8 @@ function nextBidAskState(prev: QuoteState | undefined, bidask: SseBidAsk): Quote
 function handleBidAsk(raw: string) {
     const bidask = JSON.parse(raw) as SseBidAsk;
     // Fork：退訂後才晚到的，之後不會再更新
-    const late = isBookFeedClosed(bidask.code, !!bidask.intraday_odd);
-    if (late) markOldBook(bidask);
+    const late = isFeedClosed(bidask.code, 'BidAsk', !!bidask.intraday_odd);
+    if (late) markOldFrame(bidask);
     if (bidask.intraday_odd) {
         oddQuotes.set(bidask.code, nextBidAskState(oddQuotes.get(bidask.code), bidask));
         emitQuote(bidask.code, true);
@@ -425,7 +436,7 @@ function handleBidAsk(raw: string) {
     const alias = codeAlias.get(bidask.code);
     if (alias) {
         const aliased = { ...bidask, code: alias };
-        if (late) markOldBook(aliased);
+        if (late) markOldFrame(aliased);
         ingestBidAsk(aliased);
     }
 }
@@ -866,7 +877,8 @@ function replay(onlyCapabilities: boolean): Promise<void> {
     });
     return replaying;
 }
-function resubscribeAll(): Promise<void> { return replay(false); }
+// Fork：送完才算接上，這之前讀的快照可能漏掉成交（lib/book-continuity）
+function resubscribeAll(): Promise<void> { return replay(false).finally(noteAllFeedsBroken); }
 /** 測試用：直接跑一次重播（不經 SSE 重連） */
 export function replayRegisteredSubscriptionsForTest(): Promise<void> { return replay(false); }
 function resubscribeCapabilities(): Promise<void> {
@@ -1310,7 +1322,7 @@ async function watchMaintenance() {
         const h = (await res.json()) as { last_maintenance?: string };
         const lm = h.last_maintenance ?? null;
         if (lastMaintenance !== null && lm !== lastMaintenance) {
-            breakAllBooks(); // Fork：訂閱已經斷了，重新訂閱後的才是現在的
+            breakAllFrames(); // Fork：訂閱已經斷了，重新訂閱後的才是現在的
             await resubscribeAll();
             // Contract events are not replayed. The server can rebuild its
             // client while this EventSource reconnects, so use maintenance as

@@ -64,6 +64,13 @@ describe('上一個時段的價（上游 #674、#659）', () => {
         expect(at('ticket-quote-volume')[0]).toContain('單:—　總:—');
     });
 
+    it('今天的成交之後訂閱中斷過：不顯示它，等快照或新的成交', async () => {
+        h.quote = { tick: { ...old, date: '2026/12/23', time: '10:01:00' }, tradeOld: true };
+        await show(stock);
+        expect(at('ticket-quote-price')).toEqual(['997']);
+        expect(at('ticket-quote-waiting')).toEqual(['等待成交']);
+    });
+
     it('沒有開盤的證據（假日）：照舊顯示最近的成交', async () => {
         h.quote = { tick: old };
         await show(stock);

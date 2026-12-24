@@ -26,14 +26,8 @@ vi.mock('../hooks/use-paced-quote', async importOriginal => {
     const { useQuote } = await import('../../hooks/use-stream');
     return { ...await importOriginal<typeof import('../hooks/use-paced-quote')>(), usePacedQuote: useQuote, useTickQuote: (code: string) => useQuote(code, { narrow: true }) };
 });
-// 與 lib 相同：since 之前的快照只在 latest
-vi.mock('../../hooks/use-display-book', () => ({
-    useSnapshotBaseline: (_c: string, _s: unknown, contract: unknown, since: number) => ({
-        snapshot: h.snapshot && Date.parse(`${h.snapshot.datetime!.replace(' ', 'T')}+08:00`) >= since ? h.snapshot : undefined,
-        latest: h.snapshot,
-        contract,
-    }),
-}));
+// 面板重讀的市場快照：測試直接決定內容，不讀 API（何時重讀見 hooks/use-ticket-continuity.test.ts）
+vi.mock('../hooks/use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: h.snapshot, loading: false }) }));
 const accounts = vi.hoisted(() => {
     const base = { signed: true, person_id: '', username: '', broker_id: '9A95', account_id: '0123456' };
     return { S: { ...base, account_type: 'S' }, F: { ...base, account_type: 'F' } };

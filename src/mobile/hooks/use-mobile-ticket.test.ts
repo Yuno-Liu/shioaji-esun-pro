@@ -16,7 +16,7 @@ const m = vi.hoisted(() => ({
     route: null as unknown,
 }));
 vi.mock('../../hooks/use-stream', () => ({ useQuote: () => undefined, useTradingLive: () => true }));
-vi.mock('../../hooks/use-display-book', () => ({ useSnapshotBaseline: () => ({ snapshot: undefined }) }));
+vi.mock('./use-live-snapshot', () => ({ useLiveSnapshot: () => ({ snapshot: undefined, loading: false }) }));
 vi.mock('../../lib/account-store', () => ({ useAccounts: () => m.accounts, getAccountState: () => ({ accounts: [], loaded: true }), subscribeAccounts: () => () => undefined }));
 vi.mock('../../lib/order-account', () => ({ captureSelectedAccount: () => m.captured }));
 vi.mock('../../lib/account-tradable', () => ({ canTrade: (a: Account | null | undefined) => !!a && a.signed }));

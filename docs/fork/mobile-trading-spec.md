@@ -559,6 +559,10 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 - 資料：`usePacedQuote(code)` 的 BidAsk，每秒最多重繪約 10 次。
 - 第一份五檔還沒到（自選列不訂五檔，進頁才開始）：先畫 5 列空格與「五檔載入中…」，高度不變；訂閱送出後 3 秒內都沒有才顯示「尚無五檔報價」（訂閱一直沒有結果時最多等 15 秒）。
 - 訂閱中斷過的五檔（離開後退訂、斷線、伺服器維護；`src/lib/book-continuity.ts`）一律不當現在的，和最近成交的時間無關：下單面板的買一、賣一與零股價、條件單的五檔數值、鎖漲跌停標示都不用它，直到收到新的五檔。五檔畫面剛進頁時先等新的；等不到（例如收盤後不再送）才顯示舊的，標示日期時間，價位不能點。
+- 最後一筆成交用同一套記錄（2026-12-24）：訂閱中斷過的成交，圖表、清單與交易頁標頭照樣顯示，但下單面板（整股與盤中零股）和條件單的預設價不當它是現在的價。
+  - 整股與期權：重讀一次快照，不用快取的（`src/mobile/hooks/use-live-snapshot.ts`；只有成交訂閱送出後才讀的才算）。快照或新的成交到達前，「成交」停用；下單面板的價格欄先是參考價並標示來源，由第一個到達的補帶；條件單的價格欄先空白。使用者輸入或點選過的價格不會被蓋掉。快照讀不到時不自己重試，可以自己輸入，或用漲停、跌停、平盤。
+  - 盤中零股沒有快照，只等新的零股行情。
+  - 一直訂閱著、只是很久沒成交的，成交價照用。
 - 點任一價位 → 開啟下單面板並帶入該價（**只帶價，不決定買賣**）。
 - 自己的未成交委託在對應價位標示「我 買2」。
 - 盤中零股商品切換「零股」時改用 `usePacedQuote(code, { oddLot: true })`。
@@ -995,7 +999,7 @@ export function useRiskPnlFeed(): void {
 | 每日流量 | `GET /api/v1/auth/usage` | （`server-monitor` 的 `parseUsage()`） | 帳戶頁 |
 | 訂閱委託回報 | `POST /api/v1/auth/subscribe_trade` | `subscribeTradeReports()`（`boot.ts:577`） | 啟動時自動 |
 | 合約資訊 | `GET /api/v1/data/contracts/{code}/info` | `fetchContractInfo()`（`shioaji.ts:235`）／`useContract()` | 交易頁 |
-| 快照 | `POST /api/v1/data/snapshots` | `fetchSnapshots()`（`shioaji.ts:387`） | 交易頁、ResumeGate |
+| 快照 | `POST /api/v1/data/snapshots` | `fetchSnapshots()`（`shioaji.ts:387`） | 交易頁、ResumeGate、下單面板與條件單（沒有可用的成交時，`use-live-snapshot.ts`） |
 | K 線（1 分） | `POST /api/v1/data/kbars` | `fetchChartHistory()`（`chart-history.ts:14`） | 圖表 |
 | 逐筆 | `POST /api/v1/data/ticks` | `fetchLastTicks()`（`shioaji.ts:429`） | 明細 |
 | 排行（P2） | `POST /api/v1/data/scanner` | `fetchScanner()`（`shioaji.ts:442`） | — |

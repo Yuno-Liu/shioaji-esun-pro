@@ -6,11 +6,12 @@
 // - 修改＝用同樣的表單建立新內容，並帶 replaces；啟用時伺服器同時取消舊的。畫面做不出來的內容不開放修改，避免默默改掉。
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { useQuote } from '../../../hooks/use-stream';
 import { condApi } from '../../../cond/client/api';
 import { condNow, refreshCond, useCond, type CondSnapshot } from '../../../cond/client/store';
 import { MAX_LEAVES, type EngineStatus } from '../../../cond/core/model';
 import { ensureContract, useContract } from '../../../lib/contracts-cache';
+import { useLiveSnapshot } from '../../hooks/use-live-snapshot';
+import { sameBest, usePacedQuote } from '../../hooks/use-paced-quote';
 import { navigate } from '../../lib/hash-router';
 import { fmtInt } from '../../lib/num-format';
 import { InlineNote } from '../../ui/inline-note';
@@ -103,10 +104,14 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
 
     const code = form.contract?.code ?? null;
     const contract = useContract(code);
-    const last = lastPriceOf(useQuote(code));
+    // 現價：一直訂閱著的成交，否則重讀一次快照（訂閱中斷過的成交不算）；都還沒有是 undefined，價格先不帶入，由使用者自己填也可以
+    const trade = lastPriceOf(usePacedQuote(code, { same: sameBest }));
+    const { snapshot: priced } = useLiveSnapshot(contract, trade === null);
+    const known = trade ?? (priced ? (priced.close > 0 ? priced.close : null) : undefined);
+    const last = known ?? null;
     useEffect(() => { if (code) ensureContract(code).catch(() => undefined); }, [code]);
     // 價格預設：合約與現價到了才帶入，已經填過的不改
-    useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, last, condNow())); }, [contract, last === null]); // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => { if (contract) setForm(f => fillDefaultPrices(f, contract, known, condNow())); }, [contract, known === undefined]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // 可賣張數（伺服器以股計，扣掉其他在途的賣單）
     const sell = form.side === 'Sell';
@@ -144,7 +149,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
 
     const choosePurpose = (purpose: Purpose) => setForm(f => {
         const next = newForm(purpose, condNow(), { contract: f.contract, accountKey: f.accountKey });
-        return contract ? fillDefaultPrices(next, contract, last, condNow()) : next;
+        return contract ? fillDefaultPrices(next, contract, known, condNow()) : next;
     });
     const pickProduct = (picked: string) => {
         setPickProblem(null);
@@ -161,7 +166,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
             const at = picking?.replace ?? null;
             const leaf = newLeaf(kind, at ?? nextLeafId(f.leaves));
             const next = { ...f, leaves: at ? f.leaves.map(l => (l.id === at ? leaf : l)) : [...f.leaves, leaf] };
-            return contract ? fillDefaultPrices(next, contract, last, condNow()) : next;
+            return contract ? fillDefaultPrices(next, contract, known, condNow()) : next;
         });
         setPicking(null);
     };
@@ -174,7 +179,7 @@ function Form({ request, initial, status, snapshot, blocked, onBusy }: { request
                 return { ...l, f: { ...l.f, ...p, ...(flip ? { price: '' } : {}) } };
             }),
         };
-        return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, last, condNow()) : next;
+        return contract && p.mode !== undefined ? fillDefaultPrices(next, contract, known, condNow()) : next;
     });
 
     if (armed) return <Armed planId={armed} snapshot={snapshot} edit={request.edit !== undefined} titleRef={titleRef} />;

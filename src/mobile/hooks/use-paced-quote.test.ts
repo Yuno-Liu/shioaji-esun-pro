@@ -26,7 +26,7 @@ vi.mock('../../lib/quote-ownership', () => {
     return { retainQuote: (_c: unknown, type: string) => hold(type), retainContractQuotes: (_c: unknown, o?: { oddLot?: boolean }) => hold(o?.oddLot ? 'all:odd' : 'all') };
 });
 
-import { markOldBook } from '../../lib/book-continuity';
+import { markOldFrame } from '../../lib/book-continuity';
 import type { SseBidAsk } from '../../lib/types/market';
 import { BOOK_WAIT_MAX_MS, sameBest, sameTrade, usePacedQuote, useTickQuote, type SameQuote } from './use-paced-quote';
 
@@ -124,7 +124,7 @@ it('sameBest：成交價與買賣一不變就不重繪；任一改變、進入�
 
 it('訂閱中斷過的五檔：不放在 bidask（買一、賣一、點價都讀它），改放 oldBook；新的到了就用新的', async () => {
     const left = book('99');
-    markOldBook(left as unknown as SseBidAsk);
+    markOldFrame(left as unknown as SseBidAsk);
     m.quotes.set('2330', { tick: tick('105', '09:58:00.000000'), bidask: left });
     await paced({ same: sameBest });
     expect(last()).toMatchObject({ tick: { close: '105' }, bidask: undefined, oldBook: left });

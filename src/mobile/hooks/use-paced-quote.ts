@@ -4,13 +4,14 @@
 // - usePacedQuote：訂閱同 useQuote；閒置時第一筆立即顯示，之後每 QUOTE_REPAINT_MS 顯示最新的一筆。
 //   same 決定哪些改變不必重繪（交易頁標頭只看成交、下單面板只看成交價與買賣一）。
 // - useTickQuote：自選列用，只訂成交（指數訂 Quote；美股照原本兩種都訂）。列自己節流重繪。
+// 成交也一樣：訂閱中斷過的最後一筆成交照樣放在 tick（圖表、清單可以繼續顯示），但帶 tradeOld，下單面板與條件單不當它是現在的價。
 // store 裡的五檔可能是上次看這檔時留下的（自選列只訂成交後，五檔離開交易頁就停了），或斷線前的：訂閱中斷過
 // （lib/book-continuity）就不放在 bidask，改放 oldBook，直到新的五檔到達。讀 bidask 的地方因此不會拿它當現在的買賣價；
 // 五檔畫面等 BOOK_WAIT_MS 還沒有新的，才以 oldBook 顯示並標示時間，不能點價。
 
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { PriceQuoteState } from '../../hooks/use-stream';
-import { isBookFeedOpen, isOldBook, subscribeBookFeeds } from '../../lib/book-continuity';
+import { isFeedOpen, isOldFrame, subscribeFeeds } from '../../lib/book-continuity';
 import { ensureContract } from '../../lib/contracts-cache';
 import { retainContractQuotes, retainQuote } from '../../lib/quote-ownership';
 import { ensureStream, getQuote, subscribeQuoteStore, type QuoteState } from '../../lib/stream';
@@ -22,12 +23,15 @@ export const BOOK_WAIT_MS = 3_000;
 /** 訂閱一直沒有結果（商品資料讀不到、網路很慢）時，最多等多久 */
 export const BOOK_WAIT_MAX_MS = 15_000;
 
-/** oldBook：訂閱中斷過的五檔，只供標示時間後顯示；有它時 bidask 一定是 undefined */
-export type PacedQuote = QuoteState & { oldBook?: SseBidAsk };
+/**
+ * oldBook：訂閱中斷過的五檔，只供標示時間後顯示；有它時 bidask 一定是 undefined。
+ * tradeOld：最後一筆成交之後訂閱中斷過，可能漏掉更新的成交
+ */
+export type PacedQuote = QuoteState & { oldBook?: SseBidAsk; tradeOld?: true };
 type Quote = PacedQuote | undefined;
 export type SameQuote = (a: Quote, b: Quote) => boolean;
 
-const sameFrames: SameQuote = (a, b) => a?.tick === b?.tick && a?.index === b?.index && a?.bidask === b?.bidask && a?.oldBook === b?.oldBook;
+const sameFrames: SameQuote = (a, b) => a?.tick === b?.tick && a?.index === b?.index && a?.bidask === b?.bidask && a?.oldBook === b?.oldBook && a?.tradeOld === b?.tradeOld;
 /** 只看成交與指數：五檔改變不重繪 */
 export const sameTrade: SameQuote = (a, b) => a?.tick === b?.tick && a?.index === b?.index;
 
@@ -36,7 +40,7 @@ const frameKey = (f: { date?: string; time?: string; simtrade?: boolean } | unde
 const bestOf = (prices: readonly string[] | undefined) => `${prices?.[0]} ${prices?.find(p => Number(p) > 0)}`;
 /** 只看成交價與買賣一（下單面板） */
 export const sameBest: SameQuote = (a, b) => sameFrames(a, b) || (
-    a?.tick?.close === b?.tick?.close && frameKey(a?.tick) === frameKey(b?.tick)
+    a?.tradeOld === b?.tradeOld && a?.tick?.close === b?.tick?.close && frameKey(a?.tick) === frameKey(b?.tick)
     && bestOf(a?.bidask?.bid_price) === bestOf(b?.bidask?.bid_price) && bestOf(a?.bidask?.ask_price) === bestOf(b?.bidask?.ask_price)
     && frameKey(a?.bidask) === frameKey(b?.bidask));
 
@@ -44,7 +48,10 @@ export const sameBest: SameQuote = (a, b) => sameFrames(a, b) || (
 export function pacedFeed(code: string | null, oddLot = false, same: SameQuote = sameFrames) {
     const read = (): Quote => {
         const q = code ? getQuote(code, oddLot) : undefined;
-        return q && isOldBook(q.bidask) ? { ...q, bidask: undefined, oldBook: q.bidask } : q;
+        const oldBook = isOldFrame(q?.bidask);
+        const tradeOld = isOldFrame(q?.lastTrade ?? q?.tick);
+        if (!q || (!oldBook && !tradeOld)) return q;
+        return { ...q, ...(oldBook ? { bidask: undefined, oldBook: q.bidask } : {}), ...(tradeOld ? { tradeOld } : {}) };
     };
     let shown = read();
     let seen = shown;
@@ -112,7 +119,7 @@ export function useTickQuote(code: string): PriceQuoteState | undefined {
 /** 剛換到這檔、還在等第一份五檔。code：實際商品代碼（連續月份用 target_code） */
 export function useBookWait(code: string, oddLot: boolean): boolean {
     const key = `${code}:${oddLot}`;
-    const subscribed = useSyncExternalStore(subscribeBookFeeds, () => isBookFeedOpen(code, oddLot));
+    const subscribed = useSyncExternalStore(subscribeFeeds, () => isFeedOpen(code, 'BidAsk', oddLot));
     const [waited, setWaited] = useState<string | null>(null);
     useEffect(() => {
         const timer = setTimeout(() => setWaited(key), subscribed ? BOOK_WAIT_MS : BOOK_WAIT_MAX_MS);

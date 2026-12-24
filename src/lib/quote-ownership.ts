@@ -1,4 +1,4 @@
-import { setBookFeed } from './book-continuity';
+import { setQuoteFeed } from './book-continuity';
 import { getApiBase } from './runtime';
 import { subscribeQuote, unsubscribeQuote } from './shioaji';
 import { getStreamStatus, isStreamOwner, subscribeStatusStore, subscribeStreamOwner } from './stream';
@@ -99,17 +99,17 @@ function desiredNow() {
     // retainQuote() in the main-window trigger engine (no localStorage peek).
     return desired;
 }
-/** Fork：五檔訂閱中斷過就標記手上的五檔是舊的（lib/book-continuity） */
-function noteBook({ contract, type, odd }: Desired, state: Parameters<typeof setBookFeed>[2]) {
-    if (type === 'BidAsk') setBookFeed(contract, odd === true, state);
+/** Fork：訂閱中斷過就標記手上的五檔、成交是舊的（lib/book-continuity） */
+function noteFeed({ contract, type, odd }: Desired, state: Parameters<typeof setQuoteFeed>[3]) {
+    if (type !== 'Quote') setQuoteFeed(contract, type, odd === true, state);
 }
 async function subscribeKey(key: string, value: Desired, failed: Set<string>) {
     // 先記再送：請求送出後頁面才卸載，訂閱也不會漏記
     remember(key, value);
     channel?.postMessage({ kind: 'held', keys: [key] }); // 別的分頁正準備清理時也要看得到
-    noteBook(value, 'opening');
+    noteFeed(value, 'opening');
     try { await subscribeQuote(value.contract, value.type, ...oddOpts(value)); active.set(key, value); } catch { failed.add(key); /* reconnect registry/manual re-acquire retries */ }
-    noteBook(value, 'open');
+    noteFeed(value, 'open');
 }
 function sync(immediate = false) {
     if (!canOwn()) { channel?.postMessage({ kind: 'desired', client, locked, desired: [...local.values()].map(v => v.desired) }); return; }
@@ -135,8 +135,8 @@ function sync(immediate = false) {
                 if (!canOwn()) return;
                 if (desiredNow().has(key)) continue;
             }
-            noteBook(value, 'closed');
-            try { await unsubscribeQuote(value.contract, value.type, ...oddOpts(value)); active.delete(key); forget(key); } catch { noteBook(value, 'open'); scheduleReleaseRetry(); /* preserve ownership; retried by scheduleReleaseRetry or a later sync */ }
+            noteFeed(value, 'closed');
+            try { await unsubscribeQuote(value.contract, value.type, ...oddOpts(value)); active.delete(key); forget(key); } catch { noteFeed(value, 'open'); scheduleReleaseRetry(); /* preserve ownership; retried by scheduleReleaseRetry or a later sync */ }
         }
     });
 }

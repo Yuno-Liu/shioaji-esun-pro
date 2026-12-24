@@ -4,7 +4,7 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({ status: vi.fn(), plans: vi.fn(), closable: vi.fn(), createDraft: vi.fn(), arm: vi.fn() }));
-const m = vi.hoisted(() => ({ pin: vi.fn(), navigate: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
+const m = vi.hoisted(() => ({ tradeOld: false, live: { snapshot: undefined as { close: number } | undefined, loading: false }, pin: vi.fn(), navigate: vi.fn(), pick: null as null | ((price: number, side: 'bid' | 'ask') => void) }));
 vi.mock('../../../cond/client/api', async original => ({ ...await original<typeof import('../../../cond/client/api')>(), condApi: api }));
 vi.mock('../../../cond/client/pin-quotes', () => ({ pinPlanQuotes: m.pin }));
 vi.mock('../../lib/hash-router', async original => ({ ...await original<typeof import('../../lib/hash-router')>(), navigate: m.navigate }));
@@ -14,9 +14,11 @@ vi.mock('../../../hooks/use-stream', () => ({
 vi.mock('../../hooks/use-paced-quote', async original => {
     const { useQuote } = await import('../../../hooks/use-stream');
     // 五檔只從這裡來：訂閱中斷過的舊五檔由它濾掉
-    const usePacedQuote = (code: string | null) => (code ? { ...useQuote(code), bidask: { bid_price: ['995'], bid_volume: [300], ask_price: ['1000'], ask_volume: [150] } } : undefined);
+    const usePacedQuote = (code: string | null) => (code ? { ...useQuote(code), bidask: { bid_price: ['995'], bid_volume: [300], ask_price: ['1000'], ask_volume: [150] }, ...(m.tradeOld ? { tradeOld: true } : {}) } : undefined);
     return { ...await original<typeof import('../../hooks/use-paced-quote')>(), usePacedQuote };
 });
+// 何時重讀見 hooks/use-ticket-continuity.test.ts
+vi.mock('../../hooks/use-live-snapshot', () => ({ useLiveSnapshot: (_c: unknown, needed: boolean) => (needed ? m.live : { snapshot: undefined, loading: false }) }));
 vi.mock('../../../lib/contracts-cache', async () => {
     const { INFO } = await import('./cond-test-data');
     return { useContract: (code: string | null) => (code ? INFO : undefined), ensureContract: async () => INFO };
@@ -70,6 +72,8 @@ beforeEach(() => {
     engine = { status: status(), plans: [] };
     for (const f of Object.values(api)) f.mockReset();
     m.pin.mockReset();
+    m.tradeOld = false;
+    m.live = { snapshot: undefined, loading: false };
     m.navigate.mockReset();
     api.status.mockImplementation(async () => ok(engine.status));
     api.plans.mockImplementation(async () => ok({ rev: engine.status.rev, plans: engine.plans }));
@@ -116,6 +120,27 @@ describe('流程', () => {
         await click('cond-armed-view');
         expect(m.navigate).toHaveBeenCalledWith({ name: 'orders', view: 'conditional' });
         expect(getCondWizardRequest()).toBeNull();
+    });
+
+    it('成交之後訂閱中斷過：不帶舊價也不帶參考價，重讀的快照到了才帶入；自己填的不蓋掉', async () => {
+        m.tradeOld = true;
+        m.live = { snapshot: undefined, loading: true };
+        const reload = async (close: number) => {
+            m.live = { snapshot: { close }, loading: false };
+            await act(async () => { tree!.update(createElement(Host)); });
+        };
+        await start();
+        expect(one('cond-c1-price').props.value).toBe('');
+        expect(all('cond-c1-current')).toHaveLength(0);
+        expect(one('cond-next').props.disabled).toBe(true);
+        await reload(1040);
+        expect(one('cond-c1-price').props.value).toBe('988'); // 1040 的 95%
+        await act(async () => { tree!.unmount(); });
+        m.live = { snapshot: undefined, loading: true };
+        await start();
+        await type('cond-c1-price', '960');
+        await reload(1040);
+        expect(one('cond-c1-price').props.value).toBe('960');
     });
 
     it('從空白開始：搜尋選股票（期貨不能選）、選目的才能往下；切換停利會重帶價格', async () => {
