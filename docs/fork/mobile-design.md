@@ -629,12 +629,13 @@ Stepper({ value: string; onChange(text: string): void; onStep(delta: 1 | -1): vo
 - `pressableRow`（捲動容器內的列）：`::after` foreground 色、opacity 0；`:active::after { opacity: .08; transition: opacity 0s linear 80ms }`（延後 80ms 才亮，開始捲動時瀏覽器取消 :active 就不會閃），放開 150ms 淡出。
 - `srOnly`、`hairlineTop/Bottom`、`focusRing`（2px accent、offset 2px；著色面板與材質上改 foreground）、`fill.{up,down,accent,danger}.{strong,large}`、`island`。
 
-### 6.15 載入畫面與錯誤畫面
+### 6.15 載入畫面、錯誤畫面與新版提示
 
 - **載入畫面**（`mobile.html` 的 `#boot-loading`）：JS 下載完成前顯示「載入中…」。靜態文字、沒有動畫、固定定位不佔版面；深淺色依 App 儲存的主題，沒有設定時跟隨系統。放在 `#root` 之外，因為啟動保護以「`#root` 是不是空的」判斷失敗；React 第一次掛載後由根層錯誤邊界移除。首屏的樣式檔會擋住第一次繪製，所以它要等樣式檔到了才看得到。
 - **啟動失敗**（`mobile.html` 的 inline script，只能用 ES5，整頁只留這一段）：React 掛載前出錯時顯示說明、［重新整理］與錯誤內容，並移除載入畫面。JS 檔下載失敗是資源錯誤，不會冒泡到 `window.onerror`，所以在 capture 階段監聽。
 - **區塊**（`route-error-boundary.tsx`）：分頁與面板各自一個邊界，出錯時只換掉該區塊。模組沒有載入時寫「載入失敗，請檢查網路後重試」，重試過一次仍失敗才多一個［重新整理頁面］；畫面本身出錯和網路無關，直接給［重新整理頁面］，並提醒剛才若有送單要先核對。
 - **根層**（`root-error-boundary.tsx`，`main.tsx`）：狀態列、通知、確認面板、分頁列等共用元件出錯時顯示全頁說明與［重新整理］。不嘗試自行恢復；已送出的委託不受影響，請使用者重新整理後到「委託」頁核對。
+- **新版提示**（`components/update-prompt.tsx`、`lib/app-update.ts`）：回到前景（至少隔 1 分鐘）、可見時每 30 分鐘，或延遲載入的檔案載入失敗時，讀一次 `/mobile.html`（no-cache，沒變時是 304），比對入口 JS 的檔名；不同就在底部配件槽最上面顯示「有新版本，點此更新」。內容、交易鍵列與分頁列的位置不變。只提示，不自行重新整理；有面板開著，或有委託、改單、刪單還沒有結果時不顯示，按下當下再檢查一次。讀取失敗不提示、不重試。
 - **紀錄**（`lib/error-record.ts`）：錯誤文字存在本機 `sj-mobile-ui-errors`，最多 5 筆、不上傳；引號內的伺服器內容、含三個以上連續數字的字串與主機名稱先遮掉。
 
 ---
@@ -1481,6 +1482,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
   - K 線、報價訂閱、快照 0；送單、改單、刪單 0。產業流向分段的請求同原本「每次進入產業頁」，只在該分段顯示時發生。
 - 排行新種類只在使用者切到那一種時讀同一個 scanner 端點（同快取與冷卻）；篩選、日內區間小條、指標範本新增請求 0；☆ 只在點擊時走既有的自選新增／移除流程。
 - 前景憑證到期提醒（每個台北日最多一次，請求發出前記下日期）：GET `/api/v1/health` ≤1（有永豐帳戶時；帳戶頁 60 秒內讀過或讀取中就沿用）；GET `/esun/ca_expiretime` 每位玉山 person_id ≤1；失敗不通知、當天不重試。通知中心本身新增請求 0。
+- 新版檢查：回到前景（間隔 ≥1 分鐘）、可見時每 30 分鐘、延遲載入失敗（間隔 ≥5 秒）各 GET `/mobile.html` 1 次；找到新版後 0。
 - 低階 Android 預設降低透明度；Chrome DevTools 4× CPU 降速下面板拖曳、滑塊、自選 200 列捲動 p95 幀時間 ≤16.7ms、無 >50ms long task；實機 30 分鐘記憶體不持續成長。
 - 首屏 JS（gzip）增量估計：spring＋tween 0.9、gesture 0.9、prefs／haptics／ui-settings 0.5、sheet-stack＋sheet-context 0.5、BottomSheet v2 增量 2.0、SlideToConfirm v2 增量 0.6、ToastHost v2 增量 0.9、殼層（slots、捲動記憶、html 屬性、狀態列）0.9、Segmented＋IconButton＋PageHeader 0.7、新增 lucide 圖示約 9 個 1.5 → **合計約 9.4 KiB**（目標首屏 ≤218 KiB，上限增量 10 KiB）。Stepper、DirectionToggle、QuickChips、PopUpButton、Grouped、InlineNote 等落在既有 lazy chunk。CSS（gzip）增量 ≤12 KiB。
 - 量測：`pnpm exec vite build --config vite.fork.config.ts` 後依規格 §9.4 加總 `dist/mobile.html` 引用的 script 與 modulepreload gzip 大小，PR 附前後數字。

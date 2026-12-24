@@ -18,6 +18,7 @@ import { OrderConfirmSheet } from './components/order-confirm-sheet';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from './components/route-error-boundary';
 import { StatusBar } from './components/status-bar';
 import { ToastHost } from './components/toast-host';
+import { UpdatePrompt } from './components/update-prompt';
 import { useFillSound } from './hooks/use-fill-sound';
 import { useVoiceBroadcast } from './hooks/use-voice-broadcast';
 import { useHtmlAttributes } from './hooks/use-html-attributes';
@@ -412,7 +413,9 @@ export function MobileShell() {
                             <div ref={topSlotRef} className={layout.topSlot} data-testid='shell-top-slot' />
                         </div>
                         <div className={layout.bottomStack} data-testid='shell-bottom-stack' {...background}>
-                            <div ref={accessoryRef} className={layout.accessorySlot} data-testid='shell-accessory-slot' />
+                            <div ref={accessoryRef} className={layout.accessorySlot} data-testid='shell-accessory-slot'>
+                                <UpdatePrompt />
+                            </div>
                             <TabBar active={route.name} currentCode={ui.currentCode} onReselect={onReselect} />
                         </div>
                         <ToastHost />

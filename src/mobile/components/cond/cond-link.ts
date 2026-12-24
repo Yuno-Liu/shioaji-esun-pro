@@ -45,7 +45,7 @@ let request: (CondWizardRequest & { id: number }) | null = null;
 let nextId = 1;
 const listeners = new Set<() => void>();
 
-function subscribe(listener: () => void): () => void {
+export function subscribeCondLink(listener: () => void): () => void {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
 }
@@ -71,7 +71,7 @@ export function publishCondWatchFailed(): void {
 }
 const getLink = () => link;
 export function useCondLink(): CondLink {
-    return useSyncExternalStore(subscribe, getLink, getLink);
+    return useSyncExternalStore(subscribeCondLink, getLink, getLink);
 }
 
 export function openCondWizard(req: CondWizardRequest = {}): void {
@@ -85,7 +85,7 @@ export function closeCondWizard(): void {
 }
 export const getCondWizardRequest = () => request;
 export function useCondWizardRequest() {
-    return useSyncExternalStore(subscribe, getCondWizardRequest, getCondWizardRequest);
+    return useSyncExternalStore(subscribeCondLink, getCondWizardRequest, getCondWizardRequest);
 }
 
 /** 只給測試用 */

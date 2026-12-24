@@ -148,6 +148,15 @@ export const bottomStack = style([material.bar, hairlineTop, {
 export const accessorySlot = style({
     position: 'relative',
     zIndex: Z.accessory,
+    display: 'flex',
+    flexDirection: 'column',
+});
+
+/** 新版提示：配件槽最上面一列（頁面的交易鍵列 portal 進來後仍在它下面，位置不變） */
+export const updatePrompt = style({
+    order: -1,
+    display: 'grid',
+    padding: `8px calc(${SAFE_RIGHT} + 16px) 8px calc(${SAFE_LEFT} + 16px)`,
 });
 
 /** 面板 portal 目標（面板本身 position:fixed，這個節點高度為 0、不佔版面；不設 z-index 以免形成疊層脈絡） */
