@@ -124,7 +124,7 @@
 | 刪單（含回讀確認） | ✅ | ✅ | `cancelOrder()`（`src/lib/shioaji.ts:982-1000`）、`cancelEsunOrder()`（`src/lib/esun/dispatch.ts:162`） | 回讀未確認時丟出 `CANCEL_UNCONFIRMED`，不可重送 |
 | 全部刪單 | ✅ | ✅ | `cancelAllOrders()`（`src/lib/trade.ts:475`） | |
 | 委託／成交即時回報 | ✅ | ✅ | SSE `order_event`；`/esun/stream/orders`（`src/lib/esun/stream.ts:235`） | |
-| 持倉平倉（帶入全部數量） | ✅ | ✅（股票） | `placeStockExitByShares()`（`src/lib/trade.ts:379-472`）；期貨 `placeQuickOrder(…, { ocType: 'Cover' })` | 股票不提供反手 |
+| 持倉平倉（預設全部，可選數量與限價） | ✅ | ✅（股票） | `placeStockExitByShares()`（`src/lib/trade.ts:379-472`）；期貨與限價 `placeQuickOrder(…)`（期貨 `ocType: 'Cover'`） | 股票不提供反手 |
 | 一鍵閃電下單、圖上拖曳改價 | ❌ 刻意不做 | | | 誤觸風險 |
 | 觸價、括號（停損停利）、背景執行 | ❌ | | `src/main.tsx:21-29` 的前端引擎 | 手機分頁被暫停時引擎不會執行，會讓使用者誤以為有保護 |
 | 條件單（伺服器執行） | ✅ | | `src/mobile/components/cond/`、`src/cond/client/` | 由條件單伺服器監看與送單，手機只負責設定與確認；沒有部署時不顯示。第一批範圍見 §12 與 `conditional-orders.md` |
@@ -706,6 +706,13 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
   - 股票：`stockExitFor(direction, cond, shares)`（`src/lib/stock-exit-cond.ts:22`）回傳字串時顯示原因、不送出；否則 `placeStockExitByShares(contract, exit, shares, account, { orderCond })`。行為：**整張以市價（IOC）、零股以漲跌停價的盤中零股限價**送出，確認只出現一次（`src/lib/trade.ts:403-418`）。平倉前的說明面板需寫明這一點。
   - 期貨：`placeQuickOrder(contract, 反向, null, 口數, { account, ocType: 'Cover' })`（市價 IOC；確認由 `confirmManualOrders` 觸發，手機已強制開啟）。
   - 股票不提供反手；信用部位非整張時依 `stockExitFor()` 拒絕。
+  - **選數量與限價**（2026-12-24，`lib/position-close.ts`、`components/position-close-sheet.tsx`；交易頁的持倉列共用）：
+    - 預設全部、市價，行為和以前相同。數量單位：現股張或股、融資融券與權證只有張、期權口。
+    - 可平的數量＝持倉 − 場上同帳戶、同商品、同方向、同信用條件的委託剩餘量（當沖先賣與期貨「新倉」委託不扣）。委託還沒確認時不扣，畫面寫明。
+    - 數量超過可平的就不能繼續；打開之後可平的變少時不自動縮小，寫出原因。按「繼續」當下與真正送出前（`beforeSend`）各重讀一次持倉與委託，超過就以「未送出」結束。市價拆成整張與零股兩腳時，第二腳只看持倉還有沒有那些零股。
+    - 限價是一筆 ROD 委託：`placeQuickOrder(contract, 反向, 限價, 數量, { account, orderType: 'ROD', source: 'manual', … })`。整張與零股不能一起送限價。
+    - 限價的帶入與下單面板同一套（§6.3，`useMobileTicket`）：等最新價時留空，參考價與上一時段的價會標示；零股不帶整股價；回前景後要重新確認，確認面板開著時又同步過就不送。
+    - 日虧上限下的平倉放行、可平量佔用、結果未知不重送，都沿用原本的流程。批次出清不變。
 - **加碼**：開啟下單面板並帶入同方向、同帳戶。
 - 未實現損益標示「（估）」：來源是券商持倉＋即時價推估。
 - 現況（mobile-design.md §7.7）：頁首摘要卡（未實現損益合計、股票市值、期貨權益數與風險指標）；市場篩選、帳戶與排序；依帳戶分組；「平倉」為中性外框鍵，避免與新單的紅綠鍵混淆；平倉與加碼流程不變。
@@ -722,6 +729,23 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 - 融資利息：`marginFinancing`＋`marginInterestDays`＋`marginInterest`，計到以現價賣出的交割日 T+2（只排除週末，未計國定假日，遇假日實際天數會較多）。分批缺成交價時以均價估算並標「估算」；缺股數時無法計算，標「未含」融資利息。
 - 損益兩平價：多單為淨損益 ≥ 0 的最低合法跳動價位、空單為最高合法跳動價位；先以代數解（含最低手續費折點）估計，再取到合法跳動價位（`src/lib/utils/ticksize`）並逐檔驗證交界。無法兩平時顯示「—」。已知限制（權證檔位、存託憑證等稅率、極小額零股不單調）見設計規格 §16。
 - 今日額度列：摘要卡下方一行「永豐 今日剩餘額度」或「玉山 今日剩餘額度」（估算剩餘），帳戶跟著持倉頁篩選；點擊跳到帳戶頁置頂的額度卡（§6.7）。
+
+**今日損益（估）**（2026-12-24，使用者要求；`src/mobile/lib/day-pnl.ts`，純函式、不輪詢）：和累計的淨損益分開顯示。
+
+```text
+一筆＝同帳戶＋商品＋信用條件；空方數量為負；期權再乘契約乘數
+今日損益 ＝ 現價 × 現在數量 − 參考價 × 昨日數量 ＋ 今日賣出金額 − 今日買進金額
+昨日數量 ＝ 現在數量 − 今日買進 ＋ 今日賣出
+```
+
+- 「今天」：股票是當天 09:00 起；期權是交易日，從前一個平日 15:00 的夜盤起算。
+- 參考價先用今天的成交推出（現價 − 漲跌），再用今天產出的商品資料（期貨只在日盤採用）。都沒有就不算。
+- 合計包含今天已全部平倉的部位（為此多載入一次該商品的商品資料）；算不出來的筆數寫出來，不計入。
+- 顯示「—」與原因：委託還沒讀到、持倉待對帳、成交明細不完整、推算的昨日數量和券商昨餘對不上、今天還沒成交、沒有今天的參考價、選擇權夜盤（沒有參考價）、日盤到 16:15 的期貨。
+- 有數字但附註：現價不確定是不是今天的成交；模擬環境的昨餘不可信；期貨的昨日口數由成交紀錄推算，夜盤成交可能沒有列入。
+- 限制：未扣手續費、稅與利息。沒有資料可以判斷除權息日：那天的參考價已扣掉股利，所以今日損益不含股利，畫面固定寫明。
+
+**到期日**：期貨、選擇權的詳細列顯示最後交易日與剩餘天數（`expiryText`；沒有最後交易日時用交割日，都沒有時寫未知）。到期日 13:45 之後寫「已到期」。
 
 **詳細｜精簡切換**（使用者要求；畫面見設計規格 §7.7；第 2 批精簡列加第二列「現價＋兩平價」，期權為「均價」）：篩選列行尾的［詳細｜精簡］切換，選擇記在本機（`sj-mobile-positions-view`，預設詳細）。精簡模式每檔一列：名稱、代碼、條件、多空數量、淨損益、報酬率與兩平狀態；點列就地展開該檔的詳細卡片（含平倉、加碼、看圖），再點收合。只改顯示方式，資料來源、合計、遮蔽與平倉流程都不變，新增請求 0。
 
@@ -985,6 +1009,8 @@ export function useRiskPnlFeed(): void {
     }, [trading.positions, trading.margin, trading.queries.positions.updatedAt]);
 }
 ```
+
+帳戶頁風控卡（`components/account/risk-loss-now.tsx`）顯示同一個數字（`getDailyPnl()`）與距離上限還剩多少。計入：全部持倉從買進到現在的未實現損益（不只今天）、目前選取期貨帳戶的期貨平倉損益。沒有計入：今天已實現的股票損益、其他期貨帳戶的平倉損益，卡片上寫明。公式沒有改。
 
 > 此 hook 掛在 `MobileApp` 根層。若上游日後把公式抽成共用函式，改為呼叫共用函式。
 

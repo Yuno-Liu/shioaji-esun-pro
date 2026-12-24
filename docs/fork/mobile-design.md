@@ -859,6 +859,7 @@ GroupedSection：持倉：現股 3 張 · 均價 1,052.5 · +97,500 ／ 未成�
   - 零股五檔點價仍開零股下單面板（帶 `lot: 'IntradayOdd'`）。
 - 字級「大」時五檔表頭縮寫（收尾）：量欄同時渲染完整與縮寫兩個 span。縮寫 aria-hidden；字級大時完整標籤以 clip 視覺隱藏（不用 display:none）。交易頁與下單面板內嵌五檔共用。靜態檢查在 `styles/trade-depth-layout.test.ts`。
 - 選價列出現時（非全螢幕）以沒有 transform 的外層 `scrollIntoView({ block: 'nearest' })`，靠 main 的 `scroll-padding-bottom` 停在交易鍵列與分頁列之上（第二階段後修正：小螢幕或開副圖時原本會落在底部 chrome 後面）；減少動態時不平滑。
+- 持倉摘要每筆持倉右側有「平倉」（`trade-position-close`，44px）：開持倉頁同一個平倉面板，第一次按才載入（`load-position-close-sheet.ts`）。同一列有多筆持倉時各一個，寫出帳戶與數量。
 - 持倉摘要卡的「未成交：N 筆 ›」連結外包一層 `workingLinkRow`（第二階段後修正）：GroupedSection 的列間髮絲線（`card > * + *::after`）與連結 pressableRow 的按壓層原本共用同一個 `::after`，兩者都失效；現在髮絲線落在外層，`::after` 只當按壓層。
 - 精簡標頭顯示期間，main 的 `scroll-padding-top` 設為 `SIZE.compactBarH`，隱藏或卸載時移除（第二階段後修正）。原因：遮擋檢查發現 scrollIntoView 或焦點移動會把週期列停在精簡標頭後面。
 - **快速切換商品**（使用者需求：「股票代號及名稱那邊可以增加快速搜尋（支持模糊查詢）讓使用者可以快速切換股票」）：
@@ -1113,6 +1114,8 @@ InlineNote warn：待對帳…［對帳］（orders-reconcile）
 - Segmented toggle［全部｜股票｜期貨｜選擇權］；PopUpButton 帳戶、排序；對帳／ResumeGateNote 用 InlineNote。
 - 依帳戶分組：footnote 組標頭（沿用文字）＋GroupedSection；每筆：代碼名稱、條件小膠囊、「多／空 N 張」（實心＋inkStrong）、損益 numMd；第二行均價、現價、報酬率 numSm；股票第三行昨餘、成本、市值（testid 沿用）；損益條改 `transform: scaleX(r)`（中線為 0 往兩側）；動作列［平倉］（**中性外框樣式**，避免與新單買賣鍵混淆）［加碼］［看圖 ›］與玉山「庫存明細」（立即展開＋150ms 淡入）。
 - 平倉流程不變（說明面板 → lib 確認面板 → 滑動確認）；加碼跨帳戶先開切換說明面板（沿用）。
+- 平倉面板（`components/position-close-sheet.tsx`，2026-12-24）由上而下：持倉與路由、［市價｜限價］、數量（可平倉數量、單位、Stepper、［全部］［一半］）、限價欄與快捷價（只在限價時）、將送出的內容、行為說明、取消／繼續。數量屬於確認步驟，不遮蔽。規則見規格 §6.6。
+- 今日損益（估）：摘要卡在累計損益下方多一行（`position-day-total`）與說明（`position-day-note`）；詳細列多一格（`position-day`），算不出來時「—」加原因（`position-day-reason`）。期權詳細列另有「到期」（`position-expiry`）。精簡列不顯示這兩項，點開才看得到。
 - 權證持倉（2026-11 上游同步後）：
   - 權證與股票走同一條下單路徑（lib `contractMarket`），可在持倉頁平倉。
   - 權證沒有零股，有零股時在說明面板前就說明原因。
@@ -1389,6 +1392,7 @@ S1 的新入口與測試對照（都 mock `src/lib` 的送單、改單、刪單�
 | 委託列、成交列、委託操作面板的名稱顯示 | 列上 Chip 只 `openOrderAction` | `orders-names.test.tsx` |
 | 持倉「損益兩平」列與計算明細面板、今日額度列 | 只開唯讀面板或導覽到帳戶頁；面板內沒有平倉、加碼鍵，平倉流程不變 | `positions-page.test.tsx` |
 | 持倉「詳細｜精簡」切換、精簡列與展開 | 切換只改顯示方式；精簡列只展開或收合；展開後的平倉、加碼沿用既有流程（說明面板或 `openTicket`） | `positions-page.test.tsx` |
+| 交易頁持倉列「平倉」、平倉面板的數量與限價 | 按鈕只開平倉面板；面板按「繼續」才呼叫 lib，lib 再開確認面板 | `trade-page.test.tsx`、`position-close-sheet.test.tsx`、`lib/position-close.test.ts` |
 | 交易頁當沖資訊列、「籌碼與當沖」面板（含［重新查詢］） | 只開唯讀面板；［重新查詢］只重讀融資融券與券源 | `trade-chips-sheet.test.tsx`；`trade-page.test.tsx` 的「TradePage 當沖資訊列」，以及原本按遍全頁按鈕的 S1 |
 | 公司分頁「估值與體質」卡 | 沒有按鈕 | `valuation-card.test.tsx` |
 | 自選編輯鍵延遲載入（佔位、［重試］） | 只做清單管理；［重試］只重新 import | `watchlist-deferred.test.tsx`、`watchlist-edit-preload.test.tsx` |
@@ -1907,6 +1911,11 @@ B0-motion ─┼─ B0-ui ─┬─ B2-shell（inert 開關待 B1-sheet）──
     - **走勢圖參考價跟著日期**（`chart-model.ts` `contractForWindow`、`linesForWindow`）：平盤線、漲跌色、漲跌與漲跌停用圖上那個時段的值。先用該時段的快照或指數報價推出的參考價，再用日期相符的合約；都沒有時不畫平盤線與漲跌停、走勢為中性色。K 線與美股不變。
     - **籌碼面板**：成數或單位為 0 不寫成確定停資、停券；流量用完時說明原因，恢復後重查。
     - **加入其他自選清單**：回應的清單裡沒有該商品時寫「結果未確認」，不說已加入。
+30. **持倉與平倉**（2026-12-24，使用者核准的手機版檢討第 2 批）：
+    - 平倉可選數量與限價，交易頁持倉列也能開（§7.3、§7.7，規格 §6.6）。
+    - 今日損益（估）與期權到期日（§7.7，公式見規格 §6.6）。
+    - 帳戶頁風控卡：上限下方顯示現在計入的損益、還剩多少、沒有計入的項目（`risk-loss-now`、`risk-loss-left`、`risk-loss-scope`；規格 §7.5）。
+    - 還沒驗證：真實委託、實機畫面、夜盤成交紀錄屬於哪一天、玉山賣出後昨餘的變化。
 
 ## 17. 第二輪候選與不做清單
 
