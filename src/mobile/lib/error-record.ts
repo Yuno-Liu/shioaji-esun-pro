@@ -9,7 +9,8 @@ export const ERROR_RECORD_KEY = 'sj-mobile-ui-errors';
 export const MAX_RECORDS = 5;
 const MAX_TEXT = 160;
 
-export interface UiErrorRecord { at: string; where: string; text: string }
+/** count：同一個錯誤出現的次數（只有一次時沒有），at 是最近一次 */
+export interface UiErrorRecord { at: string; where: string; text: string; count?: number }
 
 /** 錯誤 → 遮過個資的一行文字 */
 export function errorSummary(error: unknown): string {
@@ -23,12 +24,15 @@ export function errorSummary(error: unknown): string {
         .trim() || '沒有錯誤說明';
 }
 
-/** 記下一筆（新的在後）；讀寫失敗一律忽略 */
+/** 記下一筆（新的在後）。同樣的錯誤只更新時間與次數：每一列的走勢或圖示都載入失敗時，不會擠掉其他錯誤。讀寫失敗一律忽略 */
 export function recordUiError(where: string, error: unknown): void {
     try {
         const saved: unknown = JSON.parse(localStorage.getItem(ERROR_RECORD_KEY) ?? '[]');
-        const next: UiErrorRecord = { at: new Date().toISOString(), where, text: errorSummary(error) };
-        localStorage.setItem(ERROR_RECORD_KEY, JSON.stringify([...(Array.isArray(saved) ? saved : []), next].slice(-MAX_RECORDS)));
+        const list = Array.isArray(saved) ? saved as (UiErrorRecord | null)[] : [];
+        const text = errorSummary(error);
+        const same = list.find(r => r?.where === where && r.text === text);
+        const next: UiErrorRecord = { at: new Date().toISOString(), where, text, ...(same ? { count: (same.count ?? 1) + 1 } : {}) };
+        localStorage.setItem(ERROR_RECORD_KEY, JSON.stringify([...list.filter(r => r !== same), next].slice(-MAX_RECORDS)));
     } catch {
         // 無痕模式、配額不足或內容損壞：不記
     }
