@@ -33,6 +33,7 @@ import type { AccountedPosition } from '../../lib/types/portfolio';
 import { useTickQuote } from '../hooks/use-paced-quote';
 import { navigate } from '../lib/hash-router';
 import { openTicket } from '../lib/mobile-store';
+import { openPriceAlerts } from '../lib/price-alert-link';
 import { isStockPosition, positionCondText, positionQtyText, positionsHintText, reconcileText, sideText } from '../lib/position-text';
 import { usePunishedCodes } from '../lib/regulatory-punish';
 import type { SortItem } from '../lib/watch-sort';
@@ -171,6 +172,7 @@ function HoldingActionsSheet({ code, onClose, onOpen }: { code: string | null; o
                 <div className={styles.actionSheet}>
                     <GroupedSection>
                         <ListRow title='開啟交易頁' chevron onClick={() => { onOpen(code); onClose(); }} testId='holding-action-open' />
+                        {tradable && <ListRow title='到價提醒…' onClick={() => { onClose(); openPriceAlerts(code); }} testId='holding-action-alert' />}
                         {tradable && (
                             <ListRow
                                 title='買進…'

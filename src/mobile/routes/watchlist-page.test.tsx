@@ -628,6 +628,7 @@ describe('WatchlistPage 操作面板「買進…／賣出…」（S1：只開下
         const badge = (id: string) => row(id).find(n => n.type === 'span' && typeof n.props.className === 'string' && n.props.className.includes(wlStyles.sideBadge));
         expect(badge('watch-action-buy').props.children).toBe('買');
         expect(badge('watch-action-buy').props.className).toContain(fill.up.strong);
+        expect(row('watch-action-alert').findAllByType('button')).toHaveLength(1);
         expect(badge('watch-action-sell').props.children).toBe('賣');
         expect(badge('watch-action-sell').props.className).toContain(fill.down.strong);
         for (const k of ORDER_FNS) expect(m[k], k).not.toHaveBeenCalled();

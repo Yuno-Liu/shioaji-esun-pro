@@ -10,8 +10,9 @@ import type { AccountedTrade } from '../../lib/types/order';
 import type { AccountedPosition } from '../../lib/types/portfolio';
 import { remainingWorkingOrderQuantity } from '../../lib/working-order-quantity';
 import { formatNumber } from './num-format';
+import type { PriceAlert } from './price-alerts';
 
-export type PriceLineKind = 'order-buy' | 'order-sell' | 'cost' | 'limit-up' | 'limit-down' | 'reference';
+export type PriceLineKind = 'order-buy' | 'order-sell' | 'cost' | 'limit-up' | 'limit-down' | 'reference' | 'alert';
 
 export interface PriceLineSpec {
     /** 穩定 key：同一筆委託更新時重用同一條線 */
@@ -150,6 +151,12 @@ export function linesForWindow(lines: readonly PriceLineSpec[], contract: Pick<C
 /** 參考價（平盤）線 */
 export function referenceLines(contract: Pick<ContractInfo, 'reference'>): PriceLineSpec[] {
     return contract.reference > 0 ? [{ key: 'reference', price: contract.reference, kind: 'reference', label: '參考' }] : [];
+}
+
+/** 還在等的到價提醒（漲跌幅的不畫：參考價每天不同）；不能點，和委託線分得開 */
+export function alertLines(code: string, alerts: readonly Pick<PriceAlert, 'id' | 'code' | 'kind' | 'level' | 'state'>[]): PriceLineSpec[] {
+    return alerts.filter(a => a.state === 'active' && a.code === code && a.kind !== 'change')
+        .map(a => ({ key: `alert:${a.id}`, price: a.level, kind: 'alert', label: `提醒 ${formatLinePrice(a.level)}` }));
 }
 
 /** 圖上全部水平線：參考價、漲跌停（僅股票）、持倉成本、我的委託 */
