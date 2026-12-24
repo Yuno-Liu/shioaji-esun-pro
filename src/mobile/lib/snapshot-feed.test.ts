@@ -91,6 +91,44 @@ describe('更新', () => {
         expect(sent()).toHaveLength(n);
     });
 
+    it('有夜盤的股票期貨：晚上照常更新，重新打開時舊價先拿掉；沒有夜盤的不查', async () => {
+        const noNight = fut('DHFA7');
+        vi.setSystemTime(at('20:00:00'));
+        feed.want([A, noNight, stock], 10_000);
+        feed.setActive(true);
+        await wait(11_000);
+        expect(sent()).toEqual([['CDFA7', 'DHFA7', '2330'], ['CDFA7']]);
+        feed.setActive(false);
+        vi.setSystemTime(at('23:00:00'));
+        feed.setActive(true);
+        expect([...feed.getState().answers.keys()]).toEqual(['DHFA7', '2330']);
+        // 05:00 收盤後 1 分鐘再停
+        vi.setSystemTime(Date.parse('2026-12-26T04:59:55+08:00'));
+        await wait(3 * 60_000);
+        expect(closeSettled(A, feed.getState().askedAt!)).toBe(true);
+        const n = sent().length;
+        await wait(60 * 60_000);
+        expect(sent()).toHaveLength(n);
+    });
+
+    it('查過之後整個時段過去了才回來：之前收盤的結果不是最後的，拿掉重查', async () => {
+        for (const [c, first, back] of [[A, '14:00:00', '2026-12-26T06:00:00'], [stock, '07:30:00', '2026-12-25T15:00:00']] as const) {
+            const own = createSnapshotFeed();
+            vi.setSystemTime(at(first));
+            own.want([c], 10_000);
+            own.setActive(true);
+            await wait(0);
+            own.setActive(false);
+            vi.setSystemTime(Date.parse(`${back}+08:00`));
+            m.fetch.mockClear();
+            own.setActive(true);
+            expect(own.getState().answers.has(c.code)).toBe(false);
+            await wait(60_000);
+            expect(sent()).toHaveLength(1);
+            own.stop();
+        }
+    });
+
     it('暫緩收盤（13:33 才成交）：收盤 1 分鐘後停，13:35 再查最後一次', async () => {
         m.fetch.mockImplementation(async () => [{ code: '2330', close: Date.now() >= at('13:33:00') ? 2130 : 2120 }]);
         vi.setSystemTime(at('13:29:55'));

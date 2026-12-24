@@ -7,9 +7,9 @@ import type { ContractInfo } from '../../../lib/types/contract';
 import { changeAbsText } from '../../lib/chart-readout';
 import { closeDerivSheet } from '../../lib/deriv-link';
 import type { PriceView, Trade } from '../../lib/deriv-prices';
+import { inSession } from '../../lib/deriv-sessions';
 import { navigate } from '../../lib/hash-router';
 import { formatQuotePrice } from '../../lib/num-format';
-import { inSession } from '../../lib/price-alert-rules';
 import { closeSettled, type FeedState, type SnapshotFeed } from '../../lib/snapshot-feed';
 import { rememberSymbolList, type SymbolEntry } from '../../lib/symbol-list';
 import { taipeiClock } from '../../lib/taipei-clock';
@@ -82,14 +82,14 @@ export function ChangeText({ contract, trade }: { contract: ContractInfo; trade:
     );
 }
 
-/** 查詢時間、失敗與「不是今天的資料」 */
-export function FeedStatus({ feed, state, contract, seconds, day, today }: { feed: SnapshotFeed; state: FeedState; contract: ContractInfo; seconds: number; day: string | null; today: string }) {
+/** 查詢時間、失敗與「不是今天的資料」。note：夜盤的說明，有的時候取代「不是今天的資料」 */
+export function FeedStatus({ feed, state, contract, seconds, day, today, note }: { feed: SnapshotFeed; state: FeedState; contract: ContractInfo; seconds: number; day: string | null; today: string; note?: string | null }) {
     const { error, askedAt } = state;
     const pace = inSession(contract, Date.now()) ? `每 ${seconds} 秒更新` : askedAt !== null && !closeSettled(contract, askedAt) ? '已收盤，稍後再查一次收盤價' : '非交易時間不更新';
     useReloadAfterQuotaReset(error, feed.retry);
     return (
         <>
-            {day !== null && day !== today ? (
+            {note ? <InlineNote tone='info' role='status' testId='deriv-night'>{note}</InlineNote> : day !== null && day !== today ? (
                 <InlineNote tone='info' role='status' testId='deriv-old-day'>{`今天（${monthDay(today)}）還沒有成交資料，下面是 ${monthDay(day)} 的。`}</InlineNote>
             ) : null}
             {error ? (
@@ -105,9 +105,9 @@ export function FeedStatus({ feed, state, contract, seconds, day, today }: { fee
     );
 }
 
-/** 開那一檔的交易頁（不開下單面板），把畫面上的順序交給上一檔／下一檔 */
-export function openDeriv(title: string, entries: readonly SymbolEntry[], code: string): void {
-    rememberSymbolList(title, entries, code);
+/** 開那一檔的交易頁（不開下單面板），把畫面上的順序交給上一檔／下一檔。from＝標的股票：返回時仍照原本的清單 */
+export function openDeriv(title: string, entries: readonly SymbolEntry[], code: string, from: string): void {
+    rememberSymbolList(title, entries, code, from);
     closeDerivSheet();
     navigate({ name: 'trade', code });
 }

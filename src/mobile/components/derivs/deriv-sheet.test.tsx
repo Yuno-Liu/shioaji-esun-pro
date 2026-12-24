@@ -3,15 +3,16 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractInfo } from '../../../lib/types/contract';
+import { SNAP_ASKED, SNAPS_2330 } from '../../lib/__fixtures__/deriv-snapshots';
 import { FUTURES_2330, WARRANTS_2330 } from '../../lib/__fixtures__/stock-derivs';
 
-const m = vi.hoisted(() => ({ futures: vi.fn(), warrants: vi.fn(), snapshots: vi.fn(), navigate: vi.fn(), remember: vi.fn(), ticket: vi.fn(), send: vi.fn(), visible: true, listeners: new Set<() => void>() }));
+const m = vi.hoisted(() => ({ futures: vi.fn(), warrants: vi.fn(), snapshots: vi.fn(), navigate: vi.fn(), remember: vi.fn(), ticket: vi.fn(), send: vi.fn(), visible: true, listeners: new Set<() => void>(), contract: [] as ((e: Record<string, unknown>) => void)[], cache: new Map<string, unknown>() }));
 vi.mock('../../../lib/shioaji', () => ({
     fetchFutures: m.futures, fetchWarrants: m.warrants, fetchWarrantUnderlyings: vi.fn(async () => []), fetchSnapshots: m.snapshots,
     placeStockOrder: m.send, placeFuturesOrder: m.send, placeComboOrder: m.send, cancelOrder: m.send, updateOrderPrice: m.send, updateOrderQty: m.send,
 }));
-vi.mock('../../../lib/stream', () => ({ onContractEvent: () => () => undefined }));
-vi.mock('../../../lib/contracts-cache', () => ({ getCachedContract: () => undefined, primeContract: vi.fn() }));
+vi.mock('../../../lib/stream', () => ({ onContractEvent: (l: (e: Record<string, unknown>) => void) => { m.contract.push(l); return () => undefined; } }));
+vi.mock('../../../lib/contracts-cache', () => ({ getCachedContract: (c: string) => m.cache.get(c), primeContract: (c: { code: string }) => { m.cache.set(c.code, c); } }));
 vi.mock('../../../lib/quote-quota', async importOriginal => ({ ...await importOriginal<typeof import('../../../lib/quote-quota')>(), confirmEmpty: (p: Promise<unknown>) => p }));
 vi.mock('../../lib/hash-router', async importOriginal => ({ ...await importOriginal<typeof import('../../lib/hash-router')>(), navigate: m.navigate }));
 vi.mock('../../lib/symbol-list', async importOriginal => ({ ...await importOriginal<typeof import('../../lib/symbol-list')>(), rememberSymbolList: m.remember }));
@@ -24,7 +25,7 @@ vi.mock('../trade-info/use-document-visible', async () => {
 import { getDerivSheet, openDerivSheet } from '../../lib/deriv-link';
 import { resetFuturesListsForTest } from '../../lib/futures-lists';
 import { resetSheetStackForTest } from '../../lib/sheet-stack';
-import { loadStockFutures, resetStockDerivsForTest } from '../../lib/stock-derivs';
+import { loadStockFutures, primeKnownWarrant, resetStockDerivsForTest } from '../../lib/stock-derivs';
 import { DerivSheet } from './deriv-sheet';
 import { BASIS_KEEP_MS, PAGE, resetWarrantFilterForTest, SETTLE_MS, WARRANT_REFRESH_MS } from './warrants-part';
 
@@ -63,6 +64,7 @@ beforeEach(() => {
     vi.useFakeTimers({ now: Date.parse(`${TODAY}+08:00`) + 5_000 });
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     m.visible = true;
+    m.cache.clear();
     table = {
         2330: quote({ close: 2120, change_price: -5, total_volume: 20_000 }),
         CDFA7: quote({ close: 2126, change_price: 1, total_volume: 321 }),
@@ -165,11 +167,68 @@ describe('股期', () => {
         await act(async () => { row('CDFB7').props.onClick(); });
         expect(m.remember.mock.calls[0]![0]).toBe('台積電 股期');
         expect(m.remember.mock.calls[0]![1].map((e: { key: string }) => e.key).slice(0, 3)).toEqual(['CDFA7', 'CDFB7', 'CDFC7']);
-        expect(m.remember.mock.calls[0]![2]).toBe('CDFB7');
+        expect(m.remember.mock.calls[0]!.slice(2)).toEqual(['CDFB7', '2330']);
         expect(getDerivSheet()).toBeNull();
         expect(m.navigate).toHaveBeenCalledWith({ name: 'trade', code: 'CDFB7' });
         expect(m.ticket).not.toHaveBeenCalled();
         expect(m.send).not.toHaveBeenCalled();
+    });
+});
+
+describe('股期的夜盤（真實快照）', () => {
+    const real = (asked: number, over: Record<string, Row> = {}) => {
+        vi.setSystemTime(asked);
+        table = Object.fromEntries(SNAPS_2330.map(r => [r.code, { ...r, ...over[r.code] }]));
+    };
+    const when = (code: string) => text(row(code).findAll(n => n.props['data-testid'] === 'deriv-when')[0]);
+
+    it('01:55：兩邊的時間都寫出來、寫明股票已收盤，價差照算，夜盤照常更新', async () => {
+        real(SNAP_ASKED);
+        await open();
+        expect(text(one('deriv-night'))).toBe('夜盤時間，股票已收盤。現貨停在 12/24 最後的價格，價差只供參考。');
+        expect(all('deriv-old-day')).toHaveLength(0);
+        expect(text(one('deriv-spot-when'))).toBe('已收盤 12/24 14:30');
+        expect(when('CDFA7')).toBe('夜盤 01:53');
+        expect(text(row('CDFA7'))).toContain('價差 +13 (+0.61%)');
+        expect(when('CDFF7')).toBe('日盤 10:32');
+        expect(text(row('CDFI7'))).toContain('12/24 沒有成交');
+        expect(text(view!.toJSON())).not.toContain('成交時間不明');
+        expect(text(one('deriv-asked'))).toContain('每 10 秒更新');
+        await wait(10_100);
+        expect(sent()).toHaveLength(2);
+    });
+
+    it('20:00 還沒有夜盤成交：仍寫明是夜盤時間、股票已收盤，日盤的價格標日盤', async () => {
+        real(Date.parse('2026-12-24T20:00:00+08:00'), { CDFA7: { datetime: '2026-12-24T13:44:50' } });
+        await open();
+        expect(text(one('deriv-night'))).toContain('股票已收盤');
+        expect(when('CDFA7')).toBe('日盤 13:44');
+    });
+
+    it('星期六：寫明夜盤已收盤、是哪一天的，不再更新', async () => {
+        real(Date.parse('2026-12-26T10:00:00+08:00'), { CDFA7: { datetime: '2026-12-26T04:59:00' }, 2330: { datetime: '2026-12-25T14:30:00' } });
+        await open();
+        expect(text(one('deriv-night'))).toBe('夜盤已收盤。下面是 12/25 日盤和夜盤最後的成交。');
+        expect(when('CDFA7')).toBe('夜盤 04:59');
+        expect(text(one('deriv-asked'))).toContain('非交易時間不更新');
+    });
+
+    it('14:00：凌晨的成交寫明是前一個夜盤的，不和今天的股價算價差', async () => {
+        real(Date.parse('2026-12-25T14:00:00+08:00'), { 2330: { datetime: '2026-12-25T13:30:00' }, CDFA7: { datetime: '2026-12-25T13:44:00' } });
+        await open();
+        expect(all('deriv-night')).toHaveLength(0);
+        expect(when('QFFF7')).toBe('前一個夜盤 01:12');
+        expect(text(row('QFFF7'))).toContain('價差 —');
+        expect(when('CDFA7')).toBe('13:44');
+        expect(text(row('CDFA7'))).toContain('價差 +13');
+    });
+
+    it('近月最後交易日 13:35：近月已收盤，其他月份還在交易，仍寫照常更新', async () => {
+        real(Date.parse('2027-01-20T13:29:00+08:00'));
+        await open();
+        vi.setSystemTime(Date.parse('2027-01-20T13:35:00+08:00'));
+        await wait(10_100);
+        expect(text(one('deriv-asked'))).toContain('每 10 秒更新');
     });
 });
 
@@ -191,6 +250,29 @@ describe('權證', () => {
         expect(first).toContain('買賣價差 5.0%');
         expect(first).toContain('量 5 張');
         expect(text(view!.toJSON())).not.toMatch(/隱含|推薦|最佳/);
+    });
+
+    it('盤中今天沒有成交的權證也寫買賣價差；收盤後不寫，並說明', async () => {
+        table['044850'] = quote({ datetime: '2026-11-23T09:07:14', close: 0.79, buy_price: 0.17, sell_price: 0.18 });
+        await open('warrants');
+        expect(text(row('044850'))).toContain('今天沒有成交');
+        expect(text(row('044850'))).toContain('買賣價差 5.6%');
+        await act(async () => view!.unmount());
+        resetSheetStackForTest();
+        vi.setSystemTime(Date.parse('2026-12-25T20:00:00+08:00'));
+        await open('warrants');
+        expect(all('deriv-warrant').length).toBeGreaterThan(0);
+        expect(all('deriv-spread')).toHaveLength(0);
+        expect(text(one('deriv-warrants'))).toContain('只在交易時間顯示');
+    });
+
+    it('清單開著時重新連線，再點一檔沒開過的：交易頁仍有名稱與標的', async () => {
+        await open('warrants');
+        await act(async () => { m.contract.forEach(l => l({ action: 'RECONNECT', base_changed: true, security_type: null })); });
+        await act(async () => { row('054460').props.onClick(); });
+        primeKnownWarrant('054460');
+        expect(m.cache.get('054460')).toMatchObject({ underlying_code: '2330', strike_price: 1874.06 });
+        expect(m.remember.mock.calls[0]!.slice(2)).toEqual(['054460', '2330']);
     });
 
     it('熊證標出來，並說明碰到限制價會提前到期', async () => {

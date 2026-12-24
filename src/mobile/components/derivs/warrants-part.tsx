@@ -4,6 +4,7 @@
 // - 行情只查畫面上看得到的列（捲動停下才查），每檔最多 WARRANT_REFRESH_MS 查一次；和現貨合在同一個請求。
 // - 篩選與順序用同一個股價算好後就固定，不跟著行情跳動，避免點錯列；按［重新篩選］或改條件才重算。列上的價內外 % 用最新的股價。
 //   重新打開面板、或離開很久再回來時，等查到新的股價才算，不用之前留下的。
+// - 買賣價差只用交易時間內查到的五檔；今天沒有成交的也有。
 // - 依成交量排序要知道每一檔的量：一次查完符合的全部，最多 BATCH_MAX 檔，超過就請使用者縮小範圍。
 // - 只列資料，不算隱含波動率、不推薦。
 
@@ -17,7 +18,7 @@ import {
 import { taipeiDate } from '../../lib/futures-lists';
 import { fmtInt, formatQuotePrice } from '../../lib/num-format';
 import { BATCH_MAX, type FeedState } from '../../lib/snapshot-feed';
-import { loadWarrants, peekWarrants, warrantContract, warrantMark, type Warrant, type WarrantList } from '../../lib/stock-derivs';
+import { keepWarrantList, loadWarrants, peekWarrants, warrantContract, warrantMark, type Warrant, type WarrantList } from '../../lib/stock-derivs';
 import { taipeiClock } from '../../lib/taipei-clock';
 import * as controls from '../../styles/controls.css';
 import * as s from '../../styles/derivs.css';
@@ -238,7 +239,11 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
     const title = `${stockName(stock)} 權證`;
     const sortedRef = useRef(sorted);
     sortedRef.current = sorted;
-    const open = useCallback((code: string) => openDeriv(title, sortedRef.current.map(w => ({ key: w.code, name: w.name })), code), [title]);
+    const open = useCallback((code: string) => {
+        // 交易頁（含之後的上一檔／下一檔）要從這份清單查名稱與標的
+        keepWarrantList(list);
+        openDeriv(title, sortedRef.current.map(w => ({ key: w.code, name: w.name })), code, list.stock);
+    }, [title, list]);
 
     const day = newestTradeDay([{ contract: stock, answer: state.answers.get(stock.code) }, ...shown.map(w => ({ contract: contracts.get(w.code)!, answer: state.answers.get(w.code) }))]);
     const waitingVolume = wantsVolume && !volume && !failed;
@@ -303,7 +308,7 @@ function WarrantRows({ contract: stock, feed, list }: PartProps & { list: Warran
                 </button>
             )}
             <p className={s.line}>
-                價內外以股價為分母。買賣價差＝（賣一 − 買一）÷ 賣一。剩餘天數算到到期日，最後交易日通常早兩個交易日。
+                價內外以股價為分母。買賣價差＝（賣一 − 買一）÷ 賣一，只在交易時間顯示：收盤後剩下的掛單不能代表平常的價差。剩餘天數算到到期日，最後交易日通常早兩個交易日。
                 {shown.some(w => /[牛熊]/.test(warrantMark(w)?.label ?? '')) ? '牛證、熊證碰到限制價就會提前到期。' : ''}
             </p>
         </div>
