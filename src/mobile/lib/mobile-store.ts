@@ -51,8 +51,12 @@ export interface TicketRequest {
 export interface PreviousOrder {
     /** 例：「委託價 580、成交均價 579.5」 */
     price: string;
+    /** 帶入的數量；比 original 小＝減量後的委託量 */
     quantity: number;
+    original: number;
     filled: number;
+    /** 減量或刪單取消的量 */
+    cancelled: number;
     unit: string;
     account: { broker_id: string; account_id: string; account_type?: string } | null;
 }

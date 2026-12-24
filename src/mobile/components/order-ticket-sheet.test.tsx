@@ -1024,7 +1024,7 @@ describe('OrderTicketSheet — openTicket 帶入 lot／cond／daytradeShort', ()
 
 describe('OrderTicketSheet — 再下一筆', () => {
     const account = { account_type: 'S', broker_id: '9A95', account_id: '0123456' };
-    const previous = { price: '委託價 580、成交均價 579.5', quantity: 10, filled: 0, unit: '張', account };
+    const previous = { price: '委託價 580、成交均價 579.5', quantity: 10, original: 10, filled: 0, cancelled: 0, unit: '張', account };
 
     it('帶入數量與條件；價格用現在的成交價，之前的價只是說明；不送出', async () => {
         await open({ code: '2330', action: 'Buy', quantity: 10, orderType: 'IOC', previous });
@@ -1049,8 +1049,16 @@ describe('OrderTicketSheet — 再下一筆', () => {
     it('部分成交說明數量怎麼帶（遮蔽金額時不外露）；帳戶不同要說', async () => {
         h.privMoney = true;
         await open({ code: '2330', action: 'Buy', quantity: 10, previous: { ...previous, filled: 7, account: { ...account, account_id: '9999999' } } });
-        expect(text(one('ticket-previous'))).toContain('前一筆委託 ••••• 張、已成交 ••••• 張，數量帶入原委託量');
+        expect(text(one('ticket-previous'))).toContain('。前一筆原委託 ••••• 張、已成交 ••••• 張，數量帶入原委託量');
         expect(text(one('ticket-previous-account'))).toContain('不是同一個帳戶');
+    });
+
+    it('減量過的帶入減量後的數量；已取消的分不出減量與刪單，都要說明', async () => {
+        await open({ code: '2330', action: 'Buy', quantity: 3, previous: { ...previous, quantity: 3, cancelled: 7 } });
+        expect(qtyInput().props.value).toBe('3');
+        expect(text(one('ticket-previous'))).toContain('。前一筆原委託 10 張、已減量為 3 張，數量帶入減量後的委託量');
+        await open({ code: '2330', action: 'Buy', quantity: 10, previous: { ...previous, cancelled: 10 } });
+        expect(text(one('ticket-previous'))).toContain('。前一筆原委託 10 張、已取消 10 張（減量或刪單），數量帶入原委託量');
     });
 
     it('期貨帶入倉別、價別與效期；一般開啟沒有說明', async () => {

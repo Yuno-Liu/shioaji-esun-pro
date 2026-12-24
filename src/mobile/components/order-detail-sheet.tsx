@@ -105,7 +105,7 @@ function ReleaseOrder({ trade }: { trade: AccountedTrade }) {
 }
 
 export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
-    const { trades } = useTradingState();
+    const { trades, queries } = useTradingState();
     const found = tradeId ? findTradeRow(trades, tradeId) : null;
     const lastSeen = useRef<Trade | null>(null);
     if (found) lastSeen.current = found;
@@ -115,19 +115,21 @@ export function OrderDetailSheet({ tradeId, onClose }: OrderDetailSheetProps) {
     return (
         <BottomSheet open={tradeId !== null} onClose={onClose} title={title} detent='large' testId='order-detail-sheet'>
             {tradeId !== null && (trade
-                ? <DetailBody trade={trade} listed={found !== null} working={!!found && isWorkingTrade(found)} releasable={found && canReleaseOrder(found) ? found : null} onClose={onClose} />
+                ? <DetailBody trade={trade} listed={found !== null} working={!!found && isWorkingTrade(found)} releasable={found && canReleaseOrder(found) ? found : null} ordersError={queries?.orders?.error} onClose={onClose} />
                 : <InlineNote tone='warn' role='status'>{ORDER_DETAIL_TEXT.notFound}</InlineNote>)}
         </BottomSheet>
     );
 }
 
-function DetailBody({ trade, listed, working, releasable, onClose }: {
+function DetailBody({ trade, listed, working, releasable, ordersError, onClose }: {
     trade: Trade;
     /** 還在清單中（不是最後看到的舊內容） */
     listed: boolean;
     working: boolean;
     /** 清單中目前可釋放的委託列；null＝不提供 */
     releasable: AccountedTrade | null;
+    /** 委託頁目前的待對帳訊息 */
+    ordersError?: string | null;
     onClose: () => void;
 }) {
     const meta = useEsunOrderMeta(trade);
@@ -254,7 +256,7 @@ function DetailBody({ trade, listed, working, releasable, onClose }: {
                     ) : (
                         <p className={styles.sheetNote} data-testid='detail-gone'>{ORDER_DETAIL_TEXT.gone}</p>
                     )}
-                    {listed && <ReorderAction trade={trade} onClose={onClose} />}
+                    {listed && <ReorderAction trade={trade} ordersError={ordersError} onClose={onClose} />}
                 </div>
             </SheetFooter>
         </div>

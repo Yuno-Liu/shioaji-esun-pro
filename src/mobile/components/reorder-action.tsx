@@ -2,7 +2,7 @@
 //
 // 只開啟一般的下單面板並帶入欄位（lib/reorder.ts），不送出；預覽、滑動確認與所有閘門都在下單面板。
 // 下單面板以「目前選取的帳戶」下單：和原委託不同時先說明，由使用者決定要不要切換，不自動切換。
-// 還有委託的結果沒確認時停用：那一筆可能已經成立，重下會變兩筆。
+// 還有委託的結果沒確認、或待對帳點名這一筆時停用：那一筆可能已經成立，重下會變兩筆。
 import { useState, useSyncExternalStore } from 'react';
 import { getAccountState, selectAccount, useAccounts } from '../../lib/account-store';
 import { canTrade } from '../../lib/account-tradable';
@@ -10,10 +10,11 @@ import { isEsunAccount } from '../../lib/esun';
 import { accountMatches } from '../../lib/flash-account';
 import { usePrivacyMode } from '../../lib/privacy';
 import { orderRowId } from '../../lib/shared-order';
+import { useStockOrderConditionsVersion } from '../../lib/stock-order-conditions';
 import type { Trade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
 import { openTicket } from '../lib/mobile-store';
-import { reorderMarket, reorderRequest, type ReorderRequest } from '../lib/reorder';
+import { isNamedInReconcile, reorderMarket, reorderRequest, type ReorderRequest } from '../lib/reorder';
 import { isUnsettled, subscribeUnsettled } from '../lib/unsettled';
 import * as styles from '../styles/orders.css';
 import { InlineNote } from '../ui/inline-note';
@@ -28,12 +29,14 @@ export const REORDER_TEXT = {
     confirmNote: '下單面板內仍需預覽並滑動確認才會送出。',
 } as const;
 
-export function ReorderAction({ trade, onClose }: { trade: Trade; onClose: () => void }) {
+/** ordersError：委託頁目前的待對帳訊息 */
+export function ReorderAction({ trade, ordersError, onClose }: { trade: Trade; ordersError?: string | null; onClose: () => void }) {
+    useStockOrderConditionsVersion(); // 送單的回應比回報晚到時，條件記下後再算一次
     const request = reorderRequest(trade);
-    return request && <ReorderButton key={orderRowId(trade)} trade={trade} request={request} onClose={onClose} />;
+    return request && <ReorderButton key={orderRowId(trade)} trade={trade} request={request} pending={isNamedInReconcile(trade, ordersError)} onClose={onClose} />;
 }
 
-function ReorderButton({ trade, request, onClose }: { trade: Trade; request: ReorderRequest; onClose: () => void }) {
+function ReorderButton({ trade, request, pending, onClose }: { trade: Trade; request: ReorderRequest; pending: boolean; onClose: () => void }) {
     const accounts = useAccounts();
     const priv = usePrivacyMode();
     const locked = useAccountSwitchLocked();
@@ -67,7 +70,7 @@ function ReorderButton({ trade, request, onClose }: { trade: Trade; request: Reo
         else setError(REORDER_TEXT.switchFailed);
     };
 
-    if (unsettled) {
+    if (unsettled || pending) {
         return (
             <>
                 <button type='button' className={styles.detailAction.neutral} disabled data-testid='detail-reorder-button'>再下一筆</button>

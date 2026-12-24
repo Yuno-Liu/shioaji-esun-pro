@@ -10,12 +10,13 @@ const h = vi.hoisted(() => ({
     locked: false,
     accounts: { accounts: [], selectedStock: null, selectedFutures: null } as Record<string, unknown>,
     trades: [] as unknown[],
+    ordersError: null as string | null,
     meta: new Map<string, unknown>(),
 }));
 const m = vi.hoisted(() => ({ cancelOrder: vi.fn(), updatePrice: vi.fn(), updateQty: vi.fn(), notify: vi.fn(), assertLive: vi.fn(), release: vi.fn(), select: vi.fn() }));
 
 vi.mock('../../lib/trading-state', () => ({
-    useTradingState: () => ({ trades: h.trades }),
+    useTradingState: () => ({ trades: h.trades, queries: { orders: { error: h.ordersError } } }),
     getTradingState: () => ({ trades: h.trades }),
     canReleaseOrder: (t: { released?: boolean }) => t.released === false,
     releaseUnconfirmedOrder: m.release,
@@ -51,7 +52,9 @@ vi.mock('../../lib/account-store', () => ({
 vi.mock('../../lib/account-tradable', () => ({ canTrade: (a: { signed?: boolean } | null) => a?.signed === true }));
 
 import { esunAggregateDealSeq } from '../../lib/esun/order-mapping';
+import { noteStockOrderConditions, resetStockOrderConditionsForTest } from '../../lib/stock-order-conditions';
 import type { AccountedTrade } from '../../lib/types/order';
+import type { Account } from '../../lib/types/portfolio';
 import { getMobileUi, resetMobileUiForTest } from '../lib/mobile-store';
 import { setResumeGateForTest } from '../lib/resume-gate-runtime';
 import { resetUnsettledForTest, trackUnsettled } from '../lib/unsettled';
@@ -72,7 +75,7 @@ function trade(id: string, over: Over = {}): AccountedTrade {
         contract: { code: '2330', name: '台積電', security_type: 'STK', exchange: 'TSE', target_code: null, ...over.contract },
         order: {
             id, seqno: `S${id}`, ordno: `A${id}`, action: 'Buy', price: 1080, quantity: 5,
-            price_type: 'LMT', order_type: 'ROD', order_lot: 'Common', account, ...over.order,
+            price_type: 'LMT', order_type: 'ROD', order_lot: 'Common', order_cond: 'Cash', account, ...over.order,
         },
         status: {
             id, status: 'Submitted', status_code: '', order_quantity: 5, deal_quantity: 0, cancel_quantity: 0,
@@ -99,6 +102,9 @@ beforeEach(() => {
     vi.clearAllMocks();
     h.privMoney = false;
     h.trades = [];
+    h.ordersError = null;
+    vi.stubGlobal('localStorage', undefined);
+    resetStockOrderConditionsForTest();
     h.meta.clear();
     h.locked = false;
     h.accounts = { accounts: [mine, other], selectedStock: mine, selectedFutures: null };
@@ -450,6 +456,26 @@ describe('OrderDetailSheet — 再下一筆', () => {
         await render('o1');
         expect(byTestId('order-detail-body')).toHaveLength(1);
         expect(byTestId('detail-reorder-button')).toHaveLength(0);
+    });
+
+    it('現股賣出不知道是不是當沖先賣：不提供；送單時記下的條件到了才有，並照原本的帶入', async () => {
+        h.trades = [cancelled({ order: { action: 'Sell' } })];
+        await render('o1');
+        expect(byTestId('detail-reorder-button')).toHaveLength(0);
+        await act(async () => noteStockOrderConditions(mine as unknown as Account, { id: 'o1', seqno: 'So1', ordno: 'Ao1' }, { daytrade_short: true }));
+        await press('detail-reorder-button');
+        expect(getMobileUi().ticket).toMatchObject({ action: 'Sell', daytradeShort: true });
+    });
+
+    it('待對帳點名這一筆玉山委託：停用並說明；點名別筆的不影響', async () => {
+        h.trades = [cancelled({ account: esun, order: { order_cond: 'MarginTrading' } })];
+        h.ordersError = '玉山委託 o12 收到失敗回報，無法判定被拒的是新單、刪單或改單';
+        await render('o1');
+        expect(byTestId('detail-reorder-button')[0]!.props.disabled).toBeFalsy();
+        h.ordersError += '；玉山委託 o1 收到失敗回報（88），無法判定被拒的是新單、刪單或改單';
+        await render('o1');
+        expect(byTestId('detail-reorder-button')[0]!.props.disabled).toBe(true);
+        expect(one('detail-reorder-reason')).toBe(REORDER_TEXT.unsettled);
     });
 
     it('有任何委託的結果還沒確認，或這一筆正在改單、刪單：停用並說明', async () => {
