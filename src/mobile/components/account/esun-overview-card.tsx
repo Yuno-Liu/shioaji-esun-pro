@@ -17,6 +17,11 @@ import { CollapsibleCard, Item, RefreshButton, useNow, type Tone } from './accou
 /** 玉山帳務概覽的查詢冷卻（bridge 餘額 180 秒快取；避免反覆查詢） */
 export const ESUN_OVERVIEW_COOLDOWN_MS = 30_000;
 
+export const esunOverviewKey = (environment: string, stock: Account) => `esun-overview:${environment}:${accountKeyOf(stock)}`;
+/** 讀一次帳務概覽（冷卻中略過）；交割行事曆的「更新交割款」也用它確認餘額是不是最新 */
+export const loadEsunOverview = (environment: string, stock: Account) =>
+    loadOnDemand(esunOverviewKey(environment, stock), () => esunTradeService.fetchAccountOverview(stock), ESUN_OVERVIEW_COOLDOWN_MS);
+
 /** 權限狀態不可用（當沖 N／S、信用 9、空白）→ 灰字 */
 export function esunStatusOff(code: string, text: string): boolean {
     return code === 'N' || code === 'S' || code === '9' || !text;
@@ -79,14 +84,10 @@ function EsunOverviewInner({ stock }: { stock: Account }) {
     const priv = usePrivacyMode();
     const [open, setOpen] = useState(false);
     useNow(open ? 1_000 : 60_000);
-    const key = `esun-overview:${env.environment}:${accountKeyOf(stock)}`;
-    const state = useOnDemand<EsunAccountOverview>(key);
+    const state = useOnDemand<EsunAccountOverview>(esunOverviewKey(env.environment, stock));
     const clockNow = onDemandNow();
     const canLoad = canLoadOnDemand(state, ESUN_OVERVIEW_COOLDOWN_MS, clockNow);
-    const load = () => {
-        const account = stock;
-        void loadOnDemand(key, () => esunTradeService.fetchAccountOverview(account), ESUN_OVERVIEW_COOLDOWN_MS);
-    };
+    const load = () => { void loadEsunOverview(env.environment, stock); };
     const toggle = () => {
         const next = !open;
         setOpen(next);

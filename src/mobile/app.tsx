@@ -13,6 +13,7 @@ import { ensureStream } from '../lib/stream';
 import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { closeCondWizard, publishCondWatchFailed, useCondLink, useCondVisible, useCondWizardRequest } from './components/cond/cond-link';
+import { AwaySummaryHost } from './components/away-summary-host';
 import { OrderConfirmSheet } from './components/order-confirm-sheet';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from './components/route-error-boundary';
 import { StatusBar } from './components/status-bar';
@@ -419,6 +420,7 @@ export function MobileShell() {
                             <TabBar active={route.name} currentCode={ui.currentCode} onReselect={onReselect} />
                         </div>
                         <ToastHost />
+                        <AwaySummaryHost />
                         {/* 下單與委託操作面板各自一個邊界：一邊載入失敗不連帶另一邊 */}
                         <ModuleErrorBoundary
                             onRetry={resetTicketSheet}

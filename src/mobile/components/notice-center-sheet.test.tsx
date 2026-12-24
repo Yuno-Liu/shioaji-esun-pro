@@ -68,7 +68,9 @@ vi.mock('../lib/mobile-order', () => ({ submitMobileOrder: h.send.submitMobileOr
 
 import { secretAccount, secretMoney, setPrivacyMode, setPrivacyMoney } from '../../lib/privacy';
 import { resetSheetStackForTest } from '../lib/sheet-stack';
+import { TOUCH_MIN } from '../styles/tokens';
 import { NOTICE_EMPTY_TEXT, NOTICE_KIND_TEXT, NoticeCenterSheet, noticeTimeText } from './notice-center-sheet';
+import { closeAwayView, getAwayView } from '../lib/away-notice';
 import { ToastHost } from './toast-host';
 
 let view: ReactTestRenderer | undefined;
@@ -145,6 +147,31 @@ describe('noticeTimeText', () => {
             if (tz === undefined) delete process.env.TZ;
             else process.env.TZ = tz;
         }
+    });
+});
+
+describe('離開期間的整理', () => {
+    const o = (tradeId: string) => ({ tradeId, kind: 'filled' as const, code: '2330', name: '台積電', side: '買進' as const, quantity: 37, unit: '張', partial: false });
+    const notice = () => ({ kind: 'info', title: '離開期間：2 筆委託有成交', body: '內文', orders: [o('a'), o('b')], note: '可能還有其他變動', ts: NOW }) as LoggedNotice;
+
+    it('逐筆列成至少 44px 的按鈕；點了關閉面板並打開那筆', async () => {
+        h.log = [notice()];
+        const onClose = vi.fn();
+        await act(async () => { view = create(createElement(NoticeCenterSheet, { open: true, onClose })); });
+        expect(all('notice-order').map(text)).toEqual(['台積電 2330 買進成交 37 張', '台積電 2330 買進成交 37 張']);
+        expect(all('notice-order')[0]!.props.style.minHeight).toBe(TOUCH_MIN);
+        expect(text(one('notice-item'))).toContain('可能還有其他變動');
+        await act(async () => { all('notice-order')[1]!.props.onClick(); });
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(getAwayView()?.items.map(i => i.tradeId)).toEqual(['b']);
+        closeAwayView();
+    });
+
+    it('遮蔽金額時看不到數量', async () => {
+        setPrivacyMoney(true);
+        h.log = [notice()];
+        await render();
+        expect(text(one('notice-item'))).not.toContain('37');
     });
 });
 

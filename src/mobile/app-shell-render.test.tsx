@@ -48,6 +48,7 @@ vi.mock('./components/status-bar', () => ({
     StatusBar: () => { m.renders.statusBar++; return null; },
 }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => null }));
+vi.mock('./components/away-summary-host', () => ({ AwaySummaryHost: () => null }));
 vi.mock('./components/order-confirm-sheet', () => ({ OrderConfirmSheet: () => null }));
 vi.mock('./components/bottom-sheet', () => ({ BottomSheet: () => null }));
 vi.mock('./components/order-ticket-sheet', () => ({ OrderTicketSheet: () => null }));

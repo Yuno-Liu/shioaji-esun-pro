@@ -13,7 +13,10 @@ import { accountKeyOf } from './account-format';
 /** 交割款：這段時間內重用上次結果（玉山交割 25 秒快取、3 次／分；§9.1） */
 export const SETTLEMENT_REUSE_MS = 30_000;
 
-const settlementCache = new Map<string, { rows: Settlement[]; at: number }>();
+/** 玉山 bridge 的交割款快取：回應沒有附快取年齡，內容最多可能比查詢早這麼久（成交時也不會清掉） */
+export const ESUN_SETTLEMENT_CACHE_MS = 25_000;
+
+const settlementCache = new Map<string, { rows: Settlement[]; at: number; askedAt: number }>();
 
 interface SettlementAttempt {
     /** 發出查詢的時間（ms） */
@@ -28,12 +31,25 @@ const settlementAttempts = new Map<string, SettlementAttempt>();
 export function resetSettlementCacheForTest(): void {
     settlementCache.clear();
     settlementAttempts.clear();
+    fillsSeen.clear();
+}
+
+const fillsSeen = new Map<string, { signature: string; at: number }>();
+
+/** 這個成交內容最早在何時已經看到（之後內容沒變過）。成交一定不晚於這個時間；玉山的成交不一定有時間，只能這樣判斷 */
+export function fillsSeenAt(key: string, signature: string, now: number): number {
+    const seen = fillsSeen.get(key);
+    if (seen?.signature === signature) return seen.at;
+    fillsSeen.set(key, { signature, at: now });
+    return now;
 }
 
 export interface SettlementState {
     key: string;
     rows: Settlement[] | null;
     at: number | null;
+    /** 這份交割款是何時發出查詢的 */
+    askedAt: number | null;
     loading: boolean;
     error: string | null;
     /** 最後一次發出查詢的時間（成功或失敗）；冷卻以它計算。null＝這段時間內沒查過 */
@@ -55,14 +71,14 @@ export function useSettlements(account: Account | null): SettlementState & { ref
     accountRef.current = account;
     const [state, setState] = useState<SettlementState>(() => {
         const c = settlementCache.get(key);
-        return { key, rows: c?.rows ?? null, at: c?.at ?? null, loading: false, error: null, attemptedAt: settlementAttempts.get(key)?.at ?? null };
+        return { key, rows: c?.rows ?? null, at: c?.at ?? null, askedAt: c?.askedAt ?? null, loading: false, error: null, attemptedAt: settlementAttempts.get(key)?.at ?? null };
     });
     const [nonce, bump] = useReducer((n: number) => n + 1, 0);
 
     useEffect(() => {
         const acc = accountRef.current;
         if (!acc || !key) {
-            setState({ key, rows: null, at: null, loading: false, error: null, attemptedAt: null });
+            setState({ key, rows: null, at: null, askedAt: null, loading: false, error: null, attemptedAt: null });
             return;
         }
         let active = true;
@@ -70,7 +86,7 @@ export function useSettlements(account: Account | null): SettlementState & { ref
             if (!active) return;
             const c = settlementCache.get(key);
             const a = settlementAttempts.get(key);
-            setState({ key, rows: c?.rows ?? null, at: c?.at ?? null, loading: false, error: a?.error ?? null, attemptedAt: a?.at ?? null });
+            setState({ key, rows: c?.rows ?? null, at: c?.at ?? null, askedAt: c?.askedAt ?? null, loading: false, error: a?.error ?? null, attemptedAt: a?.at ?? null });
         };
         const cached = settlementCache.get(key);
         const attempt = settlementAttempts.get(key);
@@ -79,7 +95,7 @@ export function useSettlements(account: Account | null): SettlementState & { ref
         const recentAttempt = attempt && now - attempt.at < SETTLEMENT_REUSE_MS ? attempt : null;
         if (recentAttempt || (cached && now - cached.at < SETTLEMENT_REUSE_MS)) {
             if (recentAttempt?.inFlight) {
-                setState({ key, rows: cached?.rows ?? null, at: cached?.at ?? null, loading: true, error: null, attemptedAt: recentAttempt.at });
+                setState({ key, rows: cached?.rows ?? null, at: cached?.at ?? null, askedAt: cached?.askedAt ?? null, loading: true, error: null, attemptedAt: recentAttempt.at });
                 void recentAttempt.inFlight.then(settled);
             } else {
                 settled();
@@ -92,13 +108,14 @@ export function useSettlements(account: Account | null): SettlementState & { ref
             key,
             rows: s.key === key ? s.rows : cached?.rows ?? null,
             at: s.key === key ? s.at : cached?.at ?? null,
+            askedAt: s.key === key ? s.askedAt : cached?.askedAt ?? null,
             loading: true,
             error: null,
             attemptedAt: now,
         }));
         record.inFlight = fetchSettlements(acc).then(
             rows => {
-                settlementCache.set(key, { rows, at: Date.now() });
+                settlementCache.set(key, { rows, at: Date.now(), askedAt: now });
                 record.error = null;
             },
             (e: unknown) => {
@@ -110,6 +127,6 @@ export function useSettlements(account: Account | null): SettlementState & { ref
         return () => { active = false; };
     }, [key, nonce]);
 
-    const current = state.key === key ? state : { key, rows: null, at: null, loading: false, error: null, attemptedAt: null };
+    const current = state.key === key ? state : { key, rows: null, at: null, askedAt: null, loading: false, error: null, attemptedAt: null };
     return { ...current, refresh: bump };
 }

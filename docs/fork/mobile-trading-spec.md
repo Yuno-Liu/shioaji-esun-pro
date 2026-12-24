@@ -418,6 +418,7 @@ createRoot(document.getElementById('root')!).render(
 
 - 訂閱 `onNotice()`（`src/lib/trade.ts:44`）顯示 lib 發出的通知。
 - 訂閱 `onOrderEvent()`，以 `describeOrderReport()`（`src/lib/order-report.ts:261`）產生成交／委託回報文字。
+- 離開 5 秒以上再回來時，整理一則「離開期間」通知：哪些委託有成交、哪些被拒，點一下看委託（mobile-design.md §7.1）。
 - 成交通知可附音效（P1，需手勢解鎖）與 Android 短震。委託被拒或失敗的回報，以及送出的回應裡就被券商拒絕的新單，用另一組聲音（往下走的兩聲）與連震兩下，開關與「頁面在前景才響」和成交相同；同一筆委託的回應與回報只響一次，送出前的檢查錯誤不響（`hooks/use-fill-sound.ts`）。
 - 遮蔽金額模式（`usePrivacyMoney()`，`src/lib/privacy.ts:80`）下不顯示金額。
 - 位置（雙錨點，實作見 `docs/fork/mobile-design.md` §6.4）：沒有面板時在底部 chrome（分頁列＋交易鍵列或選取工具列）上方 8px，不遮頁首、狀態列與交易鍵列；有面板開啟時改為狀態列區域內的單行膠囊，只顯示前景一則，其餘以「+N」計數，不壓到面板把手與標題。最多 3 則，「結果未知」最後才被淘汰；可往下滑走，按住時暫停計時。
@@ -768,9 +769,9 @@ export function workingOrderLines(orderableCode: string, trades: readonly Accoun
 | 區塊 | 內容 | 資料 |
 |---|---|---|
 | 帳號 | 證券／期貨槽位切換（§5.4） | `useAccounts()` |
-| 資金 | 股票：交割帳戶餘額、交割款（T+1／T+2）；期貨：權益數、可用保證金、維持率 | `useTradingState().balance`／`margin`；玉山另以 `esunTradeService.fetchAccountBalance()`、`fetchSettlements()` |
+| 資金 | 股票：交割帳戶餘額、交割款（T+1／T+2）、不夠付時的提醒；期貨：權益數、可用保證金、維持率 | `useTradingState().balance`／`margin`；玉山另以 `esunTradeService.fetchAccountBalance()`、`fetchSettlements()` |
 | 額度（P1） | 買賣額度、資券額度 | `fetchTradingLimits()` |
-| 損益（P1） | 已實現損益（日期區間；今日／本週／本月／近 30 天／自訂，自訂最多 180 天含起訖日；含玉山帳戶時每分鐘最多查詢 4 次） | `fetchProfitLoss()`、`fetchProfitLossSummary()` |
+| 損益（P1） | 已實現損益（日期區間；今日／本週／本月／近 30 天／自訂，自訂最多 180 天含起訖日；含玉山帳戶時每分鐘最多查詢 4 次）；勝率、平均賺賠、每日長條、依商品加總 | `fetchProfitLoss()`、`fetchProfitLossSummary()` |
 | 連線 | 永豐串流狀態、最後心跳時間（`getLastHeartbeat()`）、連線世代；玉山 bridge：登入、環境、`sessionExpired`、`wsConnected`、回報串流狀態（`getEsunStreamStatus()`） | `src/lib/stream.ts:157,909`、`EsunBridgeHealth`（`src/lib/esun/adapter.ts:29-55`） |
 | 伺服器 | 版本（`/api/v1/info`）、模擬／正式、憑證剩餘天數、每日流量 | `fetchInfo()`、`fetchHealth()`、`/api/v1/auth/usage` |
 | 玉山重新連線（P1） | 只提供一般重新連線（不提供 force），60 秒冷卻，按下前提醒「密碼錯誤 3 次會鎖帳」 | `esunTradeService.reconnect()` |

@@ -7,18 +7,23 @@
 //   之後才打開開關也會遮）。通知內容不寫入任何儲存。
 // - ［全部清除］兩段式確認（同自選「刪除清單」）：第一次按變成「確定清除 N 則通知」，再按才 clearNoticeLog()；
 //   關閉面板或紀錄有變動時回到第一段。清除無法復原，而紀錄可能含待核對的「結果未知」，所以不用一按即清。
-// - 交易安全 S1：面板內沒有任何下單、改單、刪單入口（只有清除與關閉）。
+// - 離開期間的整理（lib/away-notice.ts）：逐筆列成按鈕，點了關閉本面板並打開那筆委託的明細；數量依「遮蔽金額」遮蔽。
+// - 交易安全 S1：面板內沒有任何下單、改單、刪單入口（只有清除、關閉與查看委託）。
 // - 樣式：種類圖示沿用 toast 的顏色（styles/toast.css，首屏已載入）；其餘是本檔的 inline style，不另開 .css.ts——
 //   新的樣式檔會多一個 CSS chunk，mobile.js 的預載對照表多一個檔名（首屏預算只剩數百 bytes）。
 
-import { CircleCheck, Info, TriangleAlert } from 'lucide-react';
+import { ChevronRight, CircleCheck, Info, TriangleAlert } from 'lucide-react';
 import { useEffect, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { clearNoticeLog, getNoticeLog, subscribeNoticeLog, type LoggedNotice } from '../../lib/trade';
+import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
+import { awayItemsOf, awayItemText, awayNoteOf, openAwayView, type AwayItem } from '../lib/away-notice';
 import { taipeiDate } from '../lib/ca-expiry-check';
 import { useRevealTextCompat } from '../lib/reveal-compat';
 import { taipeiClock } from '../lib/taipei-clock';
 import { vars } from '../../theme.css';
 import * as controls from '../styles/controls.css';
+import { focusRing } from '../styles/primitives.css';
+import { TOUCH_MIN } from '../styles/tokens';
 import * as toastStyles from '../styles/toast.css';
 import { EmptyState } from '../ui/empty-state';
 import { BottomSheet } from './bottom-sheet';
@@ -47,6 +52,11 @@ const S = {
     time: { fontVariantNumeric: 'tabular-nums' },
     title: { margin: 0, fontSize: '0.9375rem', fontWeight: 600, lineHeight: 1.3, overflowWrap: 'anywhere' },
     body: { margin: 0, fontSize: '0.8125rem', lineHeight: 1.4, color: muted, overflowWrap: 'anywhere', whiteSpace: 'pre-line' },
+    order: {
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', width: '100%', minHeight: TOUCH_MIN,
+        margin: 0, padding: '0.25rem 0', border: 0, background: 'transparent', color: vars.color.foreground,
+        fontSize: '0.875rem', lineHeight: 1.4, textAlign: 'left', overflowWrap: 'anywhere', cursor: 'pointer', touchAction: 'manipulation',
+    },
     note: { margin: '0.5rem 0 0', fontSize: '0.75rem', lineHeight: 1.5, color: muted },
     footer: { display: 'flex', flexDirection: 'column', gap: '0.375rem' },
 } satisfies Record<string, CSSProperties>;
@@ -59,7 +69,10 @@ export function noticeTimeText(ts: number, now: number): string {
     return `${date.slice(0, 4) === today.slice(0, 4) ? date.slice(5) : date} ${taipeiClock(ts)}`;
 }
 
-function NoticeItem({ notice, now, reveal, first }: { notice: LoggedNotice; now: number; reveal: (s: string) => string; first: boolean }) {
+function NoticeItem({ notice, now, reveal, first, onOpen }: { notice: LoggedNotice; now: number; reveal: (s: string) => string; first: boolean; onOpen: (item: AwayItem) => void }) {
+    const privMoney = usePrivacyMoney();
+    const orders = awayItemsOf(notice);
+    const note = awayNoteOf(notice);
     // noticeToastKind 對 lib 通知只會回 ok／err／warn／info（deal 只給成交回報）
     const kind = noticeToastKind(notice) as Kind;
     const Icon = KIND_ICON[kind];
@@ -72,7 +85,14 @@ function NoticeItem({ notice, now, reveal, first }: { notice: LoggedNotice; now:
                     <time style={S.time} dateTime={new Date(notice.ts).toISOString()}>{noticeTimeText(notice.ts, now)}</time>
                 </div>
                 <p style={S.title} data-testid='notice-title'>{reveal(notice.title)}</p>
-                {notice.body && <p style={S.body} data-testid='notice-body'>{reveal(notice.body)}</p>}
+                {orders?.map(o => (
+                    <button key={o.tradeId} type='button' className={focusRing} style={S.order} data-testid='notice-order' onClick={() => onOpen(o)}>
+                        <span>{awayItemText(o, maskMoney(o.quantity.toLocaleString('en-US'), privMoney))}</span>
+                        <ChevronRight size={16} aria-hidden='true' focusable='false' style={{ flex: 'none' }} />
+                    </button>
+                ))}
+                {orders && note && <p style={S.body}>{note}</p>}
+                {!orders && notice.body && <p style={S.body} data-testid='notice-body'>{reveal(notice.body)}</p>}
             </div>
         </li>
     );
@@ -84,6 +104,11 @@ export function NoticeCenterSheet({ open, onClose }: { open: boolean; onClose: (
     const [confirming, setConfirming] = useState(false);
     // 關閉面板或紀錄變動（新通知、被清除）：回到第一段
     useEffect(() => setConfirming(false), [open, log]);
+
+    const openOrder = (item: AwayItem) => {
+        onClose();
+        openAwayView([item]);
+    };
 
     const now = Date.now();
     const count = log.length;
@@ -120,7 +145,7 @@ export function NoticeCenterSheet({ open, onClose }: { open: boolean; onClose: (
                 ? <EmptyState title={NOTICE_EMPTY_TEXT} description='下單結果、連線與系統訊息會記錄在這裡。' testId='notice-empty' />
                 : (
                     <ul style={S.list} aria-label={`通知 ${count} 則，新的在上`} data-testid='notice-list'>
-                        {log.map((n, i) => <NoticeItem key={`${n.ts}-${i}`} notice={n} now={now} reveal={reveal} first={i === count - 1} />).reverse()}
+                        {log.map((n, i) => <NoticeItem key={`${n.ts}-${i}`} notice={n} now={now} reveal={reveal} first={i === count - 1} onOpen={openOrder} />).reverse()}
                     </ul>
                 )}
             <p style={S.note}>只保留這次開啟以來最近 200 則，重新整理頁面後清空；不會存到裝置。</p>

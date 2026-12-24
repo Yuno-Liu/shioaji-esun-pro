@@ -28,6 +28,7 @@ import { TradingCostSection } from '../components/account/trading-cost-section';
 import { PrivacyEyeButton } from '../components/privacy-eye-button';
 import { resetOnDemandForTest } from '../lib/account-on-demand';
 import { resetSettlementCacheForTest } from '../lib/account-settlements';
+import { resetOwnOrdersReadForTest } from '../lib/fill-doubt';
 import * as styles from '../styles/account.css';
 import * as layout from '../styles/layout.css';
 
@@ -39,6 +40,7 @@ export { USAGE_REFRESH_MS } from '../components/account/server-card';
 /** 測試用：清除交割款與按需查詢的快取 */
 export function resetAccountPageCacheForTest(): void {
     resetSettlementCacheForTest();
+    resetOwnOrdersReadForTest();
     resetOnDemandForTest();
     resetRealizedPnlCardForTest();
     resetFillHistoryCardForTest();

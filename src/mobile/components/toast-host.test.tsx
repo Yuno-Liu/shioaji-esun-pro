@@ -22,6 +22,7 @@ vi.mock('../../lib/stream', () => ({ onOrderEvent: () => () => undefined }));
 vi.mock('../../lib/order-report', () => ({ describeOrderReport: () => ({ kind: 'info', title: '', lines: [] }) }));
 vi.mock('../lib/reveal-compat', () => ({ useRevealTextCompat: () => (s: string) => h.reveal(s) }));
 
+import { closeAwayView, getAwayView } from '../lib/away-notice';
 import { registerSheet, resetSheetStackForTest } from '../lib/sheet-stack';
 import { setMotionClockForTest } from '../motion/spring';
 import * as styles from '../styles/toast.css';
@@ -426,6 +427,36 @@ describe('單則錯誤邊界', () => {
         await act(async () => { vi.advanceTimersByTime(9001); });
         expect(toasts()).toHaveLength(0);
         err.mockRestore();
+    });
+});
+
+describe('離開期間的整理', () => {
+    const orders = [{ tradeId: 'a', kind: 'filled', code: '2330', name: '', side: '買進', quantity: 1, unit: '張', partial: false }];
+    const send = async (withOrders: boolean) => {
+        await act(async () => { h.notice!({ kind: 'info', title: '離開期間：1 筆委託有成交', body: '第一行\n第二行', ...(withOrders ? { orders } : {}) } as AppNotice); });
+    };
+    const viewButtons = () => view!.root.findAll(n => n.props['data-testid'] === 'toast-view-orders' && typeof n.type === 'string');
+    afterEach(() => closeAwayView());
+
+    it('「查看委託」與點卡片都打開那些委託並收掉通知；內文逐行列出', async () => {
+        await mount();
+        await send(true);
+        expect(toasts()[0]!.findAll(n => n.type === 'span' && text(n) === '第二行')).toHaveLength(1);
+        await act(async () => { viewButtons()[0]!.props.onClick({ stopPropagation() {} }); });
+        expect(getAwayView()?.items).toEqual(orders);
+        expect(toasts()).toHaveLength(0);
+        closeAwayView();
+        await send(true);
+        await act(async () => { toasts()[0]!.props.onClick({ stopPropagation() {}, preventDefault() {} }); });
+        expect(getAwayView()?.items).toEqual(orders);
+    });
+
+    it('一般通知沒有「查看委託」，點了只關閉', async () => {
+        await mount();
+        await send(false);
+        expect(viewButtons()).toHaveLength(0);
+        await act(async () => { toasts()[0]!.props.onClick({ stopPropagation() {}, preventDefault() {} }); });
+        expect(getAwayView()).toBeNull();
     });
 });
 
