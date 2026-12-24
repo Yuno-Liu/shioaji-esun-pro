@@ -5,11 +5,12 @@
 // - 一個畫面只用一個交易日：取有資料的最新一天，其他天的部分一律當作還沒有資料（不拿昨天的家數配今天的指數）。
 // - 沒有資料就是 null，不補 0：開盤前伺服器可能送家數全 0，也算沒有。
 // - 每個部分都帶自己的資料時間；沒有日期或時間的資料不用（說不出是哪一天的）。
+// - 收盤後不再有新資料：還是盤中的部分要說不是收盤結果；比指數舊的部分也要說。
 // - 指數快照沒有漲跌家數；收盤後才開 App 時用 lib/index-close-quote 存下的收盤報價，而且要是同一天的。
 
 import { breadthOf } from '../../../lib/index-breadth';
 import { parseCalculatedAtNs } from '../../../lib/index-components';
-import { tradingDate } from '../../../lib/index-volume';
+import { INDEX_CLOSE_TIME, tradingDate } from '../../../lib/index-volume';
 import type { IcProjection, IcProjectionState, IcRankingEntry, Snapshot, SseIndexQuote } from '../../../lib/types/market';
 import { taipeiClock } from '../../lib/taipei-clock';
 
@@ -140,6 +141,29 @@ export function isQuiet(at: Stamp, nowMs: number): boolean {
     if (at.day !== now.day || now.time < '09:01:00' || now.time > '13:30:00') return false;
     return (seconds(now.time) - seconds(at.time)) * 1000 > OVERVIEW_QUIET_MS;
 }
+
+/** 收盤：成分股的收盤結果是這個時間；指數與家數要到 INDEX_CLOSE_TIME（13:33）那筆 */
+const CLOSE_TIME = '13:30:00';
+/** 過了這個時間，當天就不再等新資料 */
+const SETTLED_TIME = '13:35:00';
+
+/** 這個交易日不會再有新資料：今天過了 13:35，或是以前的日子 */
+export function isSettled(day: string, nowMs: number): boolean {
+    const now = taipeiNow(nowMs);
+    return day < now.day || (day === now.day && now.time >= SETTLED_TIME);
+}
+
+/** 已經收盤，這份資料卻還是收盤前的。13:35 以前最終的指數報價可能還沒到，先只看是不是 13:30 以後 */
+export function isUnclosed(at: Stamp, source: 'quote' | 'stocks', nowMs: number): boolean {
+    const now = taipeiNow(nowMs);
+    const settled = isSettled(at.day, nowMs);
+    if (!settled && (at.day !== now.day || now.time <= CLOSE_TIME)) return false;
+    return at.time < (settled && source === 'quote' ? INDEX_CLOSE_TIME : CLOSE_TIME);
+}
+
+/** 同一天的資料，比旁邊的指數舊超過 OVERVIEW_QUIET_MS */
+export const isBehind = (at: Stamp, figures: Stamp | null): boolean =>
+    figures !== null && at.day === figures.day && (seconds(figures.time) - seconds(at.time)) * 1000 > OVERVIEW_QUIET_MS;
 
 /** 2026-12-24 → 12/24 */
 export const monthDay = (day: string): string => day.slice(5).replace('-', '/');

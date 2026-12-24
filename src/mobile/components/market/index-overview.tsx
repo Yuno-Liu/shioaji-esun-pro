@@ -8,6 +8,7 @@
 // - 快照：自選頁指數列的 loadIndexSnapshots（每 10 分鐘最多 1 個請求）。
 // - 成分股貢獻：lib/index-components 的兩條排行（拉抬、壓低各前 25 名，伺服器只提供這個數量）。只在畫面顯示、App 在前景時訂閱，
 //   而且只訂目前顯示的指數；切換、離開、退到背景就退訂。第一次與換交易日時的整份查詢由 lib 管理（docs/adr/0001），本檔不輪詢。
+// 收盤後 lib 不會再查（只有換交易日的即時資料才會觸發），所以盤中留下的成分股、前一天的成分股要說明原因與怎麼重新讀取。
 // 失敗：整份查詢失敗後 60 秒內重新進入不自動再查（sector-retry.ts），畫面有［重試］；今天的查詢額度用完時不重試。
 // 點股票只開交易頁，沒有下單入口。
 
@@ -37,7 +38,7 @@ import { sectorCooldownEnd, watchSectorBootstrapErrors } from '../sector/sector-
 import { useDocumentVisible } from '../trade-info/use-document-visible';
 import { loadIndexSnapshots, useIndexSnapshot, WATCH_INDICES } from '../watch-index-strip';
 import {
-    breadthView, contributionView, DRAG, figuresOf, fmtPoints, isQuiet, LIFT, monthDay, newestDay, onDay, taipeiNow,
+    breadthView, contributionView, DRAG, figuresOf, fmtPoints, isBehind, isQuiet, isSettled, isUnclosed, LIFT, monthDay, newestDay, onDay, taipeiNow,
     type BreadthView, type ContributionView, type IndexFigures,
 } from './index-overview-model';
 import { signalName } from './signal-model';
@@ -50,6 +51,8 @@ const DRAG_KEY = projectionKey(DRAG);
 const REPAINT_MS = 500;
 /** 多久檢查一次資料是不是太久沒更新、換日了 */
 const CLOCK_MS = 15_000;
+/** 收盤後成分股停在舊資料時的說明：lib 沒有重新查詢的方法，重新開啟 App 才會查 */
+const RELOAD_HINT = '下次開盤前成分股不會自動更新；把 App 完全關閉再開啟（用瀏覽器就重新整理），才會重新讀取。';
 
 /** 前景時訂閱這個指數的報價並讀快照；回傳目前的報價（節流） */
 function useIndexQuote(contract: ContractBase, active: boolean) {
@@ -247,8 +250,24 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
         );
     }
 
-    const shown = [figures, breadth, lift, drag].filter(p => p !== null);
-    const quiet = shown.filter(p => isQuiet(p, now));
+    // 拉抬、壓低時間不同時以較舊的為準
+    const stocks = lift && drag ? (drag.time < lift.time ? drag : lift) : lift ?? drag;
+    const parts = [
+        { name: showValue ? '指數' : '成交金額', at: figures, source: 'quote' as const },
+        { name: '漲跌家數', at: breadth, source: 'quote' as const },
+        { name: '成分股', at: stocks, source: 'stocks' as const },
+    ].flatMap(p => (p.at ? [{ ...p, at: p.at }] : []));
+    const quiet = parts.filter(p => isQuiet(p.at, now));
+    const unclosed = parts.filter(p => isUnclosed(p.at, p.source, now));
+    const behind = parts.filter(p => !quiet.includes(p) && !unclosed.includes(p) && isBehind(p.at, figures));
+    const listed = (list: typeof parts) => list.map(p => `${p.name} ${p.at.time}`).join('、');
+    // 成分股讀過了、這一天也不會再有新資料：等不到，要重新開啟 App
+    const reloadHint = ic.bootstrap === 'ready' && isSettled(day, now) ? RELOAD_HINT : '';
+    const storedDay = newestDay([allLift, allDrag]);
+    const olderStored = storedDay !== null && storedDay < day ? `手機裡只有 ${monthDay(storedDay)} 的，不放在一起顯示。` : '';
+    const missing = (what: string) => (reloadHint
+        ? `沒有收到 ${monthDay(day)} 的${what}。${olderStored}${reloadHint}`
+        : `${monthDay(day)} 還沒有${what}。${olderStored}`);
     const sections: { id: string; title: string; none: string; view: ContributionView | null }[] = [
         { id: 'lift', title: `拉抬${label}最多`, none: `目前沒有拉抬${label}的股票。`, view: lift },
         { id: 'drag', title: `壓低${label}最多`, none: `目前沒有壓低${label}的股票。`, view: drag },
@@ -256,7 +275,7 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
     const noRows = !lift?.rows.length && !drag?.rows.length;
     return (
         <div className={s.stack} data-testid='index-overview' data-index={code}>
-            {day !== today || quiet.length > 0 || errorNote ? (
+            {day !== today || quiet.length > 0 || unclosed.length > 0 || behind.length > 0 || errorNote ? (
                 <div className={ms.inset}>
                     {day !== today ? (
                         <InlineNote tone='info' role='status' testId='overview-old-day'>
@@ -265,7 +284,17 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
                     ) : null}
                     {quiet.length > 0 ? (
                         <InlineNote tone='warn' role='status' testId='overview-quiet'>
-                            {`有資料超過 1 分鐘沒有更新，不是現在的數字（最舊 ${quiet.reduce((min, p) => (p.time < min ? p.time : min), quiet[0]!.time)}）。各段標題寫的是資料時間。`}
+                            {`有資料超過 1 分鐘沒有更新，不是現在的數字（最舊 ${quiet.reduce((min, p) => (p.at.time < min ? p.at.time : min), quiet[0]!.at.time)}）。各段標題寫的是資料時間。`}
+                        </InlineNote>
+                    ) : null}
+                    {unclosed.length > 0 ? (
+                        <InlineNote tone='warn' role='status' testId='overview-unclosed'>
+                            {`${monthDay(day)} 已經收盤，但這些還是收盤前的資料，不是收盤結果：${listed(unclosed)}。${unclosed.some(p => p.source === 'stocks') ? reloadHint : ''}`}
+                        </InlineNote>
+                    ) : null}
+                    {behind.length > 0 ? (
+                        <InlineNote tone='info' role='status' testId='overview-behind'>
+                            {`這些資料比指數（${figures!.time}）早：${listed(behind)}。`}
                         </InlineNote>
                     ) : null}
                     {errorNote}
@@ -276,7 +305,7 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
             {noRows ? (
                 <GroupedSection header='影響指數最多的股票' testId='overview-no-stocks'>
                     <p className={s.empty} role='status'>
-                        {!lift && !drag && waiting && !failed ? '成分股資料讀取中…' : `${monthDay(day)} 還沒有成分股資料。`}
+                        {!lift && !drag && waiting && !failed ? '成分股資料讀取中…' : missing('成分股資料')}
                     </p>
                 </GroupedSection>
             ) : sections.map(({ id, title, none, view }) => (
@@ -290,7 +319,7 @@ export function IndexPanel({ index, showValue }: { index: IndexItem; showValue: 
                         ? view.rows.map((entry, i) => (
                             <StockRow key={entry.code} entry={entry} index={i} exchange={contract.exchange === 'OTC' ? 'OTC' : 'TSE'} tracker={tracker} />
                         ))
-                        : <p className={s.empty} role='status'>{view ? none : `${monthDay(day)} 還沒有這部分的資料。`}</p>}
+                        : <p className={s.empty} role='status'>{view ? none : missing('這部分資料')}</p>}
                 </GroupedSection>
             ))}
         </div>

@@ -1,7 +1,7 @@
 // 大盤的純資料邏輯：交易日不混用、沒有資料不補 0、資料時間、只看有效的伺服器排行數量
 import { describe, expect, it } from 'vitest';
 import type { IcProjectionState, Snapshot, SseIndexQuote } from '../../../lib/types/market';
-import { breadthView, contributionView, DRAG, figuresOf, fmtPoints, isQuiet, LIFT, newestDay, onDay, taipeiNow } from './index-overview-model';
+import { breadthView, contributionView, DRAG, figuresOf, fmtPoints, isBehind, isQuiet, isSettled, isUnclosed, LIFT, newestDay, onDay, taipeiNow } from './index-overview-model';
 
 const quote = (over: Partial<SseIndexQuote> = {}): SseIndexQuote => ({
     code: 'IX0001', exchange: 'TSE', date: '2026/12/24', time: '10:31:05.000000', reference: '23000', open: '', high: '', low: '', close: '23115',
@@ -83,5 +83,27 @@ describe('日期與時間', () => {
         expect(isQuiet(part, at('14:00:00'))).toBe(false);
         expect(isQuiet({ ...part, day: '2026-12-23' }, at('10:40:00'))).toBe(false);
         expect(taipeiNow(Date.parse('2026-12-23T16:05:00Z'))).toEqual({ day: '2026-12-24', time: '00:05:00' });
+    });
+
+    it('收盤後還是盤中的資料：不是收盤結果；以前的日子也一樣', () => {
+        const part = (time: string, day = '2026-12-24') => ({ day, time });
+        expect(isUnclosed(part('09:05:00'), 'stocks', at('13:29:00'))).toBe(false);
+        expect(isUnclosed(part('09:05:00'), 'stocks', at('14:30:00'))).toBe(true);
+        expect(isUnclosed(part('09:05:00', '2026-12-23'), 'stocks', at('08:50:00'))).toBe(true);
+        // 成分股的收盤結果是 13:30；指數與家數是 13:33，13:35 以前可能還沒到
+        expect(isUnclosed(part('13:30:00'), 'stocks', at('14:30:00'))).toBe(false);
+        expect(isUnclosed(part('13:30:05'), 'quote', at('13:34:00'))).toBe(false);
+        expect(isUnclosed(part('13:30:05'), 'quote', at('13:35:00'))).toBe(true);
+        expect(isUnclosed(part('13:33:00'), 'quote', at('14:30:00'))).toBe(false);
+        expect([at('13:34:59'), at('13:35:00')].map(ms => isSettled('2026-12-24', ms))).toEqual([false, true]);
+        expect(isSettled('2026-12-23', at('00:10:00'))).toBe(true);
+    });
+
+    it('同一天比指數舊超過 1 分鐘才算舊', () => {
+        const figures = { day: '2026-12-24', time: '13:33:00' };
+        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, figures)).toBe(true);
+        expect(isBehind({ day: '2026-12-24', time: '13:32:00' }, figures)).toBe(false);
+        expect(isBehind({ day: '2026-12-23', time: '13:30:00' }, figures)).toBe(false);
+        expect(isBehind({ day: '2026-12-24', time: '13:30:00' }, null)).toBe(false);
     });
 });

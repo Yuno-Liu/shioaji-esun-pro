@@ -2,6 +2,7 @@
 // - 只在前景、只為目前顯示的指數訂閱 2 條貢獻排行；切換、退到背景、卸載就退訂。
 // - 指數、家數、成交金額、拉抬與壓低前 8 檔；點股票只開交易頁。
 // - 沒有資料不顯示 0；兩個交易日不混在一起；開盤中太久沒更新會說明。
+// - 收盤後：盤中留下的成分股、家數說明不是收盤結果；只有前一天的成分股時說明原因與怎麼重新讀取。
 // - 訂閱失敗、整份查詢失敗、額度用完：說明原因；重試之後離開仍然全部退訂。
 // - 行情很密時限制重繪。
 import { createElement, Profiler } from 'react';
@@ -193,10 +194,11 @@ describe('盤中', () => {
         await mount();
         await settle(75_000);
         expect(textOf(one('overview-quiet'))).toContain('最舊 10:31:00');
-        // 收盤後不再說
+        // 收盤後改說不是收盤結果，不能什麼都不說
         vi.setSystemTime(new Date('2026-12-24T14:00:00+08:00'));
         await settle(15_000);
         expect(all('overview-quiet')).toHaveLength(0);
+        expect(textOf(one('overview-unclosed'))).toContain('不是收盤結果：指數 10:31:05、漲跌家數 10:31:05、成分股 10:31:00。');
     });
 
     it('每秒 20 筆行情：1 秒最多重繪 3 次，最後顯示最新的', async () => {
@@ -260,6 +262,61 @@ describe('沒有資料、不同交易日', () => {
         storage.set('sj-index-close:IX0001', JSON.stringify(quote({ date: '2026/12/23', time: '13:33:00' })));
         await mount();
         expect(textOf(one('overview-breadth'))).toContain('還沒有漲跌家數');
+    });
+
+    const closeSnapshot = { code: 'IX0001', datetime: '2026-12-24T13:33:00', close: 23200, change_price: 200, total_amount: 4e11 };
+
+    it('早上在產業流向讀過成分股、收盤後才第一次開大盤：說明是 09:05 的、不是收盤結果', async () => {
+        vi.setSystemTime(new Date('2026-12-24T09:05:10+08:00'));
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { calculated_at: '2026-12-24T09:05:00+08:00' }));
+        const { retainIndexComponents } = await import('../../../lib/index-components');
+        const { GM_WPERF, IC_INDICES } = await import('../../../lib/sector-flow-ic');
+        await act(async () => { retainIndexComponents(IC_INDICES.IX0001, GM_WPERF)(); });
+        await settle();
+        vi.setSystemTime(new Date('2026-12-24T14:30:00+08:00'));
+        m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
+        m.quotes.set('IX0001', { index: quote({ time: '09:05:05' }) });
+        await mount();
+        expect(textOf(one('overview-figures'))).toContain('12/24 13:33:00');
+        expect(textOf(one('overview-lift'))).toContain('12/24 09:05:00');
+        const note = textOf(one('overview-unclosed'));
+        expect(note).toContain('不是收盤結果：漲跌家數 09:05:05、成分股 09:05:00。');
+        expect(note).toContain('把 App 完全關閉再開啟');
+        expect(m.fetchIc).toHaveBeenCalledTimes(1);
+
+        // 隔天開盤前仍然要說
+        vi.setSystemTime(new Date('2026-12-25T08:30:00+08:00'));
+        await settle(15_000);
+        expect(all('overview-old-day')).toHaveLength(1);
+        expect(textOf(one('overview-unclosed'))).toContain('成分股 09:05:00');
+    });
+
+    it('成分股是 13:30 的收盤結果、指數是 13:33：不說成盤中資料，只說比指數早', async () => {
+        vi.setSystemTime(new Date('2026-12-24T14:30:00+08:00'));
+        m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { calculated_at: '2026-12-24T13:30:00+08:00', market_phase: 'closed' }));
+        await mount();
+        expect(all('overview-unclosed')).toHaveLength(0);
+        expect(textOf(one('overview-behind'))).toBe('這些資料比指數（13:33:00）早：成分股 13:30:00。');
+    });
+
+    it('App 從前一天留到今天收盤後才開：說明沒有收到今天的成分股、要重新開啟才會讀取', async () => {
+        vi.setSystemTime(new Date('2026-12-23T14:00:00+08:00'));
+        m.fetchIc.mockImplementation(async () => snapshotOf('IX0001', { date: '2026-12-23', calculated_at: '2026-12-23T13:30:00+08:00', market_phase: 'closed' }));
+        m.fetchSnapshots.mockResolvedValue([{ ...closeSnapshot, datetime: '2026-12-23T13:33:00' }]);
+        await mount();
+        expect(all('overview-stock')).toHaveLength(16);
+        await visible('hidden');
+        m.fetchSnapshots.mockResolvedValue([closeSnapshot]);
+        vi.setSystemTime(new Date('2026-12-24T15:00:00+08:00'));
+        await visible('visible');
+        expect(textOf(one('overview-figures'))).toContain('12/24 13:33:00');
+        expect(all('overview-stock')).toHaveLength(0);
+        const text = textOf(one('overview-no-stocks'));
+        expect(text).toContain('沒有收到 12/24 的成分股資料。手機裡只有 12/23 的，不放在一起顯示。');
+        expect(text).toContain('把 App 完全關閉再開啟');
+        expect(text).not.toContain('還沒有');
+        expect(m.fetchIc).toHaveBeenCalledTimes(1);
     });
 
     it('試撮的貢獻標示試撮', async () => {
