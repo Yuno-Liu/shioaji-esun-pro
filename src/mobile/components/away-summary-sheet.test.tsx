@@ -23,6 +23,8 @@ afterEach(async () => { await act(async () => view.unmount()); vi.unstubAllGloba
 it('多筆：點一筆開那筆，關掉明細回到清單', async () => {
     await act(async () => { view = create(el([item('a'), item('b')])); });
     expect(m.detail).toBeNull();
+    // 代碼放在可換行的副標，長名稱不會把它截掉
+    expect(text(view.root)).toContain('2330 · 買進成交 37 張');
     const buttons = view.root.findAllByType('button');
     expect(buttons).toHaveLength(2);
     await act(async () => { buttons[1]!.props.onClick(); });

@@ -5,7 +5,7 @@
 
 import { useRef, useState } from 'react';
 import { maskMoney, usePrivacyMoney } from '../../lib/privacy';
-import { awayItemName, awayItemResult, type AwayView } from '../lib/away-notice';
+import { awayItemResult, type AwayView } from '../lib/away-notice';
 import { GroupedSection, ListRow } from '../ui/grouped';
 import { BottomSheet } from './bottom-sheet';
 import { OrderDetailSheet } from './order-detail-sheet';
@@ -26,8 +26,8 @@ export function AwaySummarySheet({ view, onClose }: { view: AwayView | null; onC
                     {items.map(i => (
                         <ListRow
                             key={i.tradeId}
-                            title={awayItemName(i)}
-                            subtitle={awayItemResult(i, maskMoney(i.quantity.toLocaleString('en-US'), privMoney))}
+                            title={i.name || i.code}
+                            subtitle={`${i.name ? `${i.code} · ` : ''}${awayItemResult(i, maskMoney(i.quantity.toLocaleString('en-US'), privMoney))}`}
                             chevron
                             onClick={() => { if (view) setPicked({ view, tradeId: i.tradeId }); }}
                             testId='away-item'

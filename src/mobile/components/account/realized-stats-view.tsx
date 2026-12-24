@@ -71,7 +71,7 @@ const DailyChart = memo(function DailyChart({ days, privMoney }: { days: readonl
                 onPointerLeave={() => { dragging.current = false; }}
             >
                 {days.map((d, i) => (
-                    <span key={d.date} className={styles.dayBand} data-selected={i === index ? 'true' : undefined} aria-hidden='true'>
+                    <span key={d.date} className={styles.dayBand} data-selected={days.length > 1 && i === index ? 'true' : undefined} aria-hidden='true'>
                         {d.pnl !== 0 && (
                             <span
                                 className={styles.dayBar[d.pnl > 0 ? 'up' : 'down']}
