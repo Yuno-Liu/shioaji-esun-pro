@@ -217,6 +217,7 @@ function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
             // 基準還沒讀到就訂，訂到的是估計位置的，馬上又要整批換掉
             live: latest.current.ready || (placed.current && chainFeed.referenceTried()) ? contractsFrom(rows, range, middle) : [],
             near: contractsFrom(rows, centeredRange(middle, rows.length, NEAR_SPAN), middle),
+            screen: contractsFrom(rows, visible, middle),
         });
         if (m) note();
     }, [measure, note, rows, underlying]);
@@ -331,7 +332,7 @@ function ChainTable({ expiry, rows, underlying, active, toolbar, notes }: {
             </div>
             <div className={s.legend}>
                 <p className={s.legendLine}>點買權或賣權，開啟那個合約的交易頁。有底色的是價內；價平以上面寫的加權或台指期為準。</p>
-                <p className={s.legendLine}>即時報價最多 12 個履約價，捲動停下後才換成看得到的那些。其他列與全部的成交價，最快每 10 秒更新一次。</p>
+                <p className={s.legendLine}>即時報價最多 12 個履約價，捲動停下後才換成看得到的那些。其他列與全部的成交價，大約每 10 秒更新一次。</p>
                 <p className={s.legendLine}>「無」是這一邊沒有人掛單。「舊成交」是之前交易時段的成交。</p>
             </div>
         </>

@@ -171,6 +171,38 @@ describe('開啟與置中', () => {
         expect(stamp(39000)).toMatch(/^10:31:\d\d$/);
     });
 
+    it.each([['盤中', '2026-12-24T10:31:00+08:00'], ['休市中', '2026-12-26T12:00:00+08:00']])('%s，價平離估計的位置很遠：移過去之後不用等 10 秒，只多讀一次', async (_, now) => {
+        vi.setSystemTime(Date.parse(now));
+        m.snapshots.mockImplementation(async (list: ContractBase[]) => answer(list).map(s => (s.code === 'IX0001' || s.code === 'TXFA7' ? { ...s, close: 39710 } : s)));
+        saveOptionExpiry('TXO:2027-01-20');
+        await open();
+        expect(middle()).toBe(39700);
+        expect(text(cell(39700))).toBe('——成交 —');
+        await run(1_600);
+        for (const k of [39400, 39700, 40000]) for (const side of ['call', 'put'] as const) expect(text(cell(k, side))).toBe('119121成交 120');
+        expect(m.snapshots).toHaveBeenCalledTimes(2);
+        await run(8_000);
+        expect(m.snapshots).toHaveBeenCalledTimes(2);
+    });
+
+    it('換到期日、捲到沒讀過的地方：不用等 10 秒', async () => {
+        await open();
+        await run(3_000);
+        expect(m.snapshots).toHaveBeenCalledTimes(1);
+        await act(async () => { view!.root.findAll(n => n.type === 'select')[0]!.props.onChange({ target: { value: 'TXO:2027-01-20' } }); });
+        await run(50);
+        expect(text(cell(37400))).toBe('119121成交 120');
+        await scroll(main.scrollTop + 22 * ROW);
+        expect(text(cell(39600))).toBe('——成交 —');
+        await run(1_600);
+        expect(text(cell(39600))).toBe('119121成交 120');
+        expect(m.snapshots).toHaveBeenCalledTimes(3);
+        await act(async () => { hosts('chain-to-atm')[0]!.props.onClick(); });
+        main.dispatchEvent(new Event('scroll'));
+        await run(5_000);
+        expect(m.snapshots).toHaveBeenCalledTimes(3);
+    });
+
     it('捲動停下 400 毫秒才換訂閱；使用者捲動後不再自動移動；［回到價平］', async () => {
         saveOptionExpiry('TXO:2027-01-20');
         await open();
