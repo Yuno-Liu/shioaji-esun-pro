@@ -114,6 +114,8 @@ vi.mock('../lib/chart-history-cache', () => ({ fetchMobileChartHistory: m.fetchC
 vi.mock('../../lib/api', async importOriginal => ({
     ...(await importOriginal<typeof import('../../lib/api')>()),
     apiGet: async () => ({ connections: 1, bytes: m.quotaUsed ? 100 : 1, limit_bytes: 100, remaining_bytes: m.quotaUsed ? 0 : 99 }),
+    // 日 K 較早的資料（trade-chart-older.test.tsx）：這裡一律沒有
+    apiPost: async () => ({ datetime: [], Open: [], High: [], Low: [], Close: [], Volume: [], Amount: [] }),
 }));
 vi.mock('../../lib/stream', () => ({
     onAnyTick: (fn: (tk: unknown) => void) => { m.tickListeners.add(fn); return () => { m.tickListeners.delete(fn); }; },

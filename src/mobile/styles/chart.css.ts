@@ -205,6 +205,31 @@ export const rangeBadge = style([focusRing, {
     },
 }]);
 
+// ---- 日 K 較早資料的狀態（圖表下方左側，不蓋住圖） ----
+
+export const olderRow = style({
+    padding: `2px ${SPACE.s4} 0`,
+    ...TEXT.caption,
+    fontWeight: 500,
+    ...NUMERIC,
+    color: vars.color.mutedForeground,
+});
+
+/** 停下來時：整段文字就是重試鍵 */
+export const olderRetry = style([focusRing, {
+    minHeight: TOUCH_MIN,
+    maxWidth: '100%',
+    padding: 0,
+    border: 'none',
+    background: 'transparent',
+    color: vars.color.foreground,
+    font: 'inherit',
+    textAlign: 'left',
+    textDecoration: 'underline',
+    cursor: 'pointer',
+    touchAction: 'manipulation',
+}]);
+
 // ---- 工具列 ----
 
 /** 圖表下方：說明文字＋「週期」「指標」「全螢幕」Chip；說明不到 5.5rem 寬（字級大）時自成一行，晶片換到下一行 */
