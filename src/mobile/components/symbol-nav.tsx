@@ -110,10 +110,10 @@ export function SymbolNavButtons({ fullscreen = false, holding = false }: { full
     );
 }
 
-/** 沒有買賣鍵的商品（指數、美股）：鍵旁寫出清單名稱與位置 */
+/** 沒有買賣鍵的商品（指數、美股）：鍵旁寫出清單名稱；兩鍵之間放不下位置時，位置改寫在這裡 */
 export function SymbolNavCaption() {
     const nav = useContext(SymbolNavContext);
-    return nav && <span className={s.caption} aria-hidden='true'>{nav.title}　{nav.position}/{nav.total}</span>;
+    return nav && <span className={s.caption} aria-hidden='true' data-testid='symbol-caption'>{nav.title}<span className={s.captionPosition}>　{nav.position}/{nav.total}</span></span>;
 }
 
 /** 全螢幕圖表的下方列：［上一檔］［下一檔］＋買賣鍵（children；沒有時顯示清單名稱） */

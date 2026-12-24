@@ -1,13 +1,14 @@
 // 上一檔／下一檔的全螢幕過場與版面：瀏覽器全螢幕的接手、沒有買賣鍵的過場畫面、360px 寬放得下
 import { readFileSync } from 'node:fs';
 import { createElement, type ReactNode } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../lib/contracts-cache', () => ({ getCachedContract: (code: string) => (code === '2317' ? { name: '鴻海' } : undefined) }));
 
 import { leaveApiFullscreen, newFullscreenKeep, useChartFullscreen } from '../hooks/use-chart-fullscreen';
-import { FullscreenPlaceholder, SymbolNavContext, SymbolPendingView, symbolText, TradeKeepContext, type SymbolNav, type TradeKeep } from './symbol-nav';
+import * as s from '../styles/symbol-nav.css';
+import { FullscreenBottomRow, FullscreenPlaceholder, SymbolNavContext, SymbolPendingView, symbolText, TradeKeepContext, type SymbolNav, type TradeKeep } from './symbol-nav';
 
 let view: ReactTestRenderer | undefined;
 let doc: { fullscreenEnabled: boolean; fullscreenElement: unknown; documentElement: { requestFullscreen: () => Promise<void> }; exitFullscreen: ReturnType<typeof vi.fn>; addEventListener: unknown; removeEventListener: unknown };
@@ -76,6 +77,31 @@ describe('換商品途中的畫面', () => {
         expect(symbolText({ key: '2317' })).toBe('2317 鴻海');
         expect(symbolText({ key: 'US:AAPL', name: 'Apple' })).toBe('AAPL Apple');
         expect(symbolText({ key: '9999' })).toBe('9999');
+    });
+});
+
+describe('位置只寫一次', () => {
+    const nav: SymbolNav = { title: '自選「主要」', position: 8, total: 9, prev: { key: '2330' }, next: { key: '2454' }, step: vi.fn() };
+    const css = readFileSync(new URL('../styles/symbol-nav.css.ts', import.meta.url), 'utf8');
+    /** 樣式宣告：平常、390px 以上、390px 以上且字級 1.3 的 display */
+    const displays = (name: string) => {
+        const body = new RegExp(`export const ${name} = style\\(\\{([\\s\\S]*?)\\n\\}\\);`).exec(css)![1]!;
+        const [base, wide] = body.split("'(min-width: 390px)'");
+        const [plain, large] = wide!.split('html[data-sj-font-scale="1.3"] &');
+        return [base, plain, large].map(part => !/display: 'none'/.test(part!));
+    };
+
+    it('指數、美股：清單名稱後面的位置自成一段，和兩鍵之間的位置在任何寬度、字級都剛好顯示其中一個', async () => {
+        await act(async () => { view = create(createElement(SymbolNavContext.Provider, { value: nav }, createElement(FullscreenBottomRow))); });
+        const text = (n: unknown): string => (typeof n === 'string' ? n : ((n as { children?: unknown[] }).children ?? []).map(text).join(''));
+        expect(text(byId('symbol-position')[0])).toBe('8/9');
+        const caption = byId('symbol-caption')[0]!;
+        expect(caption.children[0]).toBe('自選「主要」');
+        const rest = caption.children.slice(1) as ReactTestInstance[];
+        expect(rest).toHaveLength(1);
+        expect(rest[0]!.props.className).toBe(s.captionPosition);
+        expect(displays('position')).toEqual([false, true, false]);
+        expect(displays('captionPosition')).toEqual([true, false, true]);
     });
 });
 

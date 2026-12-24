@@ -82,6 +82,17 @@ export const caption = style({
     color: vars.color.mutedForeground,
 });
 
+/** 清單名稱後面的位置：只在兩鍵之間的 position 不顯示時出現（條件相反，同一個畫面只寫一次） */
+export const captionPosition = style({
+    ...NUMERIC,
+    '@media': {
+        '(min-width: 390px)': {
+            display: 'none',
+            selectors: { 'html[data-sj-font-scale="1.3"] &': { display: 'inline' } },
+        },
+    },
+});
+
 /** 買賣兩鍵各半 */
 export const tradeButtons = style({
     flex: '1 1 0',
