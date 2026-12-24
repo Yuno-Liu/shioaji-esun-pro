@@ -38,6 +38,8 @@ vi.mock('../../lib/account-store', async (importOriginal) => {
 vi.mock('../../lib/change-confirm', () => ({ changeResult: () => Promise.resolve('refused') }));
 vi.mock('../../lib/trading-state', () => ({
     useTradingState: () => h.state,
+    getTradingState: () => h.state,
+    subscribeTradingState: () => () => undefined,
     canReleaseOrder: (t: { released?: boolean }) => t.released === false,
     refreshTradingState: m.refresh,
     reconcileOrdersOnce: m.reconcile,
