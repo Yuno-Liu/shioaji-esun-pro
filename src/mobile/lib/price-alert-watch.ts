@@ -5,6 +5,7 @@
 // - 訂閱中斷過（剛開 App、斷線、回到前景）就用一次合併的快照補查：現在已超過＝已到價；只有這段期間的新高、新低到過＝離開期間曾到價。
 // - 太久沒有成交時也補查一次：別的裝置可能把同一檔退訂了。快照有更新的成交就重新訂閱。全部商品合起來最多 3 分鐘一次，只在交易時間。
 // - 快照回空的或少了某一檔，那一檔不算查過，面板會寫出來。流量用完就等恢復再查。
+// - 重新連上後，那一檔重新訂閱成功（或收到之後的成交）才算在看；在那之前寫明還沒在提醒。
 // - 重試一次比一次隔得久（最多 10 分鐘）；回到前景重新算起。查無商品、已到期的不再試（gone）。
 // - 頁面在背景時不通知，先記著，回到前景再通知。好幾則一起到只發一則通知、一聲。
 
@@ -47,7 +48,7 @@ const MISSED_MS = 5_000;
 export const GATHER_MS = 250;
 export const NOTICE_GAP_MS = 3_000;
 
-/** watching：正在看；unchecked：正在看，但漏掉的那段還沒查到；waiting：等商品資料、連線或訂閱；failed：讀不到商品或訂閱失敗，會再試；gone：商品已經沒有了，不再試 */
+/** watching：正在看；unchecked：正在看，但漏掉的那段還沒查到；waiting：等商品資料、連線或訂閱（含重新連上後還沒重新訂閱成功）；failed：讀不到商品或訂閱失敗，會再試；gone：商品已經沒有了，不再試 */
 export type AlertWatchState = 'watching' | 'unchecked' | 'waiting' | 'failed' | 'gone';
 
 interface Entry {
@@ -114,16 +115,37 @@ export function subscribeAlertWatchStates(listener: () => void): () => void {
     stateListeners.add(listener);
     return () => { stateListeners.delete(listener); };
 }
-/** 訂閱是同一個月份共用的，登記的可能是別的畫面用的代碼（TXFR1 與 TXFA7），所以比實際代碼 */
-const subscribed = (e: Entry) => getRegisteredSubscriptions().some(s => s.quote_type === 'Tick' && s.intraday_odd !== true && s.region !== 'US' && (s.target_code || s.code) === e.target);
+/** 訂閱成功的整股成交，用實際代碼：同一個月份共用一份，登記的可能是別的畫面用的代碼（TXFR1 與 TXFA7） */
+const tickTargets = () => new Set(getRegisteredSubscriptions().filter(s => s.quote_type === 'Tick' && s.intraday_odd !== true && s.region !== 'US').map(s => String(s.target_code || s.code)));
+const subscribed = (e: Entry) => tickTargets().has(e.target);
+
+/**
+ * 每一檔成交的訂閱段落（tradeFeedEpoch 的「全部中斷次數.這一檔的次數」）。斷線時登記的訂閱還在，看不出有沒有接回來：
+ * 全部中斷了、這一檔的次數還沒變，就是還沒重新訂閱成功，記下中斷的時刻（lostAt）。
+ * 別的畫面在看的也一起記：中斷之後才設的提醒，也要知道還沒接回來。
+ */
+const feeds = new Map<string, { all: string; own: string; lostAt?: number }>();
+function trackFeeds() {
+    const targets = tickTargets();
+    for (const code of feeds.keys()) if (!targets.has(code)) feeds.delete(code);
+    for (const code of targets) {
+        const [all, own] = (tradeFeedEpoch(code) ?? '').split('.');
+        const feed = feeds.get(code);
+        if (all === undefined || own === undefined) feeds.delete(code);
+        else if (feed?.own !== own) feeds.set(code, { all, own });
+        else if (feed.all !== all) feeds.set(code, { all, own, lostAt: Date.now() });
+    }
+}
+const lostAt = (e: Entry) => feeds.get(e.target)?.lostAt;
 function stateOf(e: Entry): AlertWatchState {
     if (e.gone) return 'gone';
     if (e.failed) return 'failed';
-    if (!e.release || getStreamStatus() !== 'live' || !isFeedOpen(e.target, 'Tick', false)) return 'waiting';
+    if (!e.release || getStreamStatus() !== 'live' || !isFeedOpen(e.target, 'Tick', false) || lostAt(e) !== undefined) return 'waiting';
     if (!subscribed(e)) return 'failed';
     return e.misses > 0 || (stopQuotaWait && needsCheck(e)) ? 'unchecked' : 'watching';
 }
 function publish() {
+    trackFeeds();
     const next = new Map([...entries.values()].map(e => [e.code, stateOf(e)]));
     if (next.size === states.size && [...next].every(([k, v]) => states.get(k) === v)) return;
     states = next;
@@ -156,14 +178,14 @@ function sync() {
     void open();
 }
 
-/** 讀商品資料，和訂閱分開：一檔讀得慢不擋別檔。手上已經有的馬上用，不佔名額 */
+/** 讀商品資料，和訂閱分開：一檔讀得慢不擋別檔。手上已經有的（別的畫面讀到了）馬上用，不佔名額、不等重試時間 */
 function lookUp() {
     const now = Date.now();
     const busy = [...entries.values()].filter(e => e.lookAt === Infinity).length;
     let room = LOOKUPS_AT_ONCE - busy;
     for (const e of entries.values()) {
-        if (e.contract || e.gone || e.lookAt > now) continue;
-        if (!getCachedContract(e.code) && --room < 0) continue;
+        if (e.contract || e.gone || e.lookAt === Infinity) continue;
+        if (!getCachedContract(e.code) && (e.lookAt > now || --room < 0)) continue;
         e.lookAt = Infinity;
         Promise.race([ensureContract(e.code), sleep(LOOKUP_TIMEOUT_MS).then(() => undefined)]).then(c => found(e, c), (error: unknown) => {
             // 404：到期、下市，再查也沒有
@@ -265,6 +287,9 @@ function onTick(t: SseTick) {
         const p = tickPrices(e.contract, t, now);
         if (!p) continue;
         e.knownAt = p.at;
+        // 收到中斷之後的成交：已經接回來了
+        const lost = lostAt(e);
+        if (lost !== undefined && p.at >= lost) { delete feeds.get(e.target)!.lostAt; publish(); }
         for (const a of e.alerts) {
             if (offered.has(a.id) || !reached(a, p.price, p.reference)) continue;
             if (!tradeIsToday(e.contract, p.at, now)) break;
@@ -425,7 +450,9 @@ function onVisibility() {
         // 還沒查到的先不說在提醒中
         e.misses = Math.min(e.misses, 1);
         e.checkAt = 0;
-        if (e.lookAt !== Infinity) e.lookups = e.lookAt = 0;
+        // 正在讀的可能在背景停住了：這次沒讀到，也從頭算起
+        e.lookups = 0;
+        if (e.lookAt !== Infinity) e.lookAt = 0;
         if (e.resendAt !== Infinity) e.resends = e.resendAt = 0;
     }
     planFlush();
