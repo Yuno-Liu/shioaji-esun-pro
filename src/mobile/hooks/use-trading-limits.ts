@@ -28,10 +28,10 @@ import { knownServerInfo, useServerInfo } from '../../lib/server-info-store';
 import { fetchTradingLimits, type TradingLimits } from '../../lib/shioaji';
 import { classifyBrokerQueryError, TRADING_LIMITS_NOT_SENT } from '../../lib/trading-limits-error';
 import { TRADING_LIMITS_WINDOW, twQueryWindowState, windowLabel } from '../../lib/tw-query-window';
-import { useTradingState } from '../../lib/trading-state';
 import type { AccountedTrade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
 import type { TicketCond } from '../lib/mobile-store';
+import { useTradingValue } from './use-trading-value';
 
 export const TRADING_LIMITS_TTL_MS = 60_000;
 export const TRADING_LIMITS_MIN_REFRESH_MS = 10_000;
@@ -283,7 +283,9 @@ export interface TradingLimitsView extends TradingLimitsState {
 export function useTradingLimits(account: LimitsAccount | null | undefined): TradingLimitsView {
     const key = isStockAccount(account) ? tradingLimitsKey(account) : null;
     const state = useSyncExternalStore(subscribe, () => (key ? entries.get(key)?.state ?? EMPTY : EMPTY));
-    const { trades, queries } = useTradingState();
+    // 只看委託：持倉現價與損益改變時不重繪
+    const trades = useTradingValue(s => s.trades);
+    const queries = useTradingValue(s => s.queries);
     const ordersLoaded = queries?.orders?.updatedAt !== null && queries?.orders?.updatedAt !== undefined;
     const simulation = modeOf(useServerInfo());
     // 只在開／關邊界排一個計時器（不輪詢）；時段開始時 gate 變 'open' → 下面的 effect 查一次

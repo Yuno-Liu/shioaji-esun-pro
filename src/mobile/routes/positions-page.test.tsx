@@ -123,6 +123,7 @@ vi.mock('../../lib/trading-state', () => ({
     refreshTradingState: m.refreshTradingState,
     useTradingState: () => m.trading,
     getTradingState: () => m.trading,
+    subscribeTradingState: () => () => undefined,
 }));
 vi.mock('../components/route-badge', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../components/route-badge')>()),

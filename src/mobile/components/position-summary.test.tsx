@@ -18,7 +18,7 @@ vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: m.fetchTradingLimits }
 vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info, knownServerInfo: () => m.info }));
 vi.mock('../../lib/privacy', () => ({ maskMoney: (t: string, p: boolean) => (p ? '•••••' : t) }));
 vi.mock('../lib/hash-router', () => ({ navigate: m.navigate }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading, getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
 vi.mock('../../lib/contracts-cache', () => ({ getCachedContract: () => undefined }));
 
 import { resetTradingLimitsForTest } from '../hooks/use-trading-limits';

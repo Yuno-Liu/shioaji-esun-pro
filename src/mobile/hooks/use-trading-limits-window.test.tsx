@@ -12,7 +12,7 @@ const m = vi.hoisted(() => ({
     trading: { trades: [] as unknown[], queries: { orders: { updatedAt: 1 as number | null } } },
 }));
 vi.mock('../../lib/shioaji', () => ({ fetchTradingLimits: m.fetchTradingLimits }));
-vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading }));
+vi.mock('../../lib/trading-state', () => ({ useTradingState: () => m.trading, getTradingState: () => m.trading, subscribeTradingState: () => () => undefined }));
 vi.mock('../../lib/server-info-store', () => ({ useServerInfo: () => m.info, knownServerInfo: () => m.info }));
 
 import { TRADING_LIMITS_NOT_SENT } from '../../lib/trading-limits-error';

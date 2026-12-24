@@ -10,10 +10,10 @@ import { subscribeEsunOrderMeta } from '../../lib/esun/account-details';
 import { getCachedContract } from '../../lib/contracts-cache';
 import { isEsunAccount } from '../../lib/esun/order-mapping';
 import type { TradingLimits } from '../../lib/shioaji';
-import { useTradingState } from '../../lib/trading-state';
 import type { Account } from '../../lib/types/portfolio';
 import { estimateEsunRemaining, type EsunLimitEstimate } from '../lib/esun-limit-estimate';
 import { limitsLookEmpty } from './use-trading-limits';
+import { useTradingValue } from './use-trading-value';
 
 type EstimateAccount = Pick<Account, 'broker_id' | 'account_id' | 'account_type'>;
 
@@ -23,7 +23,9 @@ function limitUpOf(code: string): number | undefined {
 
 /** 玉山證券帳戶的估算剩餘；其他情況回 null */
 export function useEsunLimitEstimate(account: EstimateAccount | null | undefined, data: TradingLimits | null | undefined): EsunLimitEstimate | null {
-    const { trades, queries } = useTradingState();
+    // 只看委託：持倉現價與損益改變時不重繪
+    const trades = useTradingValue(s => s.trades);
+    const queries = useTradingValue(s => s.queries);
     const orders = queries?.orders;
     const ordersLoaded = !!orders && orders.updatedAt !== null && orders.updatedAt !== undefined;
     const reconcile = !!orders?.needsReconcile;
