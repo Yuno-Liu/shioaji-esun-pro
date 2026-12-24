@@ -230,6 +230,24 @@ export const tabDot = styleVariants({
     withBadge: [dotBase, { top: '-2px', left: '-3px' }],
 });
 
+/** 條件單可能沒有在監看：右下的「?」，不和右上的筆數、左上的待對帳點重疊 */
+export const tabUnwatched = style({
+    position: 'absolute',
+    bottom: '-3px',
+    left: 'calc(100% - 7px)',
+    width: '14px',
+    height: '14px',
+    borderRadius: '50%',
+    background: vars.color.warning,
+    color: vars.color.warningSolidForeground,
+    fontSize: TEXT.caption.fontSize,
+    fontWeight: 700,
+    lineHeight: '14px',
+    letterSpacing: 0,
+    textAlign: 'center',
+    boxShadow: `0 0 0 1.5px ${vars.color.panel}`,
+});
+
 export const page = style({
     padding: `${vars.space.md} ${vars.space.md} ${vars.space.lg}`,
 });

@@ -73,6 +73,7 @@ it('交易頁：已有的筆數、期貨的說明、指數不顯示；狀態未�
     }
     await act(async () => publishCondLink({ attention: 0, unknown: true, counts: { 2330: { watching: 2, other: 0 } } }));
     expect(text(all('trade-cond')[0]!)).not.toContain('個條件單');
+    expect(text(all('trade-cond')[0]!)).toContain('目前狀態未知');
     expect(text(all('position-close-cond')[0]!)).toContain('不知道');
     await act(async () => tree.update(createElement(CondTradeEntry, { contract: { ...INFO, security_type: 'FUT' } })));
     await act(async () => { tree.root.findByType('button').props.onClick(); });

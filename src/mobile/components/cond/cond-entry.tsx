@@ -29,7 +29,7 @@ export function CondTradeEntry({ contract }: { contract: ContractInfo | undefine
         <GroupedSection testId='trade-cond'>
             <ListRow
                 title='設條件單'
-                subtitle={count ? `這檔有 ${count}` : '到價買進、停損停利，由家裡的電腦監看'}
+                subtitle={link.unknown ? '目前狀態未知，請到「委託」的「條件單」確認' : count ? `這檔有 ${count}` : '到價買進、停損停利，由家裡的電腦監看'}
                 chevron
                 onClick={() => openCondWizard({ contract: contractRefOf(contract), problem: productProblem(contract) })}
                 testId='trade-cond-open'

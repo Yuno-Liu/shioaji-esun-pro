@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const m = vi.hoisted(() => ({ watch: vi.fn(), wizardLoads: 0, absent: false }));
+const m = vi.hoisted(() => ({ watch: vi.fn(), watchLoads: 0, watchFails: false, wizardLoads: 0, absent: false }));
 
 vi.mock('../lib/stream', () => ({ ensureStream: () => undefined }));
 const TRADING = vi.hoisted(() => ({ trades: [] as object[], queries: { orders: { updatedAt: 1, error: null, needsReconcile: false, reasons: [] } } }));
@@ -54,7 +54,11 @@ vi.mock('./lib/deferred-modules', () => {
     return {
         loadRankingList: none, loadHoldingsList: none, loadWatchSparkline: none, loadSearchSheet: none, loadWatchListSheet: none,
         loadNoticeCenterSheet: async () => ({ runCaExpiryCheck: async () => undefined }),
-        loadCondWatch: async () => ({ startCondWatch: m.watch }),
+        loadCondWatch: async () => {
+            m.watchLoads += 1;
+            if (m.watchFails) throw new TypeError('Failed to fetch dynamically imported module');
+            return { startCondWatch: m.watch };
+        },
         loadCondWizardSheet: async () => {
             m.wizardLoads += 1;
             return { CondWizardSheet: ({ request }: { request: object | null }) => createElement('div', { 'data-testid': 'mock-wizard', 'data-open': String(request !== null) }) };
@@ -62,7 +66,7 @@ vi.mock('./lib/deferred-modules', () => {
     };
 });
 
-import { noteEngineContact, resetEngineLinkForTest } from '../cond/client/engine-link';
+import { noteEngineContact, noteOpenPlans, resetEngineLinkForTest } from '../cond/client/engine-link';
 import { MobileShell, tabAriaLabel } from './app';
 import { closeCondWizard, openCondWizard, publishCondLink, resetCondLinkForTest } from './components/cond/cond-link';
 
@@ -95,6 +99,8 @@ beforeEach(() => {
     });
     vi.stubGlobal('history', { state: null, replaceState: (_s: unknown, _t: string, url: string) => { stack[stack.length - 1] = url.slice(url.indexOf('#')); } });
     m.watch.mockReset();
+    m.watchLoads = 0;
+    m.watchFails = false;
     m.wizardLoads = 0;
     m.absent = false;
     TRADING.trades = [];
@@ -154,6 +160,39 @@ describe('有條件單伺服器', () => {
         await act(async () => publishCondLink({ attention: 0, unknown: true, counts: {} }));
         expect(text(all('orders-view-conditional')[0]!)).toBe('條件單・狀態未知');
         expect(all('tab-badge')).toHaveLength(0);
+    });
+
+    it('有未結束的條件但沒有在監看：每一頁的委託分頁都有「?」，和未成交筆數並存；恢復後消失', async () => {
+        TRADING.trades = [{ remaining: 1 }];
+        await render('#/watchlist');
+        await act(async () => publishCondLink({ attention: 0, unknown: true, unwatched: true, counts: {} }));
+        expect(all('tab-cond-unwatched')).toHaveLength(1);
+        expect(text(all('tab-badge')[0]!)).toBe('1');
+        expect(all('tab-orders')[0]!.props['aria-label']).toBe('委託（未成交 1 筆），條件單狀態未知，可能沒有在監看');
+        await act(async () => publishCondLink({ attention: 0, unknown: false, unwatched: false, counts: {} }));
+        expect(all('tab-cond-unwatched')).toHaveLength(0);
+    });
+
+    it('背景讀取載入失敗：標示未知；回到前景才再試，成功後不重複載入', async () => {
+        const doc = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+        vi.stubGlobal('document', doc);
+        const show = async (state: string) => { await act(async () => { doc.visibilityState = state; doc.dispatchEvent(new Event('visibilitychange')); }); await flush(); };
+        noteOpenPlans(Date.now() + 86_400_000);
+        m.watchFails = true;
+        await render('#/orders');
+        await flush(2_000);
+        expect(m.watchLoads).toBe(1);
+        expect(text(all('orders-view-conditional')[0]!)).toBe('條件單・狀態未知');
+        expect(all('tab-cond-unwatched')).toHaveLength(1);
+        m.watchFails = false;
+        await show('hidden');
+        expect(m.watchLoads).toBe(1);
+        await show('visible');
+        expect(m.watch).toHaveBeenCalledTimes(1);
+        await show('hidden');
+        await show('visible');
+        expect(m.watchLoads).toBe(2);
+        noteOpenPlans(null);
     });
 
     it('分頁徽章是未成交加待處理，報讀分開說', async () => {
