@@ -1,21 +1,24 @@
 // src/mobile/lib/deriv-prices.ts — 股期、權證清單的行情判斷與計算（純函式）
 //
 // 快照不一定是今天的：沒有成交的商品，伺服器會回上一次成交的價格；收盤後有些資料的時間是當天 00:00:01。所以不只看一個欄位：
-// - 有成交＝成交量大於 0、價格大於 0，而且時間落在那個商品開盤之後。開盤前半小時的可能是試撮價，不算。
-// - 時間比開盤早、或比查詢時間還晚，但是當天收盤後才查的：是當天的結果，只是沒有真正的時間，畫面不寫時間。
-// - 一個畫面只用一個交易日：取有成交的最新一天，其他天的不顯示價格。那一天不是今天時由畫面說明。
+// - 有成交＝成交量大於 0、價格大於 0，而且時間落在那個商品的某個時段（lib/deriv-sessions）。開盤前半小時的可能是試撮價，不算。
+//   台積電等少數股票期貨有夜盤：17:25 到隔天 05:00 的成交是那個夜盤的，day 仍是夜盤開始的那一天。
+// - 時間不可能是真的成交時間（比開盤早、比查詢時間還晚），但是當天收盤後才查的：是當天的結果，只是沒有真正的時間，畫面不寫時間。
+//   有夜盤的，夜盤開始後才查的分不出是哪個時段，不算。
+// - 一個畫面只用一天（日盤加上接著的夜盤）：取有成交的最新一天。再前一個夜盤的也顯示，但畫面要寫明；其他天的不顯示價格。
 
 import { marketTime } from '../../lib/display-book';
-import { lastOpen } from '../../lib/limit-state';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
-import { trialSnapshot } from './price-alert-rules';
+import { beforeOpen, daySession, hasNight, inSession, lastSession, previousWeekday } from './deriv-sessions';
 import { taipeiDate } from './futures-lists';
 import { taipeiClock } from './taipei-clock';
 
 export interface Trade {
-    /** 交易日 YYYY-MM-DD */
+    /** 那個時段開始的日期 YYYY-MM-DD；夜盤過了午夜仍是前一天 */
     day: string;
+    /** 夜盤的成交 */
+    night: boolean;
     /** HH:MM；不知道真正的時間時 null */
     time: string | null;
     price: number;
@@ -25,25 +28,31 @@ export interface Trade {
     volume: number;
 }
 
-/** 一檔的行情：waiting 還沒查到、missing 回覆裡沒有這一檔、none 那一天沒有成交、unsure 看不出是哪一天的、trade 有成交 */
+/** 一檔的行情：waiting 還沒查到、missing 回覆裡沒有這一檔、none 沒有可以顯示的成交、unsure 看不出是哪一天的、trade 有成交 */
 export type PriceView = { kind: 'waiting' | 'missing' | 'none' | 'unsure' } | { kind: 'trade'; trade: Trade };
 
-const DAY_CLOSE = 'T13:45:00';
 const CLOCK_SLACK_MS = 5 * 60_000;
+/** 沒有真正時間的資料，至少過了這個時刻才查的才算當天收盤的結果 */
+const DAY_RESULT = 'T13:45:00';
 
-/** 快照屬於哪個交易日；看不出來時 null。asked＝查詢送出的時間 */
-export function snapshotStamp(c: ContractInfo, s: Snapshot, asked: number): { day: string; time: string | null } | null {
+type Stamp = Pick<Trade, 'day' | 'night' | 'time'>;
+
+/** 快照屬於哪個時段；看不出來時 null。asked＝查詢送出的時間 */
+export function snapshotStamp(c: ContractInfo, s: Snapshot, asked: number): Stamp | null {
     const at = marketTime(s.datetime);
     if (!Number.isFinite(at)) return null;
     const day = taipeiDate(at);
-    if (day > taipeiDate(asked)) return null;
-    const close = marketTime(day + DAY_CLOSE);
-    // 週末等沒有開盤的日子
-    if (taipeiDate(lastOpen(c, close)) !== day) return null;
     // 比查詢時間還晚的時刻不是真的成交時間（手機的時鐘可能差幾分鐘）
-    if (at > asked + CLOCK_SLACK_MS) return Number(s.total_volume) > 0 && asked >= close ? { day, time: null } : null;
-    if (lastOpen(c, at) === lastOpen(c, close)) return { day, time: taipeiClock(at).slice(0, 5) };
-    return !trialSnapshot(c, s) && Number(s.total_volume) > 0 && asked >= close ? { day, time: null } : null;
+    if (at <= asked + CLOCK_SLACK_MS) {
+        if (beforeOpen(c, at)) return null;
+        const session = lastSession(c, at);
+        // 00:00:01 是沒有時間的意思，不是夜盤成交
+        const inside = session.night ? at <= session.end + CLOCK_SLACK_MS && at > marketTime(`${day}T00:00:01`) : session.day === day;
+        if (inside) return { day: session.day, night: session.night, time: taipeiClock(at).slice(0, 5) };
+    }
+    const own = daySession(c, at);
+    if (!own || !(Number(s.total_volume) > 0) || asked < Math.max(own.end, marketTime(day + DAY_RESULT))) return null;
+    return hasNight(c) && lastSession(c, asked).start !== own.start ? null : { day, night: false, time: null };
 }
 
 export function tradeOf(c: ContractInfo, s: Snapshot, asked: number): Trade | null {
@@ -74,20 +83,28 @@ export function newestTradeDay(items: readonly { contract: ContractInfo; answer:
     return day;
 }
 
-/** 只看 day 這一天的 */
+/** day 這一天的（含接著的夜盤），或前一個夜盤的（trade.day 不等於 day，畫面要寫明） */
 export function priceView(contract: ContractInfo, answer: Answer | undefined, day: string | null): PriceView {
     if (!answer) return { kind: 'waiting' };
     if (!answer.snapshot) return { kind: 'missing' };
     const trade = tradeOf(contract, answer.snapshot, answer.asked);
-    if (trade) return trade.day === day ? { kind: 'trade', trade } : { kind: 'none' };
+    if (trade) return trade.day === day || (trade.night && day !== null && trade.day === previousWeekday(day)) ? { kind: 'trade', trade } : { kind: 'none' };
     const unsure = Number(answer.snapshot.close) > 0 && Number(answer.snapshot.total_volume) > 0 && !snapshotStamp(contract, answer.snapshot, answer.asked);
     return { kind: unsure ? 'unsure' : 'none' };
 }
 
-/** 買賣價差 %：（賣一 − 買一）÷ 賣一＝以賣一買進後馬上用買一賣掉會少的比例。只用 day 這一天的五檔 */
+/** 造市的發行商在開盤後這麼久以內可能還沒報價，那時的五檔可能是前一天留下的 */
+const QUOTE_START_MS = 5 * 60_000;
+
+/**
+ * 買賣價差 %：（賣一 − 買一）÷ 賣一＝以賣一買進後馬上用買一賣掉會少的比例。
+ * 五檔比最後成交的時間新，所以看什麼時候查的，不看成交日期：今天沒有成交的權證也有。
+ * 只算交易時間內查到的：收盤後剩下的掛單不是發行商平常的報價。day（畫面上的那一天）要是今天，否則可能是假日。
+ */
 export function bidAskSpread(contract: ContractInfo, answer: Answer | undefined, day: string | null): number | 'no-bid' | 'no-ask' | null {
     const s = answer?.snapshot;
-    if (!s || !day || snapshotStamp(contract, s, answer.asked)?.day !== day) return null;
+    if (!s || day !== taipeiDate(answer.asked) || !inSession(contract, answer.asked)) return null;
+    if (answer.asked < lastSession(contract, answer.asked).start + QUOTE_START_MS && snapshotStamp(contract, s, answer.asked)?.day !== day) return null;
     const bid = Number(s.buy_price);
     const ask = Number(s.sell_price);
     if (bid > 0 && ask > 0) return ask >= bid ? ((ask - bid) / ask) * 100 : null;

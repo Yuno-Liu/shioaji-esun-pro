@@ -3,7 +3,7 @@
 // 快照會用掉每日查詢流量，也算在券商每 5 秒 50 次的上限裡，所以：
 // - 一次只有一個請求；兩個請求至少隔 GAP_MS；每一檔至少隔 every 才再查。
 // - 面板關著、App 在背景時不查。收盤後 1 分鐘內照常查；股票與權證可能暫緩收盤（13:33 才成交），
-//   收盤 5 分鐘後再查最後一次才停。
+//   收盤 5 分鐘後再查最後一次才停。有夜盤的股票期貨（lib/deriv-sessions）夜盤時照常更新。
 // - 失敗就停下來，不自動重試；按［重試］或回到前景才再試一次。回空的先確認流量（confirmEmpty），流量用完由畫面等恢復。
 // - 停了很久（STALE_MS）再繼續時，盤中的舊價先拿掉，不當成現在的。
 
@@ -12,7 +12,7 @@ import { confirmEmpty, isQuotaUsedText, noRows, quotaMessage } from '../../lib/q
 import { fetchSnapshots } from '../../lib/shioaji';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Answer } from './deriv-prices';
-import { inSession } from './price-alert-rules';
+import { inSession, lastSession } from './deriv-sessions';
 
 export const GAP_MS = 1_000;
 const MERGE_MS = 2_000;
@@ -37,7 +37,7 @@ export interface FeedState {
 const within = (c: ContractInfo, t: number, grace: number) => inSession(c, t) || inSession(c, t - grace);
 /** 收盤後這麼久以內查的，可能還沒有收盤那一筆；期貨沒有暫緩收盤 */
 const finalAfter = (c: ContractInfo) => (c.security_type === 'FUT' ? CLOSE_GRACE_MS : LATE_CLOSE_MS);
-/** asked 查到的已經是收盤後的結果，開盤前不會再變 */
+/** asked 查到的已經是收盤後的結果，下一次開盤前不會再變 */
 export const closeSettled = (c: ContractInfo, asked: number): boolean => !within(c, asked, finalAfter(c));
 
 interface Bulk { list: ContractInfo[]; done: (ok: boolean) => void }
@@ -64,6 +64,8 @@ export function createSnapshotFeed() {
         const answer = state.answers.get(c.code);
         if (!answer) return 0;
         if (inSession(c, now) || within(c, answer.asked, CLOSE_GRACE_MS)) return answer.asked + every;
+        // 查過之後又開過盤（App 停在背景時整個時段過去了）：那個答案已經不是最後的
+        if (lastSession(c, now).start > answer.asked) return now;
         // 等收盤那一筆：時間到了才查最後一次（tick 會定時再看）
         return closeSettled(c, answer.asked) || within(c, now, finalAfter(c)) ? Infinity : now;
     };

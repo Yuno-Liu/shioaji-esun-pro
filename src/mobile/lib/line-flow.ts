@@ -420,12 +420,14 @@ function prove(e: Entry) {
     e.stale = false;
 }
 
-/** 分價開著時成交訂閱中斷過、又接回來：中間可能漏了。只在接回來的那一次處理，不因為別檔的訂閱變動一再重抓 */
+/** 分價開著時成交訂閱中斷過、又接回來：中間可能漏了 */
+function checkFeed(e: Entry) {
+    if (e.status === 'ready' && feedOf(e) !== null && e.sureFeed !== null && !complete(e) && [...e.subs.values()].includes(true)) markStale(e);
+}
+
+/** 只在接回來的那一次處理，不因為別檔的訂閱變動一再重抓。下載中的等下載完，照新的資料判斷 */
 function onFeeds() {
-    for (const e of [...entries.values()]) {
-        if (!trackFeed(e) || feedOf(e) === null || e.status !== 'ready') continue;
-        if (e.sureFeed !== null && !complete(e) && [...e.subs.values()].includes(true)) markStale(e);
-    }
+    for (const e of [...entries.values()]) if (trackFeed(e) && !e.pending) checkFeed(e);
 }
 
 function ensureTickListener() {
@@ -504,8 +506,11 @@ function load(e: Entry) {
             e.quota = null;
             e.loadedAt = startedAt;
             e.sureFeed = startFeed;
+            // 當日結束後才下載的就是全部：下載期間的訂閱變動不算過期，下次開啟不必再抓一次
+            if (dayDone(e)) e.stale = false;
             if (pending.overflow) e.stale = true;
             prove(e);
+            checkFeed(e);
             notify(e);
         },
         (error: unknown) => {

@@ -4,10 +4,12 @@
 // - 權證：一次回傳全部（2330 有 1,361 檔、約 0.9 MB），打開權證那一頁才讀。只留用得到的欄位，最多記 WARRANT_STOCKS 檔股票。
 // - 兩者都只在記憶體，換日（台北 08:00）或伺服器通知合約清單變更就重讀；失敗不記，由使用者按［重試］。
 //   以 08:00 換日：商品檔每天早上 07:45 起產生，清晨讀到的還是前一天的參考價與漲跌停。
+//   重新連線也會通知（不知道斷線時有沒有變）：權證清單已經是今天的就不重讀，否則每次解鎖手機都要再抓一次。
 // - 沒有任何資料時先確認不是查詢流量用完（lib/quote-quota）。
 // - 只憑代碼查權證拿不到名稱、標的與履約價（lib/contracts-cache）。看過的權證另外存在本機 SEEN_KEY，
 //   重新整理後仍然有名稱、也能回到標的；參考價與漲跌停不是今天的就清掉。
 
+import { previousWeekday } from './deriv-sessions';
 import { isWarrantCode } from '../../lib/contract-market';
 import { getCachedContract, primeContract } from '../../lib/contracts-cache';
 import { expiryTime, isStockFuture } from '../../lib/flash-link';
@@ -50,8 +52,11 @@ function dayCache<T>(limit: number, read: (code: string) => Promise<T>) {
             entry.promise.then(value => { entry.value = value; }, () => { if (entries.get(code) === entry) entries.delete(code); });
             return entry.promise;
         },
-        values: (): T[] => [...entries.values()].flatMap(e => (e.value === undefined ? [] : [e.value])),
         clear: () => entries.clear(),
+        /** 只留下讀到的內容符合 keep 的 */
+        keepOnly: (keep: (value: T) => boolean) => {
+            for (const [code, e] of [...entries]) if (e.value === undefined || !keep(e.value)) entries.delete(code);
+        },
     };
 }
 
@@ -155,11 +160,24 @@ function compact(raw: ContractInfo): Warrant | null {
 }
 
 export interface WarrantList { stock: string; rows: Warrant[] }
+
+/** 讀過的清單：只用來查權證的名稱、標的與履約價，所以合約變更時不清（參考價與漲跌停會看日期）。最多 WARRANT_STOCKS 檔股票 */
+const readLists = new Map<string, WarrantList>();
+/** 從清單點進交易頁的最近兩份（lib/symbol-list 也只記兩份）：之後又看了很多檔，上一檔／下一檔仍然查得到 */
+let openedLists: WarrantList[] = [];
+export function keepWarrantList(list: WarrantList): void {
+    openedLists = [list, ...openedLists.filter(l => l.stock !== list.stock)].slice(0, 2);
+}
+
 const warrants = dayCache<WarrantList>(WARRANT_STOCKS, async stock => {
     const raw = await confirmEmpty(fetchWarrants(stock), noRows);
     const rows = raw.flatMap(r => compact(r) ?? []);
     if (raw.length > 0 && rows.length === 0) throw new Error('權證資料的格式看不懂');
-    return { stock, rows };
+    const list = { stock, rows };
+    readLists.delete(stock);
+    readLists.set(stock, list);
+    if (readLists.size > WARRANT_STOCKS) readLists.delete(readLists.keys().next().value!);
+    return list;
 });
 export const peekWarrants = (stock: string): WarrantList | undefined => warrants.peek(stock);
 export function loadWarrants(stock: string): Promise<WarrantList> {
@@ -222,9 +240,9 @@ export function primeKnownWarrant(code: string, now = Date.now()): void {
     const named = !!held && !!held.name && held.name !== held.code;
     if (named && limitsCurrent(held, now)) return;
     let known: Seen | undefined;
-    for (const { stock, rows } of warrants.values()) {
+    for (const { stock, rows } of [...readLists.values(), ...openedLists]) {
         const found = rows.find(w => w.code === code);
-        if (found) known = { ...found, stock };
+        if (found && (!known || found.updated > known.updated)) known = { ...found, stock };
     }
     if (known) saveSeen(known);
     known ??= readSeen().find(w => w.code === code);
@@ -262,6 +280,12 @@ export async function loadHasDerivs(code: string): Promise<boolean> {
 
 // ---- 合約清單變更 ----
 
+/** 現在最新的一份商品檔是哪一天的：週末沒有新的，是星期五那一份（國定假日不知道） */
+function newestProductDay(now: number): string {
+    const day = productDay(now);
+    return new Date(day).getUTCDay() % 6 === 0 ? previousWeekday(day) : day;
+}
+
 let watching = false;
 function watchContracts(): void {
     if (watching) return;
@@ -270,7 +294,8 @@ function watchContracts(): void {
         if (!e.base_changed) return;
         if (e.security_type === 'FUT' || e.security_type == null) futures.clear();
         if (e.security_type === 'WRT' || e.security_type == null) {
-            warrants.clear();
+            if (e.action === 'RECONNECT') warrants.keepOnly(({ rows }) => rows.some(w => w.updated === newestProductDay(Date.now())));
+            else warrants.clear();
             underlyings.clear();
         }
     });
@@ -281,4 +306,6 @@ export function resetStockDerivsForTest(): void {
     futures.clear();
     warrants.clear();
     underlyings.clear();
+    readLists.clear();
+    openedLists = [];
 }

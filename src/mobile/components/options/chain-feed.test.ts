@@ -1,7 +1,7 @@
 // T 字報價的行情（以真的 lib/quote-ownership 與 lib/book-continuity，只替換 HTTP 與 SSE）：
 // - 同時最多 24 筆、只訂五檔、一筆一筆隔開送；換範圍時前一批真的退訂後才補新的；離開、收盤全部放掉。
 // - 訂閱失敗：停下來、說明、保留快照，不一直重送；重試與重新連線才再訂。
-// - 快照：合併成一次、最快 10 秒一次；失敗越隔越久；收盤後不再讀。
+// - 快照：合併成一次、10 秒一次；畫面上有從來沒讀過的才提早，至少隔 1.5 秒、一次一個；失敗越隔越久；收盤後不再讀。
 // - 即時的條件：斷線、試撮、別的裝置退訂、太久沒有確認過時不當即時；停住的一分鐘重送一次。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContractBase, ContractInfo } from '../../../lib/types/contract';
@@ -77,7 +77,7 @@ vi.mock('../../../lib/quote-quota', async importOriginal => {
 
 import { markOldFrame, noteAllFeedsBroken } from '../../../lib/book-continuity';
 import { pinQuote } from '../../../lib/quote-ownership';
-import { CLOCK_MS, createChainFeed, MAX_SUBS, RESEND_GAP_MS, SNAPSHOT_GAP_MS, SUB_GAP_MS, type ChainFeed } from './chain-feed';
+import { CLOCK_MS, createChainFeed, MAX_SUBS, REREAD_MS, RESEND_GAP_MS, SNAPSHOT_EARLY_GAP_MS, SNAPSHOT_GAP_MS, SUB_GAP_MS, type ChainFeed } from './chain-feed';
 import { buildRows, contractsFrom, LIVE_CAP, NEAR_SPAN } from './chain-model';
 import { centeredRange } from '../../../lib/option-window';
 import type { ChainContract } from '../../../lib/option-expiry';
@@ -109,6 +109,7 @@ const wantAt = (center: number) => feed.setWant({
     probe: rows[0]!.call!, underlying: 'IX0001',
     live: contractsFrom(rows, { first: center - 6, last: center + 5 }, center),
     near: contractsFrom(rows, centeredRange(center, rows.length, NEAR_SPAN), center),
+    screen: contractsFrom(rows, centeredRange(center, rows.length, 5), center),
 });
 const start = (center = ATM) => { feed.setFuture(future); wantAt(center); feed.setActive(true); };
 const code = (offset: number, side: 'call' | 'put' = 'call') => rows[ATM + offset]![side]!.code;
@@ -441,7 +442,7 @@ describe('即時與快照', () => {
 });
 
 describe('快照', () => {
-    it('一次合併查附近的履約價、加權與台指期，不超過 40 檔履約價；最快 10 秒一次', async () => {
+    it('一次合併查附近的履約價、加權與台指期，不超過 40 檔履約價；畫面上都讀過的，10 秒一次', async () => {
         start();
         await run(0);
         expect(m.snapshots).toHaveBeenCalledTimes(1);
@@ -449,8 +450,8 @@ describe('快照', () => {
         expect(list.slice(0, 2).map(c => c.code)).toEqual(['IX0001', 'TXFR1']);
         expect(list.length).toBeLessThanOrEqual(82);
         expect(feed.getReference()).toEqual({ label: '加權', value: 37412.5, time: '10:31:00' });
-        // 換範圍、離開再回來都不會提早
-        wantAt(ATM - 20);
+        // 換範圍（邊緣有沒讀過的，但不在畫面上）、離開再回來都不會提早
+        wantAt(ATM - 10);
         await run(3_000);
         feed.stop();
         wantAt(ATM);
@@ -461,6 +462,143 @@ describe('快照', () => {
         expect(m.snapshots).toHaveBeenCalledTimes(2);
         await run(30_000);
         expect(m.snapshots).toHaveBeenCalledTimes(5);
+    });
+
+    describe('畫面上有從來沒讀過的', () => {
+        /** 每次快照請求的時間 */
+        let at: number[];
+        beforeEach(() => {
+            at = [];
+            m.snapshots.mockImplementation(async (list: ContractBase[]) => { at.push(Date.now() - NOW); return answer(list); });
+        });
+
+        it('移到別的位置：1.5 秒後就讀，只多讀一次，之後照平常的間隔', async () => {
+            start(ATM - 20);
+            await run(200);
+            wantAt(ATM + 15);
+            expect(feed.view(code(15)).quote).toBe('none');
+            await run(SNAPSHOT_EARLY_GAP_MS - 300);
+            expect(at).toEqual([0]);
+            await run(200);
+            expect(at).toEqual([0, SNAPSHOT_EARLY_GAP_MS]);
+            expect(feed.view(code(15))).toMatchObject({ quote: 'snapshot', bid: 99 });
+            await run(SNAPSHOT_GAP_MS - 200);
+            expect(at).toHaveLength(2);
+            await run(200);
+            expect(at).toEqual([0, SNAPSHOT_EARLY_GAP_MS, SNAPSHOT_EARLY_GAP_MS + SNAPSHOT_GAP_MS]);
+            // 回到讀過的地方不提早
+            wantAt(ATM - 20);
+            await run(SNAPSHOT_GAP_MS - 200);
+            expect(at).toHaveLength(3);
+        });
+
+        it('距上次已經超過 1.5 秒：馬上讀', async () => {
+            start(ATM - 20);
+            await run(4_000);
+            wantAt(ATM + 15);
+            await run(0);
+            expect(at).toEqual([0, 4_000]);
+        });
+
+        it('前一次還沒回來：等它回來才讀，同時只有一個請求', async () => {
+            let busy = 0, most = 0;
+            m.snapshots.mockImplementation(async (list: ContractBase[]) => {
+                at.push(Date.now() - NOW);
+                most = Math.max(most, ++busy);
+                await new Promise(resolve => setTimeout(resolve, 3_000));
+                busy--;
+                return answer(list);
+            });
+            start(ATM - 20);
+            await run(100);
+            wantAt(ATM + 15);
+            await run(2_800);
+            expect(at).toEqual([0]);
+            await run(200);
+            expect(at).toHaveLength(2);
+            expect(at[1]).toBeGreaterThanOrEqual(3_000);
+            await run(4_000);
+            expect(most).toBe(1);
+        });
+
+        it('一直來回換位置：每次至少隔 1.5 秒，整條讀過之後就不再提早', async () => {
+            start(ATM - 20);
+            for (let i = 0; i < 60; i++) { await run(100); wantAt(ATM + [22, 0, -24][i % 3]!); }
+            const gaps = at.slice(1).map((t, i) => t - at[i]!);
+            expect(at.length).toBeGreaterThan(1);
+            expect(Math.min(...gaps)).toBeGreaterThanOrEqual(SNAPSHOT_EARLY_GAP_MS);
+            expect(at.length).toBeLessThanOrEqual(4);
+        });
+
+        it('伺服器沒有給、或畫面比會查的範圍大：不會一直提早', async () => {
+            m.snapshots.mockImplementation(async (list: ContractBase[]) => { at.push(Date.now() - NOW); return answer(list).slice(0, 2); });
+            feed.setFuture(future);
+            feed.setWant({
+                probe: rows[0]!.call!, underlying: 'IX0001', live: [],
+                near: contractsFrom(rows, centeredRange(ATM, rows.length, NEAR_SPAN), ATM),
+                screen: contractsFrom(rows, { first: 0, last: rows.length - 1 }, ATM),
+            });
+            feed.setActive(true);
+            await run(SNAPSHOT_GAP_MS - 100);
+            expect(at).toEqual([0]);
+            expect(feed.view(code(0)).quote).toBe('missing');
+        });
+
+        it('讀取失敗、流量用完：不提早', async () => {
+            m.snapshots.mockImplementation(async () => { at.push(Date.now() - NOW); throw new Error('500'); });
+            start(ATM - 20);
+            await run(100);
+            wantAt(ATM + 15);
+            await run(SNAPSHOT_GAP_MS - 200);
+            expect(at).toEqual([0]);
+            feed.stop();
+            feed = createChainFeed();
+            m.quota = 'used';
+            m.snapshots.mockReset().mockResolvedValue([]);
+            start(ATM - 20);
+            await run(100);
+            wantAt(ATM + 15);
+            await run(60_000);
+            expect(m.snapshots).toHaveBeenCalledTimes(1);
+        });
+
+        it('離開很久才回到原本的位置：馬上重讀；伺服器沒有給也只重讀一次', async () => {
+            start(ATM - 20);
+            await run(200);
+            wantAt(ATM + 22);
+            await run(REREAD_MS + 5_000);
+            m.snapshots.mockImplementation(async (list: ContractBase[]) => { at.push(Date.now() - NOW); return answer(list).slice(0, 2); });
+            const before = at.length;
+            wantAt(ATM - 20);
+            await run(SNAPSHOT_EARLY_GAP_MS);
+            expect(at).toHaveLength(before + 1);
+            await run(SNAPSHOT_GAP_MS - SNAPSHOT_EARLY_GAP_MS - 100);
+            expect(at).toHaveLength(before + 1);
+        });
+
+        it('讀取失敗後離開再回來、換到期日：一樣不提早', async () => {
+            m.snapshots.mockImplementation(async () => { at.push(Date.now() - NOW); throw new Error('500'); });
+            start(ATM - 20);
+            await run(100);
+            feed.stop();
+            wantAt(ATM + 15);
+            feed.setActive(true);
+            await run(SNAPSHOT_GAP_MS - 200);
+            expect(at).toEqual([0]);
+            await run(200);
+            expect(at).toHaveLength(2);
+        });
+
+        it('休市中換位置：沒讀過的提早讀一次就停', async () => {
+            vi.setSystemTime(Date.parse('2026-12-26T12:00:00+08:00'));
+            start(ATM - 20);
+            await run(100);
+            wantAt(ATM + 15);
+            await run(SNAPSHOT_EARLY_GAP_MS);
+            expect(feed.view(code(15)).quote).toBe('snapshot');
+            await run(120_000);
+            expect(m.snapshots).toHaveBeenCalledTimes(2);
+        });
     });
 
     it('讀取失敗：說明、留著之前的價與時間、越隔越久；成功後恢復', async () => {

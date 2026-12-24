@@ -4,7 +4,9 @@
 // - 只訂五檔、不訂成交；只訂畫面上的 12 檔履約價。前一批還沒真的退訂的也算在內，不會同時超過。
 // - 一筆一筆訂，前一筆有結果才訂下一筆；沒訂成功的放掉、不一直重送，連續失敗就停下來，等使用者按重試或重新連線。
 // - 離開、退到背景、換到期日、不在交易時段都放掉。
-// 其他列的價格和全部的成交價來自一次合併的快照，最快 10 秒一次，只查畫面附近的履約價。
+// 其他列的價格和全部的成交價來自一次合併的快照，10 秒一次，只查畫面附近的履約價。
+// 畫面上有從來沒讀過的（基準讀到後移到價平、換到期日、捲到遠處）就提早讀一次，但和上一次至少隔 1.5 秒、一次只有一個請求；
+// 讀過（或伺服器沒有給）就不算，所以不會一直提早。失敗、流量用完時不提早。
 //
 // 即時的條件：訂閱成功、連線中、不是試撮、在交易時段內，而且最近 30 秒內確認過這份五檔是現在的（少一項就改用快照，附讀取時間）：
 // 訂閱之後收到新的一份，或快照的買賣價和它相同，都算確認。訂閱當下 store 裡已經有的那一份，沒有確認過就不算。
@@ -41,8 +43,12 @@ const RESEND_WAIT_MS = 2 * SUB_WAIT_MS;
 export const LEAVE_WAIT_MS = 12_000;
 /** 連續幾筆失敗就停下來 */
 const HALT_AFTER = 3;
-/** 兩次快照至少隔多久 */
+/** 平常兩次快照隔多久 */
 export const SNAPSHOT_GAP_MS = 10_000;
+/** 畫面上有從來沒讀過的合約時，兩次快照至少隔多久 */
+export const SNAPSHOT_EARLY_GAP_MS = 1_500;
+/** 開盤時離開畫面這麼久沒讀的，回到畫面上也提早讀 */
+export const REREAD_MS = 30_000;
 const SNAPSHOT_GAP_MAX_MS = 60_000;
 const SNAPSHOT_TIMEOUT_MS = 10_000;
 /** 一格最快多久更新一次 */
@@ -60,6 +66,8 @@ interface Cell {
     c: ContractInfo;
     snap?: Snapshot;
     askedAt: number | null;
+    /** 最近一次查它的時間，伺服器沒有給也算 */
+    triedAt: number | null;
     /** 那次快照是在交易時段內讀的：收盤後要再讀一次 */
     askedOpen: boolean;
     sub: SubState;
@@ -101,6 +109,8 @@ export interface FeedWant {
     live: readonly ContractInfo[];
     /** 快照要查的合約 */
     near: readonly ContractInfo[];
+    /** 畫面上看得到的合約：有從來沒讀過的就提早讀快照 */
+    screen: readonly ContractInfo[];
 }
 
 export function createChainFeed() {
@@ -128,6 +138,8 @@ export function createChainFeed() {
     let reading = false;
     let lastReadAt = Number.NEGATIVE_INFINITY;
     let readFails = 0;
+    /** 最近一次讀取沒有成功。離開再回來也不清掉：不因此提早讀 */
+    let lastReadFailed = false;
     let stopQuotaWait: (() => void) | null = null;
     let future: ContractInfo | null = null;
     /** 台指期查過了：收盤後不再讀，但沒查過的要讀一次 */
@@ -145,7 +157,7 @@ export function createChainFeed() {
 
     function cellOf(c: ContractInfo): Cell {
         let cell = cells.get(c.code);
-        if (!cell) cells.set(c.code, cell = { c, askedAt: null, askedOpen: false, sub: 'off', provenAt: Number.NEGATIVE_INFINITY, differs: 0, lostAt: null, since: 0, resentAt: 0, view: NO_VIEW });
+        if (!cell) cells.set(c.code, cell = { c, askedAt: null, triedAt: null, askedOpen: false, sub: 'off', provenAt: Number.NEGATIVE_INFINITY, differs: 0, lostAt: null, since: 0, resentAt: 0, view: NO_VIEW });
         return cell;
     }
 
@@ -320,6 +332,18 @@ export function createChainFeed() {
 
     // ---- 快照 ----
 
+    /** 畫面上有從來沒讀過、或開盤時很久沒讀的。只算這次會查的：不查的永遠讀不到，會一直提早 */
+    function screenUnread({ near, screen }: FeedWant): boolean {
+        const asking = new Set(near.map(c => c.code));
+        const now = Date.now();
+        const trading = open(now);
+        return screen.some(c => {
+            if (!asking.has(c.code)) return false;
+            const tried = cells.get(c.code)?.triedAt ?? null;
+            return tried === null || (trading && now - tried > REREAD_MS);
+        });
+    }
+
     // 手機的時鐘可能往回調：間隔用差的絕對值、等待最多一個間隔，不會因此停住
     function planRead() {
         clearTimeout(snapTimer);
@@ -327,7 +351,7 @@ export function createChainFeed() {
         if (!active || !want || reading || stopQuotaWait) return;
         // 不在交易時段：讀到收盤後的那一份就不再讀
         if (!open() && (!future || futureTried) && want.near.every(c => { const cell = cells.get(c.code); return cell?.askedAt && !cell.askedOpen; })) return;
-        const gap = readFails === 0 ? SNAPSHOT_GAP_MS : Math.min(SNAPSHOT_GAP_MS * 2 ** (readFails - 1), SNAPSHOT_GAP_MAX_MS);
+        const gap = readFails === 0 ? (!lastReadFailed && screenUnread(want) ? SNAPSHOT_EARLY_GAP_MS : SNAPSHOT_GAP_MS) : Math.min(SNAPSHOT_GAP_MS * 2 ** (readFails - 1), SNAPSHOT_GAP_MAX_MS);
         snapTimer = setTimeout(() => { void read(); }, Math.min(gap, Math.max(0, lastReadAt + gap - Date.now())));
     }
 
@@ -352,9 +376,11 @@ export function createChainFeed() {
             indexSnap = byCode.get(underlying) ?? indexSnap;
             if (futureAsked) futureSnap = rows.find(s => matchesSnapshot(s, futureAsked.code, futureAsked.target_code)) ?? futureSnap;
             readFails = 0;
+            lastReadFailed = false;
             setStatus({ ...status, error: null, readAt: asked });
         } catch (e) {
             readFails++;
+            lastReadFailed = true;
             const quota = isQuotaUsedText(e);
             setStatus({ ...status, error: quota ? (e as Error).message : '報價讀取失敗，會自動再試' });
             if (quota && active) stopQuotaWait = onQuotaReset(() => { stopQuotaWait = null; planRead(); });
@@ -372,6 +398,7 @@ export function createChainFeed() {
 
     function apply(cell: Cell, snap: Snapshot | undefined, asked: number, askedOpen: boolean, bookThen: SseBidAsk | undefined) {
         cell.askedOpen = askedOpen;
+        cell.triedAt = asked;
         // 回覆裡沒有這個合約：留著之前的（帶著之前的時間）
         if (snap || cell.askedAt === null) cell.askedAt = asked;
         if (snap) {
@@ -395,7 +422,7 @@ export function createChainFeed() {
         for (const [code, cell] of cells) {
             if (cell.askedAt === null || now - cell.askedAt <= KEEP_MS) continue;
             cell.snap = undefined;
-            cell.askedAt = null;
+            cell.askedAt = cell.triedAt = null;
             if (cell.release || cellListeners.get(code)?.size) refresh(cell);
             else cells.delete(code);
         }
@@ -455,7 +482,7 @@ export function createChainFeed() {
         forgetOld,
         /** 畫面停下來之後要看的範圍 */
         setWant(next: FeedWant) {
-            // 換到期日時指數沒換，價格留著（下一次快照最多要等 10 秒）
+            // 換到期日時指數沒換，價格留著（等下一次快照才會換）
             if (indexCode !== next.underlying) indexSnap = undefined;
             indexCode = next.underlying;
             want = next;

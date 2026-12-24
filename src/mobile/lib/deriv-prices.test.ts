@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ContractInfo } from '../../lib/types/contract';
 import type { Snapshot } from '../../lib/types/market';
+import { SNAP_ASKED, SNAPS_2330, SNAPS_WARRANTS } from './__fixtures__/deriv-snapshots';
 import { FUTURES_2330, WARRANTS_2330 } from './__fixtures__/stock-derivs';
 import { bidAskSpread, daysLeft, DEFAULT_WARRANT_FILTER, filterWarrants, moneyness, moneynessText, newestTradeDay, priceView, sortWarrants, tradeOf } from './deriv-prices';
 
@@ -68,16 +69,104 @@ describe('一個畫面只用一個交易日', () => {
         expect(newestTradeDay([])).toBeNull();
     });
 
-    it('買賣價差只用同一天的五檔；少一邊時說是哪一邊', () => {
-        const book = (over: Partial<Snapshot>, t = '2026-12-25T10:00:00') => bidAskSpread(fut, { asked, snapshot: snap(t, over) }, '2026-12-25');
+    it('買賣價差：少一邊時說是哪一邊；畫面上的那一天不是今天（可能是假日）時不算', () => {
+        const book = (over: Partial<Snapshot>, day = '2026-12-25') => bidAskSpread(stock, { asked, snapshot: snap('2026-12-25T10:00:00', over) }, day);
         expect(book({ buy_price: 0.95, sell_price: 1 })).toBeCloseTo(5);
         expect(book({ buy_price: 0.95, sell_price: 1, total_volume: 0 })).toBeCloseTo(5);
         expect(book({ sell_price: 1 })).toBe('no-bid');
         expect(book({ buy_price: 1 })).toBe('no-ask');
         expect(book({})).toBeNull();
         expect(book({ buy_price: 1.1, sell_price: 1 })).toBeNull();
-        expect(book({ buy_price: 0.95, sell_price: 1 }, '2026-12-24T13:00:00')).toBeNull();
-        expect(bidAskSpread(fut, undefined, '2026-12-25')).toBeNull();
+        expect(book({ buy_price: 0.95, sell_price: 1 }, '2026-12-24')).toBeNull();
+        expect(bidAskSpread(stock, undefined, '2026-12-25')).toBeNull();
+    });
+});
+
+describe('有夜盤的股票期貨（真實快照）', () => {
+    const contracts = [stock, ...FUTURES_2330.filter(c => !c.target_code)];
+    const see = (asked: number, only: (code: string) => boolean = () => true, over: Record<string, Partial<Snapshot>> = {}) => {
+        const items = contracts.filter(c => only(c.code)).map(contract => ({
+            contract, answer: { asked, snapshot: { ...SNAPS_2330.find(s => s.code === contract.code)!, ...over[contract.code] } },
+        }));
+        const day = newestTradeDay(items);
+        const text = (code: string) => {
+            const { contract, answer } = items.find(i => i.contract.code === code)!;
+            const v = priceView(contract, answer, day);
+            return v.kind === 'trade' ? `${v.trade.price} ${v.trade.day.slice(5)} ${v.trade.night ? '夜' : '日'} ${v.trade.time}` : v.kind;
+        };
+        return { day, text };
+    };
+
+    it('01:55 查：過了午夜的成交是 12/24 夜盤的，和 12/24 的現貨同一組；更早的不顯示', () => {
+        const { day, text } = see(SNAP_ASKED);
+        expect(day).toBe('2026-12-24');
+        expect(['CDFA7', 'CDFB7', 'CDFC7', 'CDFF7', 'CDFI7', 'QFFA7', 'QFFB7', 'QFFC7', 'QFFF7', 'QFFI7', '2330'].map(text)).toEqual([
+            '2133 12-24 夜 01:53', '2154 12-24 夜 23:40', '2163 12-24 夜 00:36', '2172 12-24 日 10:32', 'none',
+            '2132 12-24 夜 01:54', '2140 12-24 夜 01:54', '2151 12-24 夜 01:42', '2184 12-24 夜 01:12', '2206 12-24 夜 22:08', '2120 12-24 日 14:30',
+        ]);
+    });
+
+    it('08:46 查：日盤還沒有成交的月份仍有夜盤的價格；有一個月份在日盤成交後，那一筆是前一個夜盤的，和新的一天分得出來', () => {
+        expect(see(at('2026-12-25T08:46:00')).text('CDFA7')).toBe('2133 12-24 夜 01:53');
+        const { day, text } = see(at('2026-12-25T08:46:00'), undefined, { QFFA7: { datetime: '2026-12-25T08:45:30' } });
+        expect(day).toBe('2026-12-25');
+        expect(text('QFFA7')).toBe('2132 12-25 日 08:45');
+        expect(text('CDFA7')).toBe('2133 12-24 夜 01:53');
+        expect([text('CDFF7'), text('2330')]).toEqual(['none', 'none']);
+    });
+
+    it('星期六查：最後的 04:59 是星期五夜盤的', () => {
+        const { day, text } = see(at('2026-12-26T10:00:00'), undefined, { CDFA7: { datetime: '2026-12-26T04:59:30' }, 2330: { datetime: '2026-12-25T14:30:00' } });
+        expect(day).toBe('2026-12-25');
+        expect(text('CDFA7')).toBe('2133 12-25 夜 04:59');
+        // 星期一日盤：星期五的夜盤是前一個夜盤
+        const monday = see(at('2026-12-28T10:00:00'), undefined, { CDFA7: { datetime: '2026-12-26T04:59:30' }, 2330: { datetime: '2026-12-28T09:30:00' } });
+        expect([monday.day, monday.text('CDFA7'), monday.text('CDFB7')]).toEqual(['2026-12-28', '2133 12-25 夜 04:59', 'none']);
+    });
+
+    it('日盤收盤後，凌晨的成交仍是前一個夜盤的，不當成今天日盤的結果', () => {
+        const { day, text } = see(at('2026-12-25T14:00:00'), undefined, { 2330: { datetime: '2026-12-25T13:30:00' } });
+        expect(day).toBe('2026-12-25');
+        expect(text('QFFF7')).toBe('2184 12-24 夜 01:12');
+    });
+
+    it('沒有真正時間的（00:00:01）：夜盤開始前查的算當天日盤，之後分不出來；沒有夜盤的期貨凌晨沒有成交', () => {
+        const none = snap('2026-12-25T00:00:01');
+        expect(tradeOf(fut, none, at('2026-12-25T14:00:00'))).toMatchObject({ day: '2026-12-25', night: false, time: null });
+        expect(tradeOf(fut, none, at('2026-12-25T20:00:00'))).toBeNull();
+        const noNight = { ...fut, code: 'DHFA7', root: 'DHF' };
+        expect(tradeOf(noNight, none, at('2026-12-25T20:00:00'))).toMatchObject({ day: '2026-12-25', time: null });
+        expect(tradeOf(noNight, snap('2026-12-25T01:53:00'), SNAP_ASKED)).toBeNull();
+    });
+
+    it('沒有成交的合約：量 0、時間在查詢之後，是沒有成交，不是時間不明', () => {
+        const answer = { asked: SNAP_ASKED, snapshot: snap('2026-12-25T08:30:00', { close: 0, total_volume: 0 }) };
+        expect(priceView(fut, answer, '2026-12-24')).toEqual({ kind: 'none' });
+        // 有參考價當收盤價也一樣
+        expect(priceView(fut, { ...answer, snapshot: snap('2026-12-25T08:30:00', { total_volume: 0 }) }, '2026-12-24')).toEqual({ kind: 'none' });
+    });
+});
+
+describe('權證的買賣價差（真實快照）', () => {
+    const warrant = { security_type: 'WRT', code: 'X', exchange: 'TSE', target_code: null } as unknown as ContractInfo;
+    const spread = (code: string, asked: string, day = '2026-12-24') => bidAskSpread({ ...warrant, code }, { asked: at(asked), snapshot: SNAPS_WARRANTS.find(s => s.code === code)! }, day);
+
+    it('盤中：今天沒有成交的權證也有價差', () => {
+        expect(spread('04027T', '2026-12-24T10:30:00')).toBeCloseTo((0.01 / 0.18) * 100);
+        expect(spread('085250', '2026-12-24T10:30:00')).toBeCloseTo((0.01 / 0.67) * 100);
+        expect(spread('048517', '2026-12-24T10:30:00')).toBeNull();
+        expect(spread('033990', '2026-12-24T12:30:00')).toBe('no-ask');
+    });
+
+    it('剛開盤 5 分鐘內、今天還沒成交：五檔可能是前一天的，不算', () => {
+        expect(spread('04027T', '2026-12-24T09:04:00')).toBeNull();
+        expect(spread('04027T', '2026-12-24T09:05:00')).not.toBeNull();
+    });
+
+    it('收盤後剩下的掛單不當成平常的價差', () => {
+        for (const code of ['033990', '074171', '034087']) {
+            for (const t of ['2026-12-24T13:30:30', '2026-12-24T20:00:00', '2026-12-25T01:55:00']) expect(spread(code, t)).toBeNull();
+        }
     });
 });
 
