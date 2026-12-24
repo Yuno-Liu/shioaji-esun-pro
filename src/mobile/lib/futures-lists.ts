@@ -14,6 +14,7 @@
 //   合約資料取同一份回應中實際月份那一筆（沒有時以 R1／R2 那筆換成實際代碼）；最後交易日已過的合約不列（資料過期的防呆）。
 // - 排序（基準順序，也是「股票代號」排序）：標的股票代號 → 一般在小型前 → 合約代碼。
 
+import { isStockFuture as isAnyStockFuture } from '../../lib/flash-link';
 import { fetchFutures } from '../../lib/shioaji';
 import { onContractEvent } from '../../lib/stream';
 import type { ContractInfo } from '../../lib/types/contract';
@@ -99,7 +100,24 @@ export function buildFuturesLists(all: readonly ContractInfo[], today = taipeiDa
 
 let cached: { day: string; promise: Promise<FuturesLists> } | null = null;
 /** 今天已讀到的資料（同步取得：切換分頁再回來不閃讀取中） */
-let settled: { day: string; data: FuturesLists } | null = null;
+let settled: { day: string; data: FuturesLists; byStock: ReadonlyMap<string, ContractInfo[]> } | null = null;
+
+/** 標的代號 → 它的全部股票期貨與 ETF 期貨（含遠月）：交易頁「股期・權證」用，不必再查一次 */
+function groupByStock(all: readonly ContractInfo[]): ReadonlyMap<string, ContractInfo[]> {
+    const map = new Map<string, ContractInfo[]>();
+    for (const c of Array.isArray(all) ? all : []) {
+        if (!c || !isAnyStockFuture(c)) continue;
+        const rows = map.get(c.underlying_code!);
+        if (rows) rows.push(c);
+        else map.set(c.underlying_code!, [c]);
+    }
+    return map;
+}
+
+/** 今天已經讀過全部期貨時，這檔股票的股期（沒有股期是空陣列）；還沒讀過是 undefined，不發請求 */
+export function peekUnderlyingFutures(stock: string, now = Date.now()): ContractInfo[] | undefined {
+    return settled?.day === taipeiDate(now) && settled.byStock.size > 0 ? settled.byStock.get(stock) ?? [] : undefined;
+}
 
 /** 取得今天（台北）的固定清單：同一個台北日只發 1 次請求；失敗不快取 */
 export function loadFuturesLists(now = Date.now()): Promise<FuturesLists> {
@@ -110,7 +128,7 @@ export function loadFuturesLists(now = Date.now()): Promise<FuturesLists> {
         day,
         promise: fetchFutures({}).then(all => {
             const data = buildFuturesLists(all, day);
-            settled = { day, data };
+            settled = { day, data, byStock: groupByStock(all) };
             return data;
         }),
     };
