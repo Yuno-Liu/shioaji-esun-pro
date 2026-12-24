@@ -89,6 +89,9 @@ describe('可平倉數量（closableOf）', () => {
         expect(room(future(), [working({ octype: 'New' }, { account: fut, contract: { code: 'TXFL6' } })]).room).toBe(2);
         expect(room(future(), [working({ octype: 'Cover' }, { account: fut, contract: { code: 'TXFR1', target_code: 'TXFL6' } })]).room).toBe(1);
     });
+    it('委託沒寫信用條件：現股、融資都算占用，不會多平一次', () => {
+        for (const cond of ['Cash', 'MarginTrading']) expect(room(stock({ cond }), [working({ order_cond: undefined })]), cond).toMatchObject({ working: 1000, room: 2500 });
+    });
     it('同一筆分成多列：委託先扣總數，每列最多平自己的數量', () => {
         const rows = [future({ id: 1, quantity: 2 }), future({ id: 2, quantity: 1 })];
         const order = working({ octype: 'Auto' }, { account: fut, contract: { code: 'TXFL6' } });

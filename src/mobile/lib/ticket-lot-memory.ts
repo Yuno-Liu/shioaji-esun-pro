@@ -32,11 +32,13 @@ export function rememberTicketLot(contract: Pick<ContractInfo, 'code' | 'securit
 }
 
 /**
- * 開面板時要不要帶入零股。只用在「沒有指定內容」的開啟：帶了單位、信用、當沖或價格的（五檔、圖表、加碼、重複委託）、
+ * 開面板時要不要帶入零股。只用在「沒有指定內容」的開啟：帶了單位、信用、當沖、價格或數量的（五檔、圖表、加碼、再下一筆）、
  * 賣出，都照原本的內容開。帶價格的不用，是因為整股的價格不能帶進零股限價（#204）。
  */
 export function opensInOddLot(ticket: TicketRequest, contract: Pick<ContractInfo, 'code' | 'security_type'>): boolean {
     if (contract.security_type !== 'STK' || ticket.action === 'Sell' || ticket.source === 'position') return false;
     if (ticket.lot || ticket.cond || ticket.daytradeShort || ticket.price !== null) return false;
+    // 再下一筆的整股不帶單位也不帶價格，只帶數量：換成零股會把 5 張變成 5 股
+    if (ticket.quantity !== undefined || ticket.previous) return false;
     return load().includes(contract.code);
 }

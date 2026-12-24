@@ -183,7 +183,8 @@ function closingQuantity(p: AccountedPosition, t: AccountedTrade): number {
     if (o.action !== (p.direction === 'Buy' ? 'Sell' : 'Buy') || accountKeyOf(t.account ?? o.account) !== accountKeyOf(p.account)) return 0;
     if (t.contract.code !== p.code && t.contract.target_code !== p.code) return 0;
     if (!isStockPosition(p)) return o.octype === 'New' ? 0 : remainingWorkingOrderQuantity(t);
-    if ((o.order_cond || 'Cash') !== (p.cond || 'Cash') || o.daytrade_short) return 0;
+    // 沒寫信用條件的委託分不出是哪一種：每一種都算占用（寧可少算可平量，和下單面板的 ticket-holding 一致）
+    if ((o.order_cond && o.order_cond !== (p.cond || 'Cash')) || o.daytrade_short) return 0;
     return remainingWorkingOrderQuantity(t) * (isOddLot(o.order_lot) ? 1 : SHARES_PER_LOT);
 }
 

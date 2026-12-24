@@ -23,7 +23,7 @@ it('零股記住、整股忘掉；別檔不受影響', () => {
 
 it.each<[string, Partial<TicketRequest>]>([
     ['指定整股', { lot: 'Common' }], ['指定盤後零股', { lot: 'Odd' }], ['帶信用條件', { cond: 'Cash' }], ['當沖先賣', { daytradeShort: true }],
-    ['帶價格（五檔、圖表、重複委託）', { price: 100 }], ['賣出', { action: 'Sell' }], ['持倉加碼', { source: 'position' }],
+    ['帶價格（五檔、圖表）', { price: 100 }], ['帶數量（再下一筆）', { quantity: 5 }], ['賣出', { action: 'Sell' }], ['持倉加碼', { source: 'position' }],
 ])('%s：不套用', (_name, over) => {
     rememberTicketLot(stk(), true);
     expect(opensInOddLot({ ...plain, ...over }, stk())).toBe(false);

@@ -374,6 +374,12 @@ describe('記住上次用整股還是零股', () => {
         expect([lot(), qty()]).toEqual(['零股', '50']);
     });
 
+    it('再下一筆整股買單：數量與單位照原本的，不換成零股', async () => {
+        rememberTicketLot({ code: '2330', security_type: 'STK' }, true);
+        await open({ action: 'Buy', quantity: 5 });
+        expect([lot(), qty(), at('ticket-lot-memory')]).toEqual(['整股', '5', null]);
+    });
+
     it('指定整股或帶價格（五檔、圖表）開啟：不套用', async () => {
         rememberTicketLot({ code: '2330', security_type: 'STK' }, true);
         await open({ action: 'Buy', lot: 'Common' });

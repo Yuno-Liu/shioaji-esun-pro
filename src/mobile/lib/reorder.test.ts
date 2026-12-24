@@ -13,6 +13,7 @@ import { noteStockOrderConditions, resetStockOrderConditionsForTest } from '../.
 import type { Trade } from '../../lib/types/order';
 import type { Account } from '../../lib/types/portfolio';
 import { isNamedInReconcile, reorderRequest } from './reorder';
+import { opensInOddLot, rememberTicketLot } from './ticket-lot-memory';
 
 beforeEach(() => { vi.stubGlobal('localStorage', undefined); resetStockOrderConditionsForTest(); });
 afterEach(() => { vi.unstubAllGlobals(); resetStockOrderConditionsForTest(); });
@@ -37,6 +38,16 @@ describe('reorderRequest', () => {
             previous: { price: '委託價 582、成交均價 581.5', quantity: 10, original: 10, filled: 7, cancelled: 3, unit: '張', account },
         });
         expect(req).not.toHaveProperty('price');
+    });
+
+    it('這檔上次用零股：再下一筆整股買單仍是整股，5 張不會變成 5 股', () => {
+        const store = new Map<string, string>();
+        vi.stubGlobal('localStorage', { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => { store.set(k, v); } });
+        const contract = { code: '2330', security_type: 'STK' as const };
+        rememberTicketLot(contract, true);
+        const opened = { price: null, seq: 1 } as const;
+        expect(opensInOddLot({ code: '2330', action: 'Buy', source: 'button', ...opened }, contract)).toBe(true);
+        expect(opensInOddLot({ ...reorderRequest(trade({ order: { quantity: 5 } }))!, ...opened }, contract)).toBe(false);
     });
 
     it('零股、期貨的倉別與範圍市價照原本的', () => {
