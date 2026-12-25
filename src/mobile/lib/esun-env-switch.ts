@@ -25,6 +25,7 @@ import { notify } from '../../lib/trade';
 import { isEsunAccount } from '../../lib/esun/order-mapping';
 import { getTradingState, refreshTradingStateForModeChange, type TradingState } from '../../lib/trading-state';
 import { isBatchExitActive } from './batch-exit-auth';
+import { rememberEsunEnv } from './esun-link';
 import { ESUN_HEALTH_RECHECK_DELAYS, getEsunReconnectState } from './esun-reconnect';
 import { getMobileUi } from './mobile-store';
 import {
@@ -177,7 +178,9 @@ export function esunSwitchBlock(target: EsunEnvironment, probe?: BridgeProbe, no
     if (isBatchExitActive()) return 'batch';
     if (orderDispatchInFlight()) return 'dispatch';
     if (tradeMutationInFlight(now)) return 'mutation';
-    const reconcile = esunReconcileBlock();
+    // 連線重新啟動後停在模擬、沒有登入：待對帳的正式環境委託在這裡讀不到，切回正式環境才能核對，不擋（只放行這個方向）
+    const signedOutOfSimulation = target === 'PRODUCTION' && health.environment === 'SIMULATION' && health.loggedIn === false;
+    const reconcile = signedOutOfSimulation ? null : esunReconcileBlock();
     if (reconcile) return reconcile;
     if (esunSwitchCooldownSec(target, now) > 0) return 'cooldown';
     return null;
@@ -211,7 +214,12 @@ const ESUN_STREAM_DOWN = '玉山回報串流中斷';
  * 其他牽涉玉山的待對帳是 'reconcile'。沒有帳戶的委託列視同玉山（與送單閘門相同的保守規則）。
  */
 export function esunReconcileBlock(state: Pick<TradingState, 'queries' | 'trades'> = getTradingState()): 'reconcile' | 'esun-stream-down' | null {
-    let involved = false;
+    return reconcileState(state).block;
+}
+
+/** scopes：牽涉玉山、還沒核對的範圍（委託頁與持倉頁的「更新」各自只核對自己的） */
+function reconcileState(state: Pick<TradingState, 'queries' | 'trades'>): { block: 'reconcile' | 'esun-stream-down' | null; scopes: ('orders' | 'positions')[] } {
+    const scopes: ('orders' | 'positions')[] = [];
     let onlyStreamDown = true;
     for (const scope of ['orders', 'positions'] as const) {
         const q = state.queries?.[scope];
@@ -220,13 +228,12 @@ export function esunReconcileBlock(state: Pick<TradingState, 'queries' | 'trades
         const esunText = /玉山|bridge/.test(error);
         const esunOutcome = q.reasons.includes('mutation-outcome') && (state.trades ?? []).some(t => !t.account || isEsunAccount(t.account));
         if (!esunText && !esunOutcome) continue;
-        involved = true;
+        scopes.push(scope);
         // 原因只有斷線，且訊息是玉山回報串流中斷（訊息本身含「；」，不能以分隔號切開判斷）
         const streamOnly = q.reasons.every(r => r === 'disconnect') && error.startsWith(ESUN_STREAM_DOWN);
         if (!streamOnly) onlyStreamDown = false;
     }
-    if (!involved) return null;
-    return onlyStreamDown ? 'esun-stream-down' : 'reconcile';
+    return { block: scopes.length === 0 ? null : onlyStreamDown ? 'esun-stream-down' : 'reconcile', scopes };
 }
 
 /** 擋下原因的說明文字 */
@@ -251,7 +258,11 @@ export function esunSwitchBlockText(block: EsunSwitchBlock, target: EsunEnvironm
         case 'mutation': return '刪單／改單送出中，請等待結果再切換環境。';
         case 'esun-stream-down': return '玉山回報串流中斷，恢復連線（或按『重新檢查玉山』）後才能切換。';
         case 'remote-switch': return '另一個裝置或分頁正在切換玉山環境，請等它完成。';
-        case 'reconcile': return '玉山委託或持倉有待對帳的項目，請先到委託頁按「更新」核對完成再切換環境（切換後就讀不到原環境的帳戶）。';
+        case 'reconcile': {
+            const { scopes } = reconcileState(getTradingState());
+            const where = scopes.length === 1 ? (scopes[0] === 'orders' ? '委託頁' : '持倉頁') : '委託頁與持倉頁各';
+            return `玉山委託或持倉有待對帳的項目，請先到${where}按「更新」核對完成再切換環境（切換後就讀不到原環境的帳戶）。`;
+        }
         case 'cooldown': return `剛才沒有切換成功，${Math.max(1, esunSwitchCooldownSec(target))} 秒後可以再試。`;
     }
 }
@@ -293,6 +304,7 @@ async function verifySwitch(target: EsunEnvironment, delays: readonly number[], 
 /** 成功之後（同桌面）：每一步各自包住，丟錯也不會把成功回報成失敗 */
 function afterSwitch(target: EsunEnvironment, activeConfigFile: string | null | undefined, confirmedByHealth: boolean): void {
     delete failures[target];
+    rememberEsunEnv(target);
     try { invalidateAllQueries(); } catch { /* 查詢失效失敗不影響切換結果 */ }
     try { void Promise.resolve(refreshTradingStateForModeChange()).catch(() => undefined); } catch { /* 同上 */ }
     try {

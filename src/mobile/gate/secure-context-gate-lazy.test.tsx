@@ -21,6 +21,7 @@ vi.mock('./secure-context-gate', () => ({
         throw new TypeError('Failed to fetch dynamically imported module: secure-context-gate.js');
     },
 }));
+vi.mock('../components/esun-link-notice', () => ({ EsunLinkNotice: () => null }));
 vi.mock('../components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('../components/toast-host', () => ({ ToastHost: () => null }));
 vi.mock('../components/away-summary-host', () => ({ AwaySummaryHost: () => null }));

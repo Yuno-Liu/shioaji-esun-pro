@@ -44,6 +44,7 @@ vi.mock('../lib/trading-state', async () => {
     };
 });
 vi.mock('../lib/working-order-quantity', () => ({ remainingWorkingOrderQuantity: (t: { remaining: number }) => t.remaining }));
+vi.mock('./components/esun-link-notice', () => ({ EsunLinkNotice: () => null }));
 vi.mock('./components/status-bar', () => ({
     StatusBar: () => { m.renders.statusBar++; return null; },
 }));

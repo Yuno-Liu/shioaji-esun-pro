@@ -1,7 +1,8 @@
 // src/mobile/components/account/esun-reconnect-section.tsx — 帳戶頁「玉山重新連線」區塊（規格 Phase 2、§6.7）
 //
 // 由 connection-card.tsx 掛在玉山 bridge 狀態區塊內；對外介面固定為無 props 的 EsunReconnectSection。
-// - 只在有玉山帳戶時顯示（useAccounts 中有玉山帳戶），否則回 null。
+// - 只在有玉山帳戶時顯示（useAccounts 中有玉山帳戶），否則回 null。例外：在正式環境但沒有登入時（沒有帳戶可列）也顯示，
+//   否則沒有地方可以重新登入。連線已停止時不沿用最後一次的 health。
 // - 顯示目前狀態（已登入／未登入／登入失效／鎖定、模擬／正式環境）。
 // - 按下「重新連線玉山」先開確認面板（role=alertdialog），提醒密碼錯 3 次會鎖帳；確定後才呼叫
 //   lib/esun-reconnect 的 runEsunReconnect()（esunTradeService.reconnect()，絕不帶 force、不切換環境）。
@@ -22,9 +23,12 @@ import {
     useEsunReconnectState,
     type EsunReconnectBlock,
 } from '../../lib/esun-reconnect';
+import { ESUN_RECONNECT_SECTION_ID } from '../../lib/account-jump';
+import { useEsunLink } from '../../lib/esun-link';
 import * as styles from '../../styles/account.css';
 import * as css from '../../styles/device-settings.css';
 import { Item, useNow, type Tone } from './account-ui';
+import { useSectionJump } from './use-section-jump';
 
 function loginStatus(h: EsunBridgeHealth): { text: string; tone: Tone } {
     if (h.loginLocked) return { text: '登入已鎖定', tone: 'bad' };
@@ -54,7 +58,9 @@ function blockText(block: EsunReconnectBlock, h: EsunBridgeHealth | null, cooldo
 export function EsunReconnectSection() {
     const { accounts } = useAccounts();
     const hasEsun = (accounts ?? []).some(a => isEsunAccount(a));
+    const stopped = useEsunLink().issue === 'stopped';
     const [, rerender] = useReducer((n: number) => n + 1, 0);
+    useSectionJump(ESUN_RECONNECT_SECTION_ID);
     useEffect(() => esunTradeService.subscribe(rerender), []);
     const reconnect = useEsunReconnectState();
     const now = useNow(1_000);
@@ -77,7 +83,7 @@ export function EsunReconnectSection() {
         if (confirming) confirmRef.current?.focus?.();
     }, [confirming]);
 
-    const health = esunTradeService.getBridgeHealth();
+    const health = stopped ? null : esunTradeService.getBridgeHealth();
     const block = esunReconnectBlock(health, now, reconnect);
     const cooldownSec = esunReconnectCooldownSec(now, reconnect);
 
@@ -86,7 +92,7 @@ export function EsunReconnectSection() {
         if (confirming && block !== null) setConfirming(false);
     }, [confirming, block]);
 
-    if (!hasEsun) return null;
+    if (!hasEsun && !(health?.environment === 'PRODUCTION' && esunSessionLost(health))) return null;
 
     const scheduleRecheck = (attempt: number) => {
         if (!mounted.current) return;
@@ -125,7 +131,7 @@ export function EsunReconnectSection() {
     const lost = !checkingHealth && esunSessionLost(health);
 
     return (
-        <div className={styles.settingBlock} data-testid='esun-reconnect-section'>
+        <div className={styles.settingBlock} id={ESUN_RECONNECT_SECTION_ID} tabIndex={-1} data-testid='esun-reconnect-section'>
             <h3 className={styles.subTitle}>玉山重新連線</h3>
             {health ? (
                 <dl className={styles.kv}>

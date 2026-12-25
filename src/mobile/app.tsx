@@ -14,6 +14,7 @@ import type { Trade } from '../lib/types/order';
 import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 import { closeCondWizard, publishCondWatchFailed, useCondLink, useCondVisible, useCondWizardRequest } from './components/cond/cond-link';
 import { AwaySummaryHost } from './components/away-summary-host';
+import { EsunLinkNotice } from './components/esun-link-notice';
 import { OrderConfirmSheet } from './components/order-confirm-sheet';
 import { PriceAlertHost } from './components/price-alert-host';
 import { ModuleErrorBoundary, ModuleLoadError, retryableLazy, SheetLoadError } from './components/route-error-boundary';
@@ -400,6 +401,7 @@ export function MobileShell() {
                         <CondWatch />
                         <div className={layout.statusWrap} {...background}>
                             <StatusBar />
+                            <EsunLinkNotice />
                         </div>
                         <div className={layout.mainWrap} {...background}>
                             <main ref={mainRef} className={layout.main}>
