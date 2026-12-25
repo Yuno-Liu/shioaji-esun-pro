@@ -64,6 +64,7 @@ vi.mock('../../../lib/esun', () => ({
         ...m.esunOrderFns,
     },
 }));
+vi.mock('../../../lib/esun/stream', () => ({ ensureEsunOrderStream: () => undefined, onEsunStreamSignal: () => () => undefined }));
 vi.mock('../../../lib/order-confirm', () => ({
     getPendingOrderConfirm: () => m.pendingConfirm,
     subscribeOrderConfirm: (l: () => void) => { m.confirmListeners.add(l); return () => { m.confirmListeners.delete(l); }; },
@@ -95,7 +96,8 @@ vi.mock('../slide-to-confirm', async (importOriginal) => {
 
 import { tradingLimitsKey } from '../../hooks/use-trading-limits';
 import { setBatchExit } from '../../lib/batch-exit-auth';
-import { esunSwitchBlock, resetEsunSwitchFailuresForTest, runEsunEnvSwitch } from '../../lib/esun-env-switch';
+import { esunSwitchBlock, esunSwitchBlockText, resetEsunSwitchFailuresForTest, runEsunEnvSwitch } from '../../lib/esun-env-switch';
+import { resetEsunLinkForTest } from '../../lib/esun-link';
 import { resetEsunReconnectForTest } from '../../lib/esun-reconnect';
 import { closeOrderAction, closeTicket, getMobileUi, openOrderAction, openTicket, resetMobileUiForTest } from '../../lib/mobile-store';
 import { beginOrderDispatch, envSwitchBlocks, getEnvSwitch, resetTradingActivityForTest } from '../../lib/trading-activity';
@@ -125,6 +127,7 @@ function expectNoOrders() {
 
 beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    resetEsunLinkForTest();
     resetTradingActivityForTest();
     m.slideDisabled = [];
     resetEsunSwitchFailuresForTest();
@@ -360,6 +363,16 @@ describe('EnvSwitchSection — blocking conditions', () => {
         expect(slide()!.props.disabledReason).toContain('bridge 未連線或已停止');
     });
 
+    it('known to be stopped: the last health is not shown as current and nothing can be chosen', async () => {
+        await mount();
+        await act(async () => { resetEsunLinkForTest({ issue: 'stopped' }); });
+        expect(text(one('env-esun'))).toContain('未連線');
+        expect(text(one('env-switch-section'))).not.toContain('目前使用中');
+        expect(one('env-option-production').props.disabled).toBe(true);
+        expect(one('env-option-simulation').props.disabled).toBe(true);
+        expect(text(one('env-switch-block'))).toContain('已停止');
+    });
+
     it('while the probe is pending the slide is disabled', async () => {
         m.refreshHealth.mockReturnValue(new Promise(() => undefined));
         await mount();
@@ -537,6 +550,28 @@ describe('EnvSwitchSection — route change during a switch (CRITICAL-1)', () =>
 });
 
 describe('EnvSwitchSection — round 3', () => {
+    it('restarted bridge, simulation without a login: pending E.SUN results do not block going back to production, and only that', async () => {
+        m.trading.queries.orders = { needsReconcile: true, reasons: ['disconnect', 'pending-report'], error: '玉山回報串流中斷，期間可能漏收委託／成交回報；重新連線後請確認' };
+        m.health = { ...HEALTH, loggedIn: false };
+        expect(esunSwitchBlock('PRODUCTION', 'ok')).toBeNull();
+        beginOrderDispatch(); // 送出中仍然擋
+        expect(esunSwitchBlock('PRODUCTION', 'ok')).toBe('dispatch');
+        resetTradingActivityForTest();
+        m.health = { ...HEALTH };
+        expect(esunSwitchBlock('PRODUCTION', 'ok')).toBe('reconcile'); // 模擬已登入：照舊先核對
+        m.env = 'PRODUCTION';
+        m.health = { ...HEALTH, environment: 'PRODUCTION', loggedIn: false };
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBe('reconcile'); // 離開正式環境：照舊先核對
+    });
+
+    it('the reconcile reason names the page whose 「更新」 clears it', async () => {
+        const pending = { needsReconcile: true, reasons: ['sequence-gap'], error: '玉山回報可能有缺漏' };
+        m.trading.queries.positions = pending;
+        expect(esunSwitchBlockText('reconcile', 'PRODUCTION')).toContain('請先到持倉頁按「更新」');
+        m.trading.queries.orders = pending;
+        expect(esunSwitchBlockText('reconcile', 'PRODUCTION')).toContain('請先到委託頁與持倉頁各按「更新」');
+    });
+
     it('SinoPac-only reconciliation does not block the E.SUN switch', async () => {
         m.trading.queries.orders = { needsReconcile: true, reasons: ['mutation-outcome'], error: '刪單／改單結果待確認；請手動更新委託，不要自動重送' };
         m.trading.trades = [{ account: { broker_id: '9A95' } }];

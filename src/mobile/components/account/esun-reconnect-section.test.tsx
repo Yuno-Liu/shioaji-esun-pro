@@ -27,6 +27,7 @@ vi.mock('../../../lib/esun', () => ({
 vi.mock('../../../lib/trade', () => ({ notify: m.notify }));
 vi.mock('../../../hooks/use-query', () => ({ invalidateAllQueries: m.invalidate }));
 
+import { resetEsunLinkForTest } from '../../lib/esun-link';
 import { ESUN_RECONNECT_COOLDOWN_MS, resetEsunReconnectForTest } from '../../lib/esun-reconnect';
 import { EsunReconnectSection } from './esun-reconnect-section';
 
@@ -51,6 +52,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
     vi.setSystemTime(new Date('2026-11-06T09:00:00+08:00'));
+    resetEsunLinkForTest();
     resetEsunReconnectForTest();
     m.accounts = [ESUN];
     m.health = { ...LOST };
@@ -73,6 +75,20 @@ describe('EsunReconnectSection', () => {
         m.accounts = [{ broker_id: '9A95', account_id: '1', account_type: 'S' }];
         await mount();
         expect(view!.toJSON()).toBeNull();
+    });
+
+    it('production without a login is shown even when no E.SUN account is listed (else there is no way back)', async () => {
+        m.accounts = [];
+        m.health = { ...LOST, environment: 'PRODUCTION' };
+        await mount();
+        expect(one('esun-reconnect').props.disabled).toBe(false);
+    });
+
+    it('known to be stopped: does not use the last health', async () => {
+        await mount();
+        await act(async () => { resetEsunLinkForTest({ issue: 'stopped' }); });
+        expect(find('esun-reconnect-login')).toHaveLength(0);
+        expect(one('esun-reconnect').props.disabled).toBe(true);
     });
 
     it('shows the current login state and environment', async () => {

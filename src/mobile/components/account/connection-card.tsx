@@ -1,6 +1,7 @@
 // src/mobile/components/account/connection-card.tsx — 帳戶頁「連線」：永豐串流、玉山 bridge 狀態與重新連線、交易環境（規格 §6.7）
 //
 // 玉山重新連線（EsunReconnectSection）掛在玉山 bridge 狀態區塊內；交易環境（EnvSwitchSection：永豐唯讀、玉山模擬／正式切換）緊接其後。
+// 玉山連線有問題時（lib/esun-link.ts）在玉山區塊最上方說明並可開啟「怎麼恢復」；已停止時不顯示最後一次的 health（那時已登入不代表現在）。
 // 永豐串流中斷過且尚未回到 LIVE 時，永豐區塊下方顯示「伺服器未連線」提示（ServerDownHint；與狀態列面板共用 lib/server-down-hint.ts）。
 
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
@@ -9,8 +10,11 @@ import { esunTradeService, type EsunBridgeHealth } from '../../../lib/esun';
 import { getEsunStreamStatus } from '../../../lib/esun/stream';
 import { getLastHeartbeat, streamConnectionEpoch, type StreamStatus } from '../../../lib/stream';
 import { formatClock } from '../../lib/account-format';
+import { checkEsunLink, openEsunLinkHelp, useEsunLink } from '../../lib/esun-link';
+import { ESUN_LINK_IMPACT, ESUN_LINK_TITLE } from '../../lib/esun-link-text';
 import { trackServerLost } from '../../lib/server-down-hint';
 import * as styles from '../../styles/account.css';
+import { InlineNote } from '../../ui/inline-note';
 import { ServerDownHint } from '../server-down-hint';
 import { Card, Item, useNow, type Tone } from './account-ui';
 import { EnvSwitchSection } from './env-switch-section';
@@ -44,13 +48,13 @@ function useEsunHealth(): { health: EsunBridgeHealth | null; recheck: () => void
     const recheck = useCallback(() => {
         setChecking(true);
         setLastCheck(Date.now());
-        void esunTradeService.refreshHealth().catch(() => null).finally(() => {
+        void checkEsunLink(true).finally(() => {
             if (!mounted.current) return;
             setChecking(false);
             force();
         });
     }, []);
-    // 開啟頁面時讀一次（用 esunTradeService 既有的 health 取得方式，不自行 fetch）
+    // 開啟頁面時讀一次（lib/esun-link.ts：esunTradeService 既有的 health 取得方式，並判斷是否已停止）
     useEffect(() => { recheck(); }, [recheck]);
     const now = useNow(RECHECK_COOLDOWN_MS);
     return { health: esunTradeService.getBridgeHealth(), recheck, checking, canRecheck: !checking && now - lastCheck >= RECHECK_COOLDOWN_MS };
@@ -63,7 +67,8 @@ export function ConnectionCard() {
     const esun = useEsunHealth();
     const heartbeat = getLastHeartbeat();
     const ago = heartbeat ? Math.max(0, Math.round((now - heartbeat) / 1000)) : null;
-    const h = esun.health;
+    const { issue } = useEsunLink();
+    const h = issue === 'stopped' ? null : esun.health;
     const esunStream = getEsunStreamStatus();
 
     return (
@@ -77,7 +82,13 @@ export function ConnectionCard() {
             {serverLost && <ServerDownHint testId='conn-server-down' />}
             <h3 className={styles.subTitle}>玉山 bridge</h3>
             <div data-testid='conn-esun-block'>
-                {!h ? (
+                {issue !== null && (<>
+                    <InlineNote tone='warn' testId='conn-esun-issue' action={{ label: '怎麼恢復', onClick: openEsunLinkHelp, testId: 'conn-esun-help' }}>
+                        <strong>{ESUN_LINK_TITLE[issue]}</strong>
+                    </InlineNote>
+                    <p className={styles.note}>{ESUN_LINK_IMPACT[issue]}</p>
+                </>)}
+                {issue === 'stopped' ? null : !h ? (
                     <p className={styles.note} data-testid='conn-esun-none'>{esun.checking ? '檢查中…' : '未連線或未設定玉山。'}</p>
                 ) : (
                     <dl className={styles.kv} data-testid='conn-esun'>

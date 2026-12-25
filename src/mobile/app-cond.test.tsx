@@ -20,6 +20,7 @@ vi.mock('./components/account-switch-sheet', () => ({ mobileAccountLabel: () => 
 vi.mock('./components/route-badge', () => ({ routeBadgeText: () => '', useRowRoute: () => null, RouteBadge: () => null }));
 vi.mock('../lib/working-order-quantity', () => ({ remainingWorkingOrderQuantity: (t: { remaining: number }) => t.remaining }));
 vi.mock('./components/status-bar', () => ({ StatusBar: () => null }));
+vi.mock('./components/esun-link-notice', () => ({ EsunLinkNotice: () => null }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => null }));
 vi.mock('./components/away-summary-host', () => ({ AwaySummaryHost: () => null }));
 vi.mock('./components/price-alert-host', () => ({ PriceAlertHost: () => null }));

@@ -37,6 +37,7 @@ vi.mock('../lib/trading-state', () => ({
     refreshTradingStateForModeChange: async () => undefined,
 }));
 vi.mock('../lib/working-order-quantity', () => ({ remainingWorkingOrderQuantity: (t: { remaining: number }) => t.remaining }));
+vi.mock('./components/esun-link-notice', () => ({ EsunLinkNotice: () => null }));
 vi.mock('./components/status-bar', () => ({ StatusBar: () => createElement('div', { 'data-testid': 'mock-status-bar' }) }));
 vi.mock('./components/toast-host', () => ({ ToastHost: () => createElement('div', { 'data-testid': 'mock-toast-host' }) }));
 vi.mock('./components/away-summary-host', () => ({ AwaySummaryHost: () => createElement('div', { 'data-testid': 'mock-away-host' }) }));

@@ -11,12 +11,12 @@
 // - 擋下條件與送出見 lib/esun-env-switch.ts（面板顯示原因；滑動／按下確定的當下再判斷一次）。不送任何委託（S1）。
 
 import { Check, TriangleAlert } from 'lucide-react';
-import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
+import { useEffect, useReducer, useRef, useState } from 'react';
 import { esunTradeService, useEsunEnvironment, type EsunEnvironment } from '../../../lib/esun';
 import { subscribeOrderConfirm } from '../../../lib/order-confirm';
 import { useServerInfo } from '../../../lib/server-info-store';
 import { subscribeTradingState } from '../../../lib/trading-state';
-import { onAccountJump, takeAccountJump } from '../../lib/account-jump';
+import { ENV_SECTION_ID } from '../../lib/account-jump';
 import { subscribeBatchExit } from '../../lib/batch-exit-auth';
 import {
     ESUN_ENV_LABEL,
@@ -31,6 +31,7 @@ import {
     type BridgeProbe,
     type EsunSwitchBlock,
 } from '../../lib/esun-env-switch';
+import { useEsunLink } from '../../lib/esun-link';
 import { useEsunReconnectState } from '../../lib/esun-reconnect';
 import { useTradingActivity } from '../../lib/trading-activity';
 import { subscribeMobileUi } from '../../lib/mobile-store';
@@ -44,9 +45,7 @@ import '../env-switch-overlay';
 import { BottomSheet, SheetFooter } from '../bottom-sheet';
 import { SlideToConfirm } from '../slide-to-confirm';
 import { Item, type Tone } from './account-ui';
-
-/** 跳轉錨點（狀態列帳戶切換面板的「玉山環境切換」連結） */
-export const ENV_SECTION_ID = 'account-env-switch';
+import { useSectionJump } from './use-section-jump';
 
 const TARGETS: readonly EsunEnvironment[] = ['SIMULATION', 'PRODUCTION'];
 /** 與單一選項有關的原因（顯示在該選項列）；其餘是共同原因（顯示在選項下方） */
@@ -80,26 +79,6 @@ function useCooldownTick(): void {
     }, [waiting]);
 }
 
-/** 從狀態列跳來時捲到本區塊並聚焦（延到微任務：殼層 ScrollRestorer 同一次提交會還原捲動位置） */
-function useFocusOnArrival(): void {
-    useLayoutEffect(() => {
-        let cancelled = false;
-        const run = () => queueMicrotask(() => {
-            if (cancelled || !takeAccountJump(ENV_SECTION_ID) || typeof document === 'undefined') return;
-            const el = document.getElementById(ENV_SECTION_ID);
-            if (!el) return;
-            if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start' });
-            el.focus({ preventScroll: true });
-        });
-        run();
-        const stop = onAccountJump(run);
-        return () => {
-            cancelled = true;
-            stop();
-        };
-    }, []);
-}
-
 function envTone(env: EsunEnvironment): Tone {
     return env === 'PRODUCTION' ? 'bad' : 'accent';
 }
@@ -107,14 +86,16 @@ function envTone(env: EsunEnvironment): Tone {
 export function EnvSwitchSection() {
     useSwitchSources();
     useCooldownTick();
-    useFocusOnArrival();
+    useSectionJump(ENV_SECTION_ID);
     const esun = useEsunEnvironment();
     const info = useServerInfo();
     const switching = useEsunEnvSwitching();
     const [target, setTarget] = useState<EsunEnvironment | null>(null);
-    const health = esunTradeService.getBridgeHealth();
+    // 連線已停止時 service 仍保留最後一次的 health：不能據以顯示環境或開放切換
+    const stopped = useEsunLink().issue === 'stopped';
+    const health = stopped ? null : esunTradeService.getBridgeHealth();
     const sinopac = info?.simulation;
-    const blocks = TARGETS.map(t => esunSwitchBlock(t));
+    const blocks = TARGETS.map(t => esunSwitchBlock(t, stopped ? 'down' : undefined));
     const shared = blocks.find(b => b !== null && !OPTION_BLOCKS.includes(b)) ?? null;
     const sharedTarget = TARGETS[blocks.indexOf(shared)] ?? 'SIMULATION';
 

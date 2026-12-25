@@ -5,6 +5,10 @@
 
 import { navigate } from './hash-router';
 
+/** 帳戶 › 連線的錨點：交易環境、玉山重新連線 */
+export const ENV_SECTION_ID = 'account-env-switch';
+export const ESUN_RECONNECT_SECTION_ID = 'account-esun-reconnect';
+
 let pending: string | null = null;
 const listeners = new Set<() => void>();
 
