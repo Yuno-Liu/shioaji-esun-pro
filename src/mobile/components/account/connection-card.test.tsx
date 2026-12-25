@@ -53,10 +53,13 @@ afterEach(async () => {
 describe('帳戶 › 連線：玉山連線已停止', () => {
     const byId = (id: string) => view!.root.findAll(n => n.props['data-testid'] === id && typeof n.type === 'string');
 
-    it('開啟頁面就查一次：已停止時說明並可開啟「怎麼恢復」，不顯示最後一次的「已登入」', async () => {
+    it('開啟頁面只看到一次還不說停止；按「重新檢查玉山」就說明並可開啟「怎麼恢復」，不顯示最後一次的「已登入」', async () => {
         m.health = { configured: true, loggedIn: true, environment: 'PRODUCTION', wsConnected: true };
         vi.stubGlobal('fetch', async () => ({ ok: true }));
         await render();
+        expect(byId('conn-esun-issue')).toHaveLength(0);
+        const recheck = view!.root.findAll(n => n.type === 'button' && textOf(n) === '重新檢查玉山')[0]!;
+        await act(async () => { recheck.props.onClick(); });
         expect(textOf(byId('conn-esun-issue')[0]!)).toContain('玉山連線已停止');
         expect(byId('conn-esun')).toHaveLength(0);
         await act(async () => { byId('conn-esun-help')[0]!.props.onClick(); });

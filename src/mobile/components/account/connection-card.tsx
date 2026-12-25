@@ -45,17 +45,18 @@ function useEsunHealth(): { health: EsunBridgeHealth | null; recheck: () => void
         return () => { mounted.current = false; };
     }, []);
     useEffect(() => esunTradeService.subscribe(force), []);
-    const recheck = useCallback(() => {
+    const check = useCallback((manual: boolean) => {
         setChecking(true);
         setLastCheck(Date.now());
-        void checkEsunLink(true).finally(() => {
+        void checkEsunLink(manual).finally(() => {
             if (!mounted.current) return;
             setChecking(false);
             force();
         });
     }, []);
-    // 開啟頁面時讀一次（lib/esun-link.ts：esunTradeService 既有的 health 取得方式，並判斷是否已停止）
-    useEffect(() => { recheck(); }, [recheck]);
+    const recheck = useCallback(() => check(true), [check]);
+    // 開啟頁面時讀一次；不是使用者按的，新的問題仍要連續看到兩次才顯示（lib/esun-link.ts：esunTradeService 既有的 health 取得方式，並判斷是否已停止）
+    useEffect(() => { check(false); }, [check]);
     const now = useNow(RECHECK_COOLDOWN_MS);
     return { health: esunTradeService.getBridgeHealth(), recheck, checking, canRecheck: !checking && now - lastCheck >= RECHECK_COOLDOWN_MS };
 }

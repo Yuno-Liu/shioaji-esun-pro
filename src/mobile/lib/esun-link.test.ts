@@ -133,6 +133,13 @@ describe('unreachable bridge', () => {
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('a device that never used E.SUN is not told that it stopped, even from the account page', async () => {
+        m.known = null;
+        await checkEsunLink(true);
+        expect(getEsunLink().issue).toBeNull();
+        expect(m.probe).not.toHaveBeenCalled();
+    });
+
     it('is not blamed when the web server itself does not answer', async () => {
         healthz = async () => ({ ok: false });
         await checkEsunLink(true);

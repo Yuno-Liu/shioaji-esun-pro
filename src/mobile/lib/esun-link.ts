@@ -206,7 +206,8 @@ export function checkEsunLink(manual = false): Promise<void> {
         try {
             const health = await esunTradeService.refreshHealth(PROBE_TIMEOUT_MS).catch(() => null);
             if (health?.environment === 'PRODUCTION' && health.loggedIn && !health.sessionExpired) rememberEsunEnv('PRODUCTION');
-            const verdict = health ? classifyEsunHealth(health) : await whyUnreachable();
+            // 沒連上過玉山的裝置（帳戶頁仍會讀一次 health）：讀不到只代表沒有部署，不再追問、不提醒
+            const verdict = health ? classifyEsunHealth(health) : esunUsedHere() ? await whyUnreachable() : undefined;
             conclude(verdict, manual);
         } finally {
             busy = null;
