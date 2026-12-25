@@ -6,6 +6,8 @@
 //   · 切換至正式：必須滑動確認（SlideToConfirm），面板顯示真實下單警示；
 //   · 切換至模擬：按鈕確認（不會動用真實資金，風險降低的方向；仍須「點選項 → 面板內按確定」兩步，不會單擊直接切換）。
 //   面板開啟時重新讀一次 bridge health（停止的 bridge 不會被舊的 health 誤判為已連線）；切換中不可關閉。
+// - 確定失敗後同一選項等候一段時間才能再試（每秒更新剩餘秒數；沒有等候時不計時），缺少憑證檔時選項列與重新開啟的面板會說明。
+//   倒數文字不放在 live region（role=status／alert）內，避免螢幕報讀每秒朗讀。
 // - 擋下條件與送出見 lib/esun-env-switch.ts（面板顯示原因；滑動／按下確定的當下再判斷一次）。不送任何委託（S1）。
 
 import { Check, TriangleAlert } from 'lucide-react';
@@ -21,6 +23,8 @@ import {
     ESUN_PRODUCTION_WARNING,
     esunSwitchBlock,
     esunSwitchBlockText,
+    esunSwitchCooldownSec,
+    esunSwitchFailure,
     runEsunEnvSwitch,
     subscribeEsunSwitchSources,
     useEsunEnvSwitching,
@@ -46,7 +50,7 @@ export const ENV_SECTION_ID = 'account-env-switch';
 
 const TARGETS: readonly EsunEnvironment[] = ['SIMULATION', 'PRODUCTION'];
 /** 與單一選項有關的原因（顯示在該選項列）；其餘是共同原因（顯示在選項下方） */
-const OPTION_BLOCKS: readonly EsunSwitchBlock[] = ['current', 'unavailable'];
+const OPTION_BLOCKS: readonly EsunSwitchBlock[] = ['current', 'unavailable', 'cooldown'];
 
 /** 擋下條件的所有來源改變時重繪 */
 function useSwitchSources(): void {
@@ -63,6 +67,17 @@ function useSwitchSources(): void {
         return () => stops.forEach(stop => stop());
     }, []);
     useEsunReconnectState();
+}
+
+/** 失敗後的等候時間：每秒重繪（剩餘秒數、時間到自動可用）；沒有選項在等候時不計時 */
+function useCooldownTick(): void {
+    const [, tick] = useReducer((n: number) => n + 1, 0);
+    const waiting = TARGETS.some(t => esunSwitchCooldownSec(t) > 0);
+    useEffect(() => {
+        if (!waiting) return undefined;
+        const id = setInterval(tick, 1_000);
+        return () => clearInterval(id);
+    }, [waiting]);
 }
 
 /** 從狀態列跳來時捲到本區塊並聚焦（延到微任務：殼層 ScrollRestorer 同一次提交會還原捲動位置） */
@@ -91,6 +106,7 @@ function envTone(env: EsunEnvironment): Tone {
 
 export function EnvSwitchSection() {
     useSwitchSources();
+    useCooldownTick();
     useFocusOnArrival();
     const esun = useEsunEnvironment();
     const info = useServerInfo();
@@ -126,6 +142,7 @@ export function EnvSwitchSection() {
                     const profile = esun.configProfiles[t];
                     // 目前環境（擋下原因優先於 'current' 時仍要標示）
                     const active = block === 'current' || (!!health && esun.environmentKnown && esun.environment === t);
+                    const missingCert = active ? null : esunSwitchFailure(t)?.missingCertFile ?? null;
                     return (
                         <button
                             key={t}
@@ -149,6 +166,15 @@ export function EnvSwitchSection() {
                                         <TriangleAlert className={sb.warnIcon} size={14} aria-hidden='true' focusable='false' />
                                         未提供 {profile?.expectedFileName ?? `esun-config.${t.toLowerCase()}.ini`}（不可選）
                                     </span>
+                                )}
+                                {missingCert && (
+                                    <span className={sb.accountWarn} data-testid='env-option-missing-cert'>
+                                        <TriangleAlert className={sb.warnIcon} size={14} aria-hidden='true' focusable='false' />
+                                        上次沒有切換成功：缺少憑證檔 {missingCert}
+                                    </span>
+                                )}
+                                {block === 'cooldown' && (
+                                    <span className={sb.accountSub} data-testid='env-option-cooldown'>{esunSwitchBlockText(block, t)}</span>
                                 )}
                             </span>
                             <span className={routeStyles.envPill[t === 'PRODUCTION' ? 'production' : 'simulation']}>{t === 'PRODUCTION' ? '正式' : '模擬'}</span>
@@ -201,16 +227,28 @@ function EnvSwitchSheet({ target, onClose }: { target: EsunEnvironment | null; o
     }, [open, t]);
 
     const block = esunSwitchBlock(t, probe);
+    // 別的裝置已切換到這個環境：剛才的失敗說明（含「玉山仍在…」）已過時，之後再切走也不重新顯示
+    const reached = block === 'current';
+    useEffect(() => {
+        if (reached) setError(null);
+    }, [reached]);
     // 只有等待 bridge 回應時不可關閉；回應逾時後的結果確認（checking）由殼層橫幅顯示，面板可以關閉
     const phase = useTradingActivity().envSwitch?.phase ?? null;
     const running = phase === 'switching';
     const checking = phase === 'checking';
     const reason = block && block !== 'running' ? esunSwitchBlockText(block, t) : null;
+    // 之前那次缺少憑證檔的說明（重新開啟面板時）；這次的錯誤或進行中的切換優先
+    const prior = error === null && phase === null ? esunSwitchFailure(t)?.note ?? null : null;
     const prod = t === 'PRODUCTION';
     const file = esunTradeService.getConfigProfiles()[t]?.fileName;
 
     const confirm = async () => {
         if (busy.current) return;
+        // 重繪前的連續按下：等候時間內不送出，保留面板上的失敗說明
+        if (esunSwitchBlock(t, probe) === 'cooldown') {
+            setResetKey(k => k + 1);
+            return;
+        }
         busy.current = true;
         setError(null);
         try {
@@ -251,19 +289,24 @@ function EnvSwitchSheet({ target, onClose }: { target: EsunEnvironment | null; o
                     bridge 沒有及時回應，正在確認是否已切換；可以關閉這個面板，結果會另外通知。
                 </InlineNote>
             )}
-            {error && <InlineNote tone='danger' role='alert' testId='env-switch-error'>{error}</InlineNote>}
+            {error && !reached && <InlineNote tone='danger' role='alert' testId='env-switch-error'>{error}</InlineNote>}
+            {prior && <InlineNote tone='warn' role='note' testId='env-switch-prior'>{prior}</InlineNote>}
             <SheetFooter>
                 <div className={sb.sheetActions}>
                     {prod ? (
-                        <SlideToConfirm
-                            label='滑動切換至正式環境'
-                            tone='danger'
-                            testId='env-switch-slide'
-                            disabled={block !== null}
-                            disabledReason={reason}
-                            resetKey={resetKey}
-                            onConfirm={() => { void confirm(); }}
-                        />
+                        <>
+                            {/* disabledReason 在 role=status 內：等候時給固定文字，倒數另外放在下面 */}
+                            <SlideToConfirm
+                                label='滑動切換至正式環境'
+                                tone='danger'
+                                testId='env-switch-slide'
+                                disabled={block !== null}
+                                disabledReason={block === 'cooldown' ? '等候時間內不能滑動切換。' : reason}
+                                resetKey={resetKey}
+                                onConfirm={() => { void confirm(); }}
+                            />
+                            {block === 'cooldown' && <p className={sb.note} data-testid='env-switch-reason'>{reason}</p>}
+                        </>
                     ) : (
                         <>
                             <button
