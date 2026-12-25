@@ -227,6 +227,11 @@ function EnvSwitchSheet({ target, onClose }: { target: EsunEnvironment | null; o
     }, [open, t]);
 
     const block = esunSwitchBlock(t, probe);
+    // 別的裝置已切換到這個環境：剛才的失敗說明（含「玉山仍在…」）已過時，之後再切走也不重新顯示
+    const reached = block === 'current';
+    useEffect(() => {
+        if (reached) setError(null);
+    }, [reached]);
     // 只有等待 bridge 回應時不可關閉；回應逾時後的結果確認（checking）由殼層橫幅顯示，面板可以關閉
     const phase = useTradingActivity().envSwitch?.phase ?? null;
     const running = phase === 'switching';
@@ -284,8 +289,7 @@ function EnvSwitchSheet({ target, onClose }: { target: EsunEnvironment | null; o
                     bridge 沒有及時回應，正在確認是否已切換；可以關閉這個面板，結果會另外通知。
                 </InlineNote>
             )}
-            {/* 別的裝置已切換到這個環境：剛才的失敗說明（含「玉山仍在…」）已過時 */}
-            {error && block !== 'current' && <InlineNote tone='danger' role='alert' testId='env-switch-error'>{error}</InlineNote>}
+            {error && !reached && <InlineNote tone='danger' role='alert' testId='env-switch-error'>{error}</InlineNote>}
             {prior && <InlineNote tone='warn' role='note' testId='env-switch-prior'>{prior}</InlineNote>}
             <SheetFooter>
                 <div className={sb.sheetActions}>

@@ -733,6 +733,7 @@ describe('EnvSwitchSection — 失敗原因與等候時間', () => {
         expect(find('env-switch-error')).toHaveLength(0); // 「玉山仍在正式環境」已不是事實
         expect(find('env-option-missing-cert')).toHaveLength(0);
         await emitService(() => { m.env = 'PRODUCTION'; });
+        expect(find('env-switch-error')).toHaveLength(0); // 又切走時也不再出現
         expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
     });
 
