@@ -11,3 +11,8 @@ it('帳號列可換行，帳號不裁切、不省略', () => {
     expect(value).not.toMatch(/nowrap|ellipsis|overflow: 'hidden'/);
     expect(value).toMatch(/overflowWrap: 'anywhere'/);
 });
+
+it('就地說明（面板內也用）：沒有空格的長檔名會換行', () => {
+    const note = readFileSync(new URL('../ui/inline-note.css.ts', import.meta.url), 'utf8');
+    expect(/export const content = style\(\{[\s\S]*?\n\}\);/.exec(note.replace(/\r/g, ''))![0]).toMatch(/overflowWrap: 'anywhere'/);
+});

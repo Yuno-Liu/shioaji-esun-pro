@@ -122,12 +122,16 @@ export function esunSwitchFailure(target: EsunEnvironment): EsunSwitchFailure | 
     return failures[target] ?? null;
 }
 
-/** 失敗後還要等幾秒（無條件進位；0＝可以再試）。裝置時間被往回調時不延長等候 */
+/** 失敗後還要等幾秒（無條件進位；0＝可以再試）。裝置時間被往回調時直接結束等候，不會之後再等一次 */
 export function esunSwitchCooldownSec(target: EsunEnvironment, now: number = Date.now()): number {
     const f = esunSwitchFailure(target);
     if (!f) return 0;
     const elapsed = now - f.at;
-    return elapsed >= 0 && elapsed < f.waitMs ? Math.ceil((f.waitMs - elapsed) / 1000) : 0;
+    if (elapsed < 0) {
+        f.waitMs = 0;
+        return 0;
+    }
+    return elapsed < f.waitMs ? Math.ceil((f.waitMs - elapsed) / 1000) : 0;
 }
 
 /** 測試用：清除記住的失敗與等候時間 */

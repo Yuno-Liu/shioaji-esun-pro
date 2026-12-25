@@ -41,6 +41,8 @@ export const content = style({
     flex: '1 1 auto',
     minWidth: 0,
     alignSelf: 'center',
+    // 沒有空格的長字串（檔名、代碼）也要換行，不撐寬面板
+    overflowWrap: 'anywhere',
 });
 
 export const action = style({

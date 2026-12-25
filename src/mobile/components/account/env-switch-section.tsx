@@ -284,7 +284,8 @@ function EnvSwitchSheet({ target, onClose }: { target: EsunEnvironment | null; o
                     bridge 沒有及時回應，正在確認是否已切換；可以關閉這個面板，結果會另外通知。
                 </InlineNote>
             )}
-            {error && <InlineNote tone='danger' role='alert' testId='env-switch-error'>{error}</InlineNote>}
+            {/* 別的裝置已切換到這個環境：剛才的失敗說明（含「玉山仍在…」）已過時 */}
+            {error && block !== 'current' && <InlineNote tone='danger' role='alert' testId='env-switch-error'>{error}</InlineNote>}
             {prior && <InlineNote tone='warn' role='note' testId='env-switch-prior'>{prior}</InlineNote>}
             <SheetFooter>
                 <div className={sb.sheetActions}>

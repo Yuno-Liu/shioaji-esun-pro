@@ -706,6 +706,15 @@ describe('EnvSwitchSection — 失敗原因與等候時間', () => {
         expect(failures()).toHaveLength(1);
     });
 
+    it('a clock set back ends the waiting time for good', async () => {
+        await failToSimulation();
+        const failedAt = Date.now();
+        vi.setSystemTime(failedAt - 60_000);
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
+        vi.setSystemTime(failedAt + 1_000);
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
+    });
+
     it('success clears the remembered reason and the waiting time', async () => {
         await failToSimulation();
         await advance(30_000);
@@ -719,7 +728,9 @@ describe('EnvSwitchSection — 失敗原因與等候時間', () => {
 
     it('a switch made elsewhere to that environment also clears it', async () => {
         await failToSimulation();
+        expect(find('env-switch-error')).toHaveLength(1);
         await emitService(() => { m.env = 'SIMULATION'; });
+        expect(find('env-switch-error')).toHaveLength(0); // 「玉山仍在正式環境」已不是事實
         expect(find('env-option-missing-cert')).toHaveLength(0);
         await emitService(() => { m.env = 'PRODUCTION'; });
         expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
