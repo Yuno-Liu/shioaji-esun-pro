@@ -95,7 +95,7 @@ vi.mock('../slide-to-confirm', async (importOriginal) => {
 
 import { tradingLimitsKey } from '../../hooks/use-trading-limits';
 import { setBatchExit } from '../../lib/batch-exit-auth';
-import { runEsunEnvSwitch } from '../../lib/esun-env-switch';
+import { esunSwitchBlock, resetEsunSwitchFailuresForTest, runEsunEnvSwitch } from '../../lib/esun-env-switch';
 import { resetEsunReconnectForTest } from '../../lib/esun-reconnect';
 import { closeOrderAction, closeTicket, getMobileUi, openOrderAction, openTicket, resetMobileUiForTest } from '../../lib/mobile-store';
 import { beginOrderDispatch, envSwitchBlocks, getEnvSwitch, resetTradingActivityForTest } from '../../lib/trading-activity';
@@ -127,6 +127,7 @@ beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     resetTradingActivityForTest();
     m.slideDisabled = [];
+    resetEsunSwitchFailuresForTest();
     resetEsunReconnectForTest();
     resetMobileUiForTest();
     setBatchExit(false);
@@ -605,5 +606,217 @@ describe('EnvSwitchSection — round 4', () => {
         m.trading.queries.orders = { needsReconcile: true, reasons: ['disconnect', 'snapshot-boundary'], error: `${DOWN}；玉山 bridge 未能重讀委託` };
         await emitService();
         expect(text(one('env-switch-block'))).toContain('待對帳');
+    });
+});
+
+describe('EnvSwitchSection — 失敗原因與等候時間', () => {
+    const CERT = '玉山環境切換失敗：玉山設定不完整：找不到憑證檔案：cert.p12';
+    const CERT_TEXT = '模擬環境缺少憑證檔（找不到 cert.p12），沒有切換，玉山仍在正式環境。'
+        + '請在電腦上把檔案放到 esun-config.simulation.ini 的 [Cert] Path 指定的位置，再試一次。';
+    const fail = (error: string) => m.switchEnvironment.mockImplementation(async () => ({ ok: false, environment: m.env, entry: 'e', bridgeUpdated: false, error }));
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const failures = () => m.notify.mock.calls.filter(([n]) => n.title === '環境切換失敗');
+    async function failToSimulation(error = CERT) {
+        fail(error);
+        await mount();
+        await click('env-option-simulation');
+        await click('env-switch-confirm');
+    }
+    /** 倒數文字的所有祖先都不是 live region */
+    function expectQuiet(id: string) {
+        const nodes = find(id);
+        expect(nodes.length).toBeGreaterThan(0);
+        for (let n: ReactTestInstance | null = nodes[0]!; n; n = n.parent) {
+            expect(['status', 'alert', 'timer']).not.toContain(n.props.role);
+            expect(n.props['aria-live']).toBeUndefined();
+        }
+    }
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        m.env = 'PRODUCTION';
+        m.health = { ...HEALTH, environment: 'PRODUCTION' };
+    });
+
+    it('nine quick presses send one request, one notification; the message stays and the button counts down', async () => {
+        fail(CERT);
+        await mount();
+        await click('env-option-simulation');
+        const press = one('env-switch-confirm').props.onClick as () => void; // 重繪前的舊 handler，連按都用它
+        for (let i = 0; i < 9; i++) await act(async () => { press(); });
+        expect(m.switchEnvironment).toHaveBeenCalledTimes(1);
+        expect(m.notify.mock.calls).toEqual([[{ kind: 'err', title: '環境切換失敗', body: CERT_TEXT }]]);
+        expect(text(one('env-switch-error'))).toBe(CERT_TEXT);
+        expect(find('env-switch-prior')).toHaveLength(0); // 同一則說明不重複
+        expect(one('env-switch-confirm').props.disabled).toBe(true);
+        expect(text(one('env-switch-reason'))).toBe('剛才沒有切換成功，30 秒後可以再試。');
+        expect(text(one('env-option-simulation'))).toContain('上次沒有切換成功：缺少憑證檔 cert.p12');
+        expect(find('env-switch-block')).toHaveLength(0); // 只屬於這個選項
+        await advance(5_000);
+        expect(text(one('env-switch-reason'))).toBe('剛才沒有切換成功，25 秒後可以再試。');
+        expect(text(one('env-option-cooldown'))).toContain('25 秒');
+        expect(text(one('env-switch-error'))).toBe(CERT_TEXT);
+        expectQuiet('env-switch-reason');
+        expectQuiet('env-option-cooldown');
+        expectNoOrders();
+    });
+
+    it('the waiting time ends by itself and is not prolonged by blocked presses; the next press sends again', async () => {
+        await failToSimulation();
+        await advance(29_000);
+        expect(one('env-switch-confirm').props.disabled).toBe(true);
+        expect(await runEsunEnvSwitch('SIMULATION', 'ok')).toBeNull(); // 直接呼叫也不送
+        await click('env-switch-confirm');
+        expect(m.switchEnvironment).toHaveBeenCalledTimes(1);
+        expect(failures()).toHaveLength(1);
+        await advance(1_000);
+        expect(one('env-switch-confirm').props.disabled).toBe(false);
+        expect(find('env-switch-reason')).toHaveLength(0);
+        expect(find('env-option-cooldown')).toHaveLength(0);
+        expect(one('env-option-simulation').props.disabled).toBe(false);
+        await click('env-switch-confirm');
+        expect(m.switchEnvironment).toHaveBeenCalledTimes(2);
+        expect(failures()).toHaveLength(2);
+        expect(text(one('env-switch-reason'))).toContain('30 秒');
+    });
+
+    it('closing and reopening the sheet, or leaving the page, does not get round it; later the sheet shows the remembered reason', async () => {
+        await failToSimulation();
+        await click('env-switch-cancel');
+        expect(one('env-option-simulation').props.disabled).toBe(true);
+        await click('env-option-simulation');
+        expect(sheet().props.open).toBe(false);
+        await act(async () => view!.unmount());
+        expect(vi.getTimerCount()).toBe(0);
+        await advance(10_000);
+        await mount();
+        expect(one('env-option-simulation').props.disabled).toBe(true);
+        expect(text(one('env-option-simulation'))).toContain('20 秒後可以再試');
+        await advance(20_000);
+        expect(one('env-option-simulation').props.disabled).toBe(false);
+        expect(vi.getTimerCount()).toBe(0); // 沒有等候時不計時
+        expect(text(one('env-option-simulation'))).toContain('上次沒有切換成功：缺少憑證檔 cert.p12');
+        await click('env-option-simulation');
+        expect(sheet().props.open).toBe(true);
+        const prior = one('env-switch-prior');
+        expect(text(prior)).toBe('上次沒有切換成功：模擬環境缺少憑證檔（找不到 cert.p12）。請在電腦上把檔案放到 esun-config.simulation.ini 的 [Cert] Path 指定的位置，再試一次。');
+        expect(prior.props.role).toBe('note');
+        expect(find('env-switch-error')).toHaveLength(0);
+        expect(one('env-switch-confirm').props.disabled).toBe(false);
+        expect(failures()).toHaveLength(1);
+    });
+
+    it('success clears the remembered reason and the waiting time', async () => {
+        await failToSimulation();
+        await advance(30_000);
+        // 目前環境的狀態還沒更新（m.env 不變）：清除靠的是切換成功本身
+        m.switchEnvironment.mockImplementation(async (t: Env) => ({ ok: true, environment: t, entry: 'e', bridgeUpdated: true }));
+        await click('env-switch-confirm');
+        expect(sheet().props.open).toBe(false);
+        expect(find('env-option-missing-cert')).toHaveLength(0);
+        expect(one('env-option-simulation').props.disabled).toBe(false);
+    });
+
+    it('a switch made elsewhere to that environment also clears it', async () => {
+        await failToSimulation();
+        await emitService(() => { m.env = 'SIMULATION'; });
+        expect(find('env-option-missing-cert')).toHaveLength(0);
+        await emitService(() => { m.env = 'PRODUCTION'; });
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
+    });
+
+    it('switching away from that environment clears it too (the page was not open when it was reached elsewhere)', async () => {
+        fail(CERT);
+        await runEsunEnvSwitch('SIMULATION', 'ok');
+        m.env = 'SIMULATION'; // 在別的裝置切到模擬，手機沒有開著這一頁
+        m.switchEnvironment.mockImplementation(async (t: Env) => { m.env = t; return { ok: true, environment: t, entry: 'e', bridgeUpdated: true }; });
+        await runEsunEnvSwitch('PRODUCTION', 'ok');
+        await mount();
+        expect(find('env-option-missing-cert')).toHaveLength(0);
+        expect(one('env-option-simulation').props.disabled).toBe(false);
+    });
+
+    it('a failed switch to simulation does not block production', async () => {
+        await failToSimulation();
+        m.known = false; // 目前環境不明：兩個選項都可選
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBe('cooldown');
+        expect(esunSwitchBlock('PRODUCTION', 'ok')).toBeNull();
+        await emitService();
+        expect(one('env-option-simulation').props.disabled).toBe(true);
+        expect(one('env-option-production').props.disabled).toBe(false);
+        m.switchEnvironment.mockImplementation(async (t: Env) => ({ ok: true, environment: t, entry: 'e', bridgeUpdated: true }));
+        expect(await runEsunEnvSwitch('PRODUCTION', 'ok')).toEqual({ outcome: 'switched' });
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBe('cooldown'); // 另一個目標成功不清掉
+    });
+
+    it('present-state reasons come before the waiting time', async () => {
+        await failToSimulation();
+        m.health = { ...HEALTH, loginLocked: true };
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBe('locked');
+        expect(esunSwitchBlock('SIMULATION', 'checking')).toBe('checking');
+        m.health = null;
+        expect(esunSwitchBlock('SIMULATION')).toBe('no-bridge');
+    });
+
+    it('production: own file name, several problems, the slide waits; its live region never carries the seconds', async () => {
+        m.env = 'SIMULATION';
+        m.health = { ...HEALTH };
+        fail('玉山設定不完整：設定檔缺少 [Api] Key；找不到憑證檔案：prod.p12；未設定 ESUN_CERT_PASSWORD（憑證密碼）');
+        await mount();
+        await click('env-option-production');
+        await act(async () => { slide()!.props.onConfirm(); });
+        expect(text(one('env-switch-error'))).toBe('正式環境缺少憑證檔（找不到 prod.p12），沒有切換，玉山仍在模擬環境。'
+            + '請在電腦上把檔案放到 esun-config.production.ini 的 [Cert] Path 指定的位置。'
+            + '設定還有其他問題：設定檔缺少 [Api] Key；未設定 ESUN_CERT_PASSWORD（憑證密碼）。都處理好後再試一次。');
+        expect(slide()!.props.disabled).toBe(true);
+        const announced = slide()!.props.disabledReason;
+        expect(announced).not.toMatch(/\d/);
+        expect(text(one('env-switch-reason'))).toContain('30 秒後可以再試');
+        expectQuiet('env-switch-reason');
+        await advance(12_000);
+        expect(slide()!.props.disabledReason).toBe(announced);
+        expect(text(one('env-switch-reason'))).toContain('18 秒後可以再試');
+        await advance(18_000);
+        expect(slide()!.props.disabled).toBe(false);
+        expect(one('env-switch-slide').props['data-done']).toBe('false'); // 可以再滑一次
+        await act(async () => { slide()!.props.onConfirm(); });
+        expect(m.switchEnvironment).toHaveBeenCalledTimes(2);
+    });
+
+    it('current environment unknown → 維持原本的環境', async () => {
+        m.known = false;
+        await failToSimulation();
+        expect(text(one('env-switch-error'))).toContain('沒有切換，維持原本的環境。');
+    });
+
+    it('another failure keeps the bridge text, waits 10 s and leaves no missing-file line', async () => {
+        const LOGIN = '玉山環境切換失敗：切換至 SIMULATION 失敗（登入未成功，維持原環境）：密碼錯誤';
+        await failToSimulation(LOGIN);
+        expect(m.notify).toHaveBeenCalledExactlyOnceWith({ kind: 'err', title: '環境切換失敗', body: LOGIN });
+        expect(text(one('env-switch-error'))).toBe(LOGIN);
+        expect(find('env-option-missing-cert')).toHaveLength(0);
+        expect(text(one('env-switch-reason'))).toContain('10 秒');
+        await advance(10_000);
+        expect(one('env-switch-confirm').props.disabled).toBe(false);
+    });
+
+    it('an unknown outcome starts no waiting time', async () => {
+        fail('玉山環境切換失敗：玉山下單服務 (esun-bridge) 回應逾時（30 秒）');
+        await mount();
+        await click('env-option-simulation');
+        await click('env-switch-confirm');
+        m.refreshHealth.mockResolvedValue(null);
+        await advance(60_000);
+        expect(m.notify.mock.calls.at(-1)![0].title).toBe('環境切換結果未知');
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
+        expect(one('env-switch-confirm').props.disabled).toBe(false);
+    });
+
+    it('a press blocked by another reason starts no waiting time', async () => {
+        m.pendingConfirm = { code: '2330' };
+        expect(await runEsunEnvSwitch('SIMULATION', 'ok')).toBeNull();
+        m.pendingConfirm = null;
+        expect(esunSwitchBlock('SIMULATION', 'ok')).toBeNull();
+        expect(m.switchEnvironment).not.toHaveBeenCalled();
     });
 });

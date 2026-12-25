@@ -14,7 +14,9 @@
 //   確認期間閘門不放開、面板不可關閉。bridge 明確回錯誤（409 委託處理中、設定檔不存在、登入失敗…）時只再讀一次 health 核對。
 // - 擋下條件（esunSwitchBlock，依優先順序）：切換進行中、重新連線進行中、bridge 未連線／停止／狀態異常／登入熔斷鎖定、
 //   目標設定檔不存在、已是目前環境、下單面板／委託操作面板開啟、委託確認進行中、多選出清進行中、新單／平倉送出中、
-//   刪改單送出中。面板開啟時顯示，按下確認（滑動／按鈕）的當下 runEsunEnvSwitch 再以同一函式判斷一次。
+//   刪改單送出中、剛切換失敗的等候時間（cooldown）。面板開啟時顯示，按下確認（滑動／按鈕）的當下 runEsunEnvSwitch 再以同一函式判斷一次。
+// - 確定失敗後依目標記住原因並等候一段時間（模組層：關閉面板或離開頁面仍有效；另一個目標不受影響）：
+//   設定不完整 30 秒、其他失敗 10 秒。結果未知、被擋下沒有送出的按下都不開始也不延長等候。
 
 import { invalidateAllQueries } from '../../hooks/use-query';
 import { esunTradeService, type EsunBridgeHealth, type EsunEnvironment, type EsunSwitchResult } from '../../lib/esun';
@@ -56,7 +58,83 @@ export type EsunSwitchBlock =
     | 'mutation'
     | 'remote-switch'
     | 'reconcile'
-    | 'esun-stream-down';
+    | 'esun-stream-down'
+    | 'cooldown';
+
+/** 確定失敗後同一目標要等多久才能再送：bridge 說設定不完整（要先改檔案）／其他失敗 */
+export const ESUN_SWITCH_CONFIG_WAIT_MS = 30_000;
+export const ESUN_SWITCH_FAILED_WAIT_MS = 10_000;
+
+/** bridge「設定不完整」的開頭（server/esun_trade_server.py；前面可能有 lib/esun/service.ts 加的「玉山環境切換失敗：」） */
+const CONFIG_INCOMPLETE = /^(?:玉山環境切換失敗：)?玉山設定不完整：/;
+const CERT_NOT_FOUND = '找不到憑證檔案：';
+
+export interface EsunMissingCert {
+    /** bridge 回報找不到的檔名 */
+    file: string;
+    /** 同一次回報的其他設定問題（原文） */
+    others: string[];
+}
+
+/** 從 bridge 的錯誤文字取出「缺少憑證檔」；不是這個原因時回 null（只看 bridge 的文字，不推測原因） */
+export function parseMissingCert(error: string): EsunMissingCert | null {
+    const head = CONFIG_INCOMPLETE.exec(error);
+    if (!head) return null;
+    const problems = error.slice(head[0].length).split('；').map(p => p.trim()).filter(Boolean);
+    const at = problems.findIndex(p => p.startsWith(CERT_NOT_FOUND) && p.length > CERT_NOT_FOUND.length);
+    if (at < 0) return null;
+    return { file: problems[at]!.slice(CERT_NOT_FOUND.length), others: problems.filter((_, i) => i !== at) };
+}
+
+function missingCertAdvice(cert: EsunMissingCert, configFile: string): string {
+    const place = `請在電腦上把檔案放到 ${configFile} 的 [Cert] Path 指定的位置`;
+    return cert.others.length ? `${place}。設定還有其他問題：${cert.others.join('；')}。都處理好後再試一次。` : `${place}，再試一次。`;
+}
+
+/**
+ * 確定失敗的說明：缺少憑證檔時改成直接的說明，其他失敗保留原文。
+ * current：切換後仍在使用的環境，不確定時為 null；configFile：目標環境的設定檔名。
+ */
+export function esunSwitchFailureText(error: string, target: EsunEnvironment, current: EsunEnvironment | null, configFile: string): string {
+    const cert = parseMissingCert(error);
+    if (!cert) return error;
+    const still = current !== null && current !== target ? `玉山仍在${ESUN_ENV_LABEL[current]}` : '維持原本的環境';
+    return `${ESUN_ENV_LABEL[target]}缺少憑證檔（找不到 ${cert.file}），沒有切換，${still}。${missingCertAdvice(cert, configFile)}`;
+}
+
+export interface EsunSwitchFailure {
+    /** 確定失敗的時間（epoch ms） */
+    at: number;
+    waitMs: number;
+    /** 缺少憑證檔時的檔名；其他失敗為 null */
+    missingCertFile: string | null;
+    /** 缺少憑證檔時，重新開啟面板顯示的說明（不寫目前環境：之後可能已改變） */
+    note: string | null;
+}
+
+/** 各目標最近一次確定失敗；切換成功（含其他裝置切換到該環境）後清除 */
+const failures: Partial<Record<EsunEnvironment, EsunSwitchFailure>> = {};
+
+/** target 最近一次確定失敗；目前已在 target 時，之前的失敗已過時，順便清除 */
+export function esunSwitchFailure(target: EsunEnvironment): EsunSwitchFailure | null {
+    const snap = esunTradeService.getSnapshot();
+    if (snap.environmentKnown && snap.environment === target) delete failures[target];
+    return failures[target] ?? null;
+}
+
+/** 失敗後還要等幾秒（無條件進位；0＝可以再試）。裝置時間被往回調時不延長等候 */
+export function esunSwitchCooldownSec(target: EsunEnvironment, now: number = Date.now()): number {
+    const f = esunSwitchFailure(target);
+    if (!f) return 0;
+    const elapsed = now - f.at;
+    return elapsed >= 0 && elapsed < f.waitMs ? Math.ceil((f.waitMs - elapsed) / 1000) : 0;
+}
+
+/** 測試用：清除記住的失敗與等候時間 */
+export function resetEsunSwitchFailuresForTest(): void {
+    delete failures.SIMULATION;
+    delete failures.PRODUCTION;
+}
 
 export function getEsunEnvSwitching(): EsunEnvironment | null {
     return getEnvSwitch()?.target ?? null;
@@ -97,7 +175,14 @@ export function esunSwitchBlock(target: EsunEnvironment, probe?: BridgeProbe, no
     if (tradeMutationInFlight(now)) return 'mutation';
     const reconcile = esunReconcileBlock();
     if (reconcile) return reconcile;
+    if (esunSwitchCooldownSec(target, now) > 0) return 'cooldown';
     return null;
+}
+
+/** 目標環境的設定檔名（bridge 沒有回報時用預設檔名） */
+export function esunConfigFileName(target: EsunEnvironment): string {
+    const profile = esunTradeService.getConfigProfiles()[target];
+    return profile?.fileName || profile?.expectedFileName || `esun-config.${target.toLowerCase()}.ini`;
 }
 
 /** bridge 的 /esun/health envSwitchInProgress（另一個裝置或分頁正在切換；舊版 bridge 沒有這個欄位＝false） */
@@ -163,6 +248,7 @@ export function esunSwitchBlockText(block: EsunSwitchBlock, target: EsunEnvironm
         case 'esun-stream-down': return '玉山回報串流中斷，恢復連線（或按『重新檢查玉山』）後才能切換。';
         case 'remote-switch': return '另一個裝置或分頁正在切換玉山環境，請等它完成。';
         case 'reconcile': return '玉山委託或持倉有待對帳的項目，請先到委託頁按「更新」核對完成再切換環境（切換後就讀不到原環境的帳戶）。';
+        case 'cooldown': return `剛才沒有切換成功，${Math.max(1, esunSwitchCooldownSec(target))} 秒後可以再試。`;
     }
 }
 
@@ -202,6 +288,7 @@ async function verifySwitch(target: EsunEnvironment, delays: readonly number[], 
 
 /** 成功之後（同桌面）：每一步各自包住，丟錯也不會把成功回報成失敗 */
 function afterSwitch(target: EsunEnvironment, activeConfigFile: string | null | undefined, confirmedByHealth: boolean): void {
+    delete failures[target];
     try { invalidateAllQueries(); } catch { /* 查詢失效失敗不影響切換結果 */ }
     try { void Promise.resolve(refreshTradingStateForModeChange()).catch(() => undefined); } catch { /* 同上 */ }
     try {
@@ -215,7 +302,8 @@ function afterSwitch(target: EsunEnvironment, activeConfigFile: string | null | 
 }
 
 /**
- * 使用者在確認面板滑動（正式）或按下確定（模擬）後呼叫。當下再判斷一次擋下條件：被擋下時不送出、回 null（並通知原因）。
+ * 使用者在確認面板滑動（正式）或按下確定（模擬）後呼叫。當下再判斷一次擋下條件：被擋下時不送出、回 null（並通知原因；
+ * 切換進行中與失敗後的等候時間不另外通知，每次失敗只有一則通知）。
  * 結果以 notify 通知並回傳：switched／failed（環境不變）／unknown（請使用者到帳戶 › 連線確認）。同一時間只送一個。
  * delays：結果不明時重讀 health 的排程（測試可注入）。
  */
@@ -226,10 +314,12 @@ export async function runEsunEnvSwitch(
 ): Promise<EsunEnvSwitchResult | null> {
     const block = esunSwitchBlock(target, probe);
     if (block !== null) {
-        if (block !== 'running') notify({ kind: 'err', title: '環境切換未送出', body: esunSwitchBlockText(block, target) });
+        if (block !== 'running' && block !== 'cooldown') notify({ kind: 'err', title: '環境切換未送出', body: esunSwitchBlockText(block, target) });
         return null;
     }
     const label = ESUN_ENV_LABEL[target];
+    // 要離開目前環境：先清掉「上次沒有切換到目前環境」的紀錄（已經在這個環境，那次失敗已過時）
+    esunSwitchFailure(target === 'SIMULATION' ? 'PRODUCTION' : 'SIMULATION');
     setEnvSwitch({ target, phase: 'switching' });
     try {
         let res: EsunSwitchResult | null = null;
@@ -253,10 +343,23 @@ export async function runEsunEnvSwitch(
             return { outcome };
         }
         if (outcome === 'failed') {
-            const body = ambiguous ? `${error}（已由 bridge 狀態確認仍為原環境）` : error;
+            const configFile = esunConfigFileName(target);
+            const cert = parseMissingCert(error);
+            const snap = esunTradeService.getSnapshot();
+            const body = ambiguous
+                ? `${error}（已由 bridge 狀態確認仍為原環境）`
+                : esunSwitchFailureText(error, target, snap.environmentKnown ? snap.environment : null, configFile);
+            failures[target] = {
+                at: Date.now(),
+                waitMs: CONFIG_INCOMPLETE.test(error) ? ESUN_SWITCH_CONFIG_WAIT_MS : ESUN_SWITCH_FAILED_WAIT_MS,
+                missingCertFile: cert?.file ?? null,
+                note: cert ? `上次沒有切換成功：${label}缺少憑證檔（找不到 ${cert.file}）。${missingCertAdvice(cert, configFile)}` : null,
+            };
             try { notify({ kind: 'err', title: '環境切換失敗', body }); } catch { /* ignore */ }
             return { outcome, error: body };
         }
+        // 這次的結果不明：不開始等候，也不再說「上次」是先前的那個原因
+        delete failures[target];
         const unknown = `${error}；無法確認玉山 bridge 是否已切換，請到帳戶 › 連線確認目前環境後再操作`;
         try { notify({ kind: 'err', title: '環境切換結果未知', body: unknown }); } catch { /* ignore */ }
         return { outcome, error: unknown };
