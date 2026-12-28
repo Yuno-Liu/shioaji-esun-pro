@@ -139,6 +139,14 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 
 ## 同步紀錄
 
+### 2026-12-28（上游 6 個提交，Sinotrade #755、#756：美股帳戶餘額分幣別、交割款轉檔時段說明）
+
+- 沒有衝突，也沒有新增 fork 接點。只改桌面的美股帳戶面板（`src/components/us-account-panels.tsx`、`src/lib/us/us-account-api.ts`、`us-account-batch.ts`）；手機版不引用這些檔案。
+- **上游內容**：美股餘額分別查 USD 與 TWD，分幣別顯示、不相加；模擬環境只查 USD；券商轉檔時段的交割款查詢，改說明是系統轉檔中。
+- **手機版**：沒有可移植的項目（手機不提供美股帳戶，2026-12-25 已決定不做）。
+- **部署**：`server/`、`deploy/`、`Dockerfile` 沒有改，只重建 web 映像。
+- **檢查**：`tsc -b` 通過；vitest 全套 16,646 項通過；手機首屏 364,261 bytes（門檻 1,024,000）。
+
 ### 2026-12-23 第二次（上游 69 個提交：賣出後持倉回舊股數、部分成交後刪單、自選清單寫入確認、走勢參考價、指數與期權標誌）
 
 - 上游 `ca06fdf1`（前次為 `c88a5191`），4 個衝突檔，都是兩邊修改並存：`bottom-dock-positions.tsx`（`esun.toggle` 與 `doubtful` 標示）、`use-watchlist.ts`（`removeSymbol` 仍回傳成功與否）、`order-status-label.test.ts`、`trigger-engine.ts`（匯入）。
