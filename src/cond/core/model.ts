@@ -477,6 +477,8 @@ export interface SessionInfo {
     referenceCheck: 'ok' | 'changed' | 'unknown';
     /** 今天已看過非試撮的真實成交 */
     tradedToday: boolean;
+    /** 收盤後（13:35 起）才由快照讀到的當日收盤；date 為讀取當天。還沒讀到為 null */
+    close?: { date: string; price: number } | null;
     phase: 'closed' | 'continuous' | 'closingAuction';
     /** 券商合約標示暫停交易；讀不到為 null（不可當成沒有暫停） */
     suspended: boolean | null;
