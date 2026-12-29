@@ -289,8 +289,8 @@ export class Service {
         const positions = env ? plans.map(p => positionOf({ env, account: { key: p.accountKey }, contract: p.contract, action: p.action })) : [];
         const [portfolio] = await Promise.all([
             engine.portfolioFor(positions, { holdings: plans.some(p => p.action.intent === 'exit') }),
-            // 讀不到最新報價就不建立：手上的可能是停止監看前的舊價
-            engine.facts.refreshQuotes(contracts).catch(() => { throw new ApiFailure('FEED_UNAVAILABLE'); }),
+            // 讀不到最新報價就不建立：手上的可能是停止監看前的舊價。確認送出時行情還在監看，不因此擋住停損
+            engine.facts.refreshQuotes(contracts).catch(() => { if (creating) throw new ApiFailure('FEED_UNAVAILABLE'); }),
         ]);
         const facts = contracts.map(c => engine.facts.facts(c, this.state));
         if (facts.some(f => f === null)) throw new ApiFailure('FEED_UNAVAILABLE');

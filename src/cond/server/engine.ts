@@ -206,7 +206,8 @@ export class Engine {
         this.feed = new Feed({
             client: this.client, clock, log,
             step: input => {
-                if (input.type === 'gapOpened') this.facts.dropBook(input.contract?.code ?? null);
+                // 結束時再清一次：斷線期間讀的快照可能已經過時
+                if (input.type === 'gapOpened' || input.type === 'gapClosed') this.facts.dropBook(input.contract?.code ?? null);
                 this.host.step(input);
             },
             onInfo: (info, at) => this.observeInfo(info, at),
