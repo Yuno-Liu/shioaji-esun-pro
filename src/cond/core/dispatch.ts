@@ -100,13 +100,10 @@ function ingest(tx: Tx, f: Pick<PrepareFacts, 'gates' | 'contract' | 'orders' | 
 }
 
 const lastOf = (tx: Tx, f: ContractFacts): number | null => f.last ?? tx.quote(f.contract.code).trade?.close ?? null;
-const priceFacts = (tx: Tx, f: ContractFacts, trigger: number | null, now: number) => {
-    const book = tx.quote(f.contract.code).book;
-    return {
-        last: lastOf(tx, f), bid1: f.bid1 ?? book?.bids[0]?.price ?? null, ask1: f.ask1 ?? book?.asks[0]?.price ?? null,
-        trigger, session: f.session, auction: isAuction(now, f),
-    };
-};
+/** 買賣價只用伺服器給的：讀不到就是不知道，核心手上的五檔可能是斷線前的 */
+const priceFacts = (tx: Tx, f: ContractFacts, trigger: number | null, now: number) => ({
+    last: lastOf(tx, f), bid1: f.bid1, ask1: f.ask1, trigger, session: f.session, auction: isAuction(now, f),
+});
 
 export function prepare(state: State, planId: string, facts: PrepareFacts): CoreResult<Runtime> & { intentKeys: IntentKey[] } {
     const tx = new Tx(state, facts.now);

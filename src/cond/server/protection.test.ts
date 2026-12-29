@@ -72,6 +72,117 @@ describe('1 跨夜的停損', () => {
         expect(placed()).toEqual([['2330', 940]]);
     }, 20_000);
 
+    it('盤中停止監看、晚上再建立停損：記的是真正收盤，隔天開盤穿價照送', async () => {
+        await start({ at: when(10, 30) });
+        const first = await rig.arm(input({}, until));
+        await rig.trade('2330', 1_000);
+        expect((await api('POST /cond/v1/plans/:id/cancel', first.id, { rev: rig.plan(first.id).rev })).status).toBe(200);
+        await goto(when(23, 45));
+        // 停止監看後行情繼續走，收在 990
+        rig.sidecar.stock('2330', 990);
+        Object.assign(rig.sidecar.stocks.get('2330')!, { tradedAt: { date: '2026-12-23', time: '13:30:00' } });
+        const plan = await rig.arm(input({}, until));
+        await run(10_000);
+        expect(rig.plan(plan.id).lastClose).toEqual({ date: '2026-12-23', price: 990 });
+        await goto(when(8, 40, 1));
+        Object.assign(rig.sidecar.stocks.get('2330')!, { reference: 990, updateDate: '2026-12-24' });
+        await goto(when(8, 59, 1));
+        await run(65_000);
+        expect(status(plan.id)).toEqual(['armed', null]);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(1_000);
+        expect(placed()).toEqual([['2330', 940]]);
+    }, 20_000);
+
+    /** 隔天開盤前後照常更新合約，回傳開盤時的狀態 */
+    const nextOpen = async (id: string, reference: number) => {
+        await goto(when(8, 40, 1));
+        Object.assign(rig.sidecar.stocks.get('2330')!, { reference, updateDate: '2026-12-24' });
+        await goto(when(8, 59, 1));
+        await run(65_000);
+        return status(id);
+    };
+
+    it('斷線跨過收盤：晚上建立的停損不沿用斷線前的成交價', async () => {
+        await start({ at: when(13, 20) });
+        await rig.arm(input({}, until));
+        await rig.trade('2330', 1_000);
+        await goto(when(13, 28));
+        const release = rig.sidecar.hold('/api/v1/stream/data');
+        rig.sidecar.dropStreams();
+        await goto(when(13, 40));
+        rig.sidecar.stock('2330', 990);
+        release();
+        await goto(when(23, 45));
+        const plan = await rig.arm(input({}, until));
+        await run(10_000);
+        expect(rig.plan(plan.id).lastClose).toEqual({ date: '2026-12-23', price: 990 });
+        expect(await nextOpen(plan.id, 990)).toEqual(['armed', null]);
+    }, 20_000);
+
+    it.each([['收盤撮合後才第一次監看', 13, 32], ['建立後到收盤都沒有成交的冷門股', 11, 0]] as const)('%s：照樣記下收盤，隔天不誤停', async (_name, hour, minute) => {
+        await start({ at: when(hour, minute) });
+        const plan = await rig.arm(input({}, until));
+        await goto(when(13, 40));
+        expect(rig.plan(plan.id).lastClose).toEqual({ date: '2026-12-23', price: 1_000 });
+        expect(await nextOpen(plan.id, 1_000)).toEqual(['armed', null]);
+    }, 20_000);
+
+    it('收盤價一時讀不到：之後再讀，不記錯的價格', async () => {
+        await start({ at: when(13, 20) });
+        const plan = await rig.arm(input({}, until));
+        await rig.trade('2330', 1_000);
+        rig.sidecar.failSnapshots = true;
+        await goto(when(13, 50));
+        expect(rig.plan(plan.id).lastClose).toBeNull();
+        rig.sidecar.stock('2330', 990);
+        rig.sidecar.failSnapshots = false;
+        await goto(when(14, 0));
+        expect(rig.plan(plan.id).lastClose).toEqual({ date: '2026-12-23', price: 990 });
+    }, 20_000);
+
+    it('跨週末的停損：週六、週日不記收盤，也不停止監看', async () => {
+        // 2026-12-25 為週五
+        await start({ at: when(13, 34, 2) });
+        const plan = await rig.arm(input({}, until));
+        await rig.trade('2330', 1_000);
+        await run(130_000);
+        const friday = rig.plan(plan.id).lastClose;
+        expect(friday).toEqual({ date: '2026-12-25', price: 1_000 });
+        for (const day of [3, 4]) {
+            await goto(when(13, 45, day));
+            expect([...status(plan.id), rig.plan(plan.id).lastClose]).toEqual(['armed', null, friday]);
+        }
+        await goto(when(8, 40, 5));
+        Object.assign(rig.sidecar.stocks.get('2330')!, { reference: 1_000, updateDate: '2026-12-28' });
+        await goto(when(8, 59, 5));
+        await run(65_000);
+        await rig.trade('2330', 940);
+        await rig.clock.advance(1_000);
+        expect(placed()).toEqual([['2330', 940]]);
+    }, 60_000);
+
+    it('讀不到快照：等你確認的停損仍可確認', async () => {
+        await start();
+        const plan = await rig.arm(input({ onFire: 'ask' }));
+        await rig.trade('2330', 940);
+        await rig.until(() => rig.plan(plan.id).status === 'needsConfirm');
+        rig.sidecar.failSnapshots = true;
+        const offer = await api('POST /cond/v1/plans/:id/confirm-offer', plan.id, { rev: rig.plan(plan.id).rev });
+        expect(offer.status).toBe(200);
+        const reply = api('POST /cond/v1/plans/:id/confirm', plan.id, { confirmDigest: offer.body.confirmDigest });
+        for (let i = 0; i < 40; i++) { await new Promise(r => { setTimeout(r, 2); }); await rig.clock.advance(200); }
+        expect((await reply).status).toBe(200);
+        expect(placed()).toEqual([['2330', 940]]);
+    });
+
+    it('讀不到最新報價時不建立條件', async () => {
+        await start();
+        rig.sidecar.failSnapshots = true;
+        const r = await rig.call('POST', '/cond/v1/drafts', { body: { requestId: 'r1', plans: [input()], group: 'none', replaces: null } });
+        expect((r.json.error as { code: string }).code).toBe('FEED_UNAVAILABLE');
+    });
+
     const overnight = async (down: number, up: number) => {
         await start({ at: when(13, 34) });
         const plan = await rig.arm(input({}, until));
@@ -121,6 +232,74 @@ describe('1 跨夜的停損', () => {
         await rig.clock.advance(1_000);
         expect(placed()).toEqual([]);
         expect(rig.plan(plan.id).status).not.toBe('armed');
+    });
+});
+
+describe('斷線後以買賣價計算的限價', () => {
+    const byBid = () => {
+        const plan = input();
+        return { ...plan, action: { ...plan.action, price: { kind: 'limitOffset' as const, base: 'bid1' as const, ticks: -3 } } };
+    };
+    const reconnect = async () => {
+        await start();
+        const plan = await rig.arm(byBid());
+        const { quoteTime } = await import('../testing/rig');
+        rig.sidecar.book('2330', [[999, 50]], [[1_001, 60]], quoteTime(rig.clock.now()));
+        await rig.trade('2330', 1_000);
+        rig.sidecar.dropStreams();
+        await rig.settle();
+        // 斷線期間大跌
+        rig.sidecar.stock('2330', 940);
+        return plan;
+    };
+
+    it('用重讀到的買價，不用斷線前的', async () => {
+        await reconnect();
+        await run(15_000);
+        expect(placed()).toEqual([['2330', 936]]);
+    });
+
+    it('斷線期間讀到的買價，恢復後不沿用', async () => {
+        await start();
+        await rig.arm(byBid());
+        const { facts, feed } = rig.engine;
+        const { step } = feed['deps'];
+        const contract = rig.plan(Object.keys(rig.engine.host.engine.plans)[0]!).contract;
+        const gap = { kind: 'subscription' as const, from: rig.clock.now(), to: null };
+        step({ type: 'gapOpened', now: rig.clock.now(), contract, gap });
+        await facts.refreshQuotes([contract]);
+        expect(facts.quote('2330')!.bid1).toBe(999);
+        await rig.clock.advance(100);
+        step({ type: 'gapClosed', now: rig.clock.now(), contract, gap: { ...gap, to: rig.clock.now() } });
+        expect(facts.quote('2330')!.bid1).toBeNull();
+    });
+
+    it('快照等待中先收到新的五檔：不被較舊的快照蓋掉', async () => {
+        await start();
+        await rig.arm(byBid());
+        const { quoteTime } = await import('../testing/rig');
+        const { facts } = rig.engine;
+        const contract = rig.plan(Object.keys(rig.engine.host.engine.plans)[0]!).contract;
+        const release = rig.sidecar.hold('/api/v1/data/snapshots');
+        const reading = facts.refreshQuotes([contract]);
+        await rig.clock.advance(50);
+        rig.sidecar.book('2330', [[960, 50]], [[961, 60]], quoteTime(rig.clock.now()));
+        await rig.until(() => facts.quote('2330')!.bid1 === 960);
+        release();
+        await reading;
+        expect(facts.quote('2330')).toMatchObject({ bid1: 960, ask1: 961 });
+    });
+
+    it('讀不到買價：先問，不送出舊價算出的賣單', async () => {
+        const plan = await reconnect();
+        rig.sidecar.failSnapshots = true;
+        await run(10_000);
+        // 恢復後先收到成交，五檔還沒來
+        await rig.trade('2330', 940);
+        // rig.trade 會順便改快照的買賣價；快照仍讀不到
+        await run(5_000);
+        expect(placed()).toEqual([]);
+        expect(rig.plan(plan.id).status).toBe('needsConfirm');
     });
 });
 

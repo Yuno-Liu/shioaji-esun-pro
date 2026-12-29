@@ -10,7 +10,7 @@ import type {
     JournalRecord, Leaf, LeafKind, LeafParams, OrderReport, OrderRow, Plan, PlanInput, PositionKey, PositionSnapshot, SendIntent, SessionInfo,
 } from './model';
 import { DEFAULT_LIMITS, FIRST_BATCH_FEATURES, SCHEMA_VERSION } from './model';
-import { instantOf, stockDayEnd, taipeiDate } from './time';
+import { instantOf, minuteOfDay, STOCK_GRACE, stockDayEnd, taipeiDate } from './time';
 
 export const DAY = '2026-12-23';
 export const NEXT_DAY = '2026-12-24';
@@ -50,6 +50,8 @@ export class World {
     gates: Gates;
     session: SessionInfo;
     last: number | null = 100;
+    /** 當天最後成交；goto 到收盤後會當成快照讀到的收盤 */
+    close: { date: string; price: number } | null = null;
     held = 10_000;
     orders: OrderRow[] = [];
     private seq = 0;
@@ -130,10 +132,11 @@ export class World {
     /** 到某一時刻，期間沒有任何事件；核對過行情仍連續 */
     goto(time: number): CoreEffect[] {
         this.now = time;
-        return [...this.verified(), ...this.step({ type: 'clock', now: this.now })];
+        const close = this.close?.date === taipeiDate(time) && minuteOfDay(time) >= STOCK_GRACE ? this.sendSession({ close: this.close }) : [];
+        return [...this.verified(), ...close, ...this.step({ type: 'clock', now: this.now })];
     }
     trade(close: number, more: { high?: number; low?: number; total?: number; simulated?: boolean; at?: number; code?: string } = {}): CoreEffect[] {
-        if (!more.simulated) this.last = close;
+        if (!more.simulated) { this.last = close; this.close = { date: taipeiDate(this.now), price: close }; }
         return this.step({
             type: 'market', now: this.now,
             event: {

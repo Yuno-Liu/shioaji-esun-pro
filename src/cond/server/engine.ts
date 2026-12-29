@@ -48,6 +48,9 @@ const PORTFOLIO_MS = 30_000;
 const INFO_REFRESH_MS = 10_000;
 const ACCOUNTS_MS = 5 * 60_000;
 const ROTATE_CHECK_MS = 60_000;
+const CLOSE_RETRY_MS = 60_000;
+/** 送出前重讀買賣價最多等這麼久，不讓停損卡在這裡 */
+const PREPARE_QUOTE_MS = 1_500;
 const REPORT_SETTLE_MS = 300;
 /** 券商在成交後約 0.5 秒內可能還回舊庫存；核心要求晚於 1 秒 */
 const FILL_SETTLE_MS = 1_300;
@@ -202,7 +205,11 @@ export class Engine {
         const writable = this.host.boot(randomUUID());
         this.feed = new Feed({
             client: this.client, clock, log,
-            step: input => { this.host.step(input); },
+            step: input => {
+                // 結束時再清一次：斷線期間讀的快照可能已經過時
+                if (input.type === 'gapOpened' || input.type === 'gapClosed') this.facts.dropBook(input.contract?.code ?? null);
+                this.host.step(input);
+            },
             onInfo: (info, at) => this.observeInfo(info, at),
             beforeMarket: mapped => {
                 this.facts.noteEvent(mapped);
@@ -389,6 +396,8 @@ export class Engine {
         const watched = this.core.watched(this.host.state);
         for (const contract of watched) this.syncSession(contract);
         this.host.step({ type: 'clock', now });
+        const unclosed = watched.filter(c => this.facts.closeMissing(c.code));
+        if (unclosed.length && this.every('closes', CLOSE_RETRY_MS, now)) void this.facts.refreshQuotes(unclosed).catch(() => undefined);
         this.maybeRefresh(now);
         if (this.every('contracts', INFO_REFRESH_MS, now)) for (const c of watched) void this.loadContract(c, false);
         const { minutes, dow } = taipei(now);
@@ -684,7 +693,7 @@ export class Engine {
             const [portfolio] = await Promise.all([
                 this.portfolioFor([positionOf(plan)], { exact: exit, holdings: exit }),
                 this.facts.ensureInfo(plan.contract).catch(() => undefined),
-                this.facts.quote(plan.contract.code) ? undefined : this.facts.refreshQuotes([plan.contract]).catch(() => undefined),
+                this.quoteFor(plan),
                 this.refreshInfo(),
             ]);
             // 其他讀取可能比 /info 久得多：核心已不接受時才等重讀，其餘不耽擱停損
@@ -719,6 +728,15 @@ export class Engine {
             if (this.preparing.get(key) === mine) this.preparing.delete(key);
             if (!this.preparing.has(key)) this.preparedAt.delete(key);
         }
+    }
+
+    /** 沒有報價，或限價以買賣價計算而斷線後還沒有新的五檔：先讀快照 */
+    private async quoteFor(plan: Plan): Promise<void> {
+        const q = this.facts.quote(plan.contract.code);
+        const { price } = plan.action;
+        const base = price.kind === 'limitOffset' ? price.base : null;
+        if (q && !((base === 'bid1' || base === 'ask1') && q[base] === null)) return;
+        await Promise.race([this.facts.refreshQuotes([plan.contract]).catch(() => undefined), sleep(this.clock, PREPARE_QUOTE_MS)]);
     }
 
     /** 使用者已確認：核心會要求 prepare，送出時帶著這份報價 */

@@ -39,7 +39,10 @@ export function refreshWatch(tx: Tx): void {
     const contracts = watchedContracts(tx.engine);
     const key = contracts.map(c => c.code).join(',');
     if (key === tx.rt.watchedKey) return;
-    tx.patch({ watchedKey: key });
+    // 停止監看後就收不到行情：丟掉舊報價，之後再監看時才不會把它當成最新價或今天的收盤
+    const codes = new Set(contracts.map(c => c.code));
+    const quotes = Object.fromEntries(Object.entries(tx.rt.quotes).filter(([code]) => codes.has(code)));
+    tx.patch({ watchedKey: key, quotes });
     tx.effect({ type: 'watch', contracts });
 }
 
@@ -274,16 +277,18 @@ function expirePlans(tx: Tx): void {
     }
 }
 
-/** 收盤後記下當天最後成交價，供下一個交易日比對參考價；行情有缺口就不記 */
+/**
+ * 收盤後記下當日收盤，供下一個交易日比對參考價。
+ * 只用收盤後讀到的快照：手上最後一筆成交可能停在斷線或停止監看之前。
+ */
 function recordCloses(tx: Tx): void {
     if (minuteOfDay(tx.now) < STOCK_GRACE) return;
     const today = taipeiDate(tx.now);
     for (const p of tx.livePlans()) {
-        const { code } = p.contract;
-        const trade = tx.quote(code).trade;
-        if (trade?.day !== today || p.validity.endAt <= tx.now || gapOpenFor(tx.rt, code) || tx.mem(p.id).gap) continue;
-        if (p.lastClose?.date === today && samePrice(p.lastClose.price, trade.close)) continue;
-        tx.emit({ t: 'lastClose', planId: p.id, date: today, price: trade.close });
+        const close = own(tx.rt.sessions, p.contract.code)?.close;
+        if (close?.date !== today || p.validity.endAt <= tx.now) continue;
+        if (p.lastClose?.date === today && samePrice(p.lastClose.price, close.price)) continue;
+        tx.emit({ t: 'lastClose', planId: p.id, date: today, price: close.price });
     }
 }
 

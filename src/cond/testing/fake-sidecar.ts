@@ -58,6 +58,7 @@ export class FakeSidecar {
     cachedTrades: Trade[] | null = null;
     /** 合約資料讀不到 */
     failInfo = false;
+    failSnapshots = false;
     /** 收到的每一次下單，不論結果 */
     readonly placed: PlacedOrder[] = [];
     readonly cancels: string[] = [];
@@ -247,7 +248,7 @@ export class FakeSidecar {
             case '/api/v1/stream/unsubscribe':
                 this.subscriptions.delete(`${String(body.code)}|${String(body.quote_type)}`);
                 return json({ success: true, message: 'Unsubscription successful', subscription: subscription(body) });
-            case '/api/v1/data/snapshots': return json((body.contracts as Json[]).flatMap(c => {
+            case '/api/v1/data/snapshots': return this.failSnapshots ? json({ message: 'unavailable' }, 503) : json((body.contracts as Json[]).flatMap(c => {
                 const s = this.stocks.get(String(c.code));
                 return s ? [{
                     code: c.code, exchange: 'TSE', datetime: `${s.tradedAt.date}T${s.tradedAt.time}`, close: s.last, high: s.last, low: s.last, average_price: s.last,

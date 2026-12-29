@@ -12,9 +12,12 @@ const AUCTION = 13 * 60 + 25;
 const CLOSE = 13 * 60 + 30;
 /** 合約日期還不是今天時，這麼久再讀一次 */
 const STALE_RETRY_MS = 60_000;
+/** 暫緩收盤最晚約 13:33 成交：這之後讀到的快照才算當日收盤 */
+const CLOSE_KNOWN = 13 * 60 + 35;
 const INFO_MAX_AGE_MS = 30 * 60_000;
 
-interface Quote { last: number | null; bid1: number | null; ask1: number | null; at: number }
+/** bookAt：買賣價最近一次由五檔更新或因斷線清掉的時間，早於它發出的快照不可蓋掉買賣價 */
+interface Quote { last: number | null; bid1: number | null; ask1: number | null; at: number; bookAt: number }
 
 const positive = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null);
 /** YYYY-MM-DD；其他格式視為不知道，參考價與漲跌停就不採用 */
@@ -31,6 +34,8 @@ export class FactsStore {
     private readonly quotes = new Map<string, Quote>();
     /** 商品 → 最近一次看到真實成交的日期 */
     private readonly traded = new Map<string, string>();
+    /** 商品 → 收盤後讀到的當日收盤 */
+    private readonly closes = new Map<string, { date: string; price: number }>();
     /** 帶暫停旗標的商品，成交與五檔分開記：其中一種沒有旗標不代表已解除 */
     private readonly suspended = { trade: new Set<string>(), book: new Set<string>() };
 
@@ -38,7 +43,7 @@ export class FactsStore {
 
     noteEvent({ event, suspended }: MappedEvent): void {
         const now = this.clock.now();
-        const q = this.quotes.get(event.code) ?? { last: null, bid1: null, ask1: null, at: 0 };
+        const q = this.quotes.get(event.code) ?? { last: null, bid1: null, ask1: null, at: 0, bookAt: 0 };
         if (event.type !== 'index') {
             const flagged = this.suspended[event.type];
             if (suspended) flagged.add(event.code); else flagged.delete(event.code);
@@ -53,6 +58,7 @@ export class FactsStore {
             if (event.simulated || suspended) return;
             q.bid1 = event.bids.find(l => l.price > 0)?.price ?? null;
             q.ask1 = event.asks.find(l => l.price > 0)?.price ?? null;
+            q.bookAt = now;
         }
         q.at = now;
         this.quotes.set(event.code, q);
@@ -81,16 +87,33 @@ export class FactsStore {
     /** 以快照補上還沒有即時行情的商品，並確認今天是否已有成交 */
     async refreshQuotes(contracts: ContractRef[]): Promise<void> {
         if (!contracts.length) return;
-        for (const s of await this.client.snapshots(contracts)) this.noteSnapshot(s);
+        const askedAt = this.clock.now();
+        for (const s of await this.client.snapshots(contracts)) this.noteSnapshot(s, askedAt);
     }
 
-    private noteSnapshot(s: Snapshot): void {
+    /** 行情中斷：買賣價可能已經不同，等新的五檔或快照。null 為全部商品 */
+    dropBook(code: string | null): void {
+        for (const [c, q] of this.quotes) if (code === null || c === code) Object.assign(q, { bid1: null, ask1: null, bookAt: this.clock.now() });
+    }
+
+    /** 已收盤，但還沒讀到當日收盤。週末不是交易日，記了會比週五晚，下週一前會被當成對不上 */
+    closeMissing(code: string): boolean {
+        const { date, minutes, dow } = taipei(this.clock.now());
+        return dow >= 1 && dow <= 5 && minutes >= CLOSE_KNOWN && this.closes.get(code)?.date !== date;
+    }
+
+    private noteSnapshot(s: Snapshot, askedAt: number): void {
         const now = this.clock.now();
+        const asked = taipei(askedAt);
+        const close = positive(s.close);
+        if (close !== null && asked.dow >= 1 && asked.dow <= 5 && asked.minutes >= CLOSE_KNOWN) this.closes.set(s.code, { date: asked.date, price: close });
         const at = taipeiTimestamp(s.datetime?.slice(0, 10), s.datetime?.slice(11));
         const today = at !== null && taipei(at).date === taipei(now).date;
         // 開盤前的快照還是前一天的，或是試撮
         if (today && taipei(at).minutes >= OPEN && s.total_volume > 0) this.traded.set(s.code, taipei(at).date);
-        this.quotes.set(s.code, { last: positive(s.close), bid1: positive(s.buy_price), ask1: positive(s.sell_price), at: now });
+        const q = this.quotes.get(s.code);
+        const book = q && q.bookAt > askedAt ? { bid1: q.bid1, ask1: q.ask1 } : { bid1: positive(s.buy_price), ask1: positive(s.sell_price) };
+        this.quotes.set(s.code, { last: positive(s.close), ...book, at: now, bookAt: q?.bookAt ?? 0 });
     }
 
     quote(code: string): Quote | undefined { return this.quotes.get(code); }
@@ -110,6 +133,7 @@ export class FactsStore {
             limitDown: current ? positive(known.limit_down) : null,
             referenceCheck: this.referenceCheck(contract.code, reference, tradingDay, engine),
             tradedToday: this.traded.get(contract.code) === taipei(now).date,
+            close: this.closes.get(contract.code) ?? null,
             phase: stockPhase(now),
             suspended: this.suspended.trade.has(contract.code) || this.suspended.book.has(contract.code) ? true : known.trading_suspended ?? null,
         };

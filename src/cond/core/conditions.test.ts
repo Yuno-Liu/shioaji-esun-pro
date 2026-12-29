@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { core } from './index';
 import type { Leaf } from './model';
-import { at, leaf, NEXT_DAY, prepares, World } from './test-kit';
+import { at, DAY, leaf, NEXT_DAY, prepares, World } from './test-kit';
 
 /** 目前這個條件的判斷值 */
 const val = (w: World, id: string) => core.leaves(w.state, id, w.now)[0]!;
@@ -499,13 +499,58 @@ describe('跨日', () => {
         }
     });
 
-    it('缺口中收盤不記錄收盤價', () => {
+    it('只記收盤後讀到的收盤價，不用手上最後一筆成交；斷線中也照樣記錄', () => {
         const w = new World(at('13:20'));
         const id = w.arm([leaf('price', { mode: 'touchLte', price: 95 })], {}, nextDay);
         w.trade(98);
         w.gapOpen('stream');
         w.tick(16 * 60_000);
         expect(w.plan(id).lastClose).toBeNull();
+        w.sendSession({ close: { date: DAY, price: 97.5 } });
+        w.tick(1000);
+        expect(w.plan(id).lastClose).toEqual({ date: DAY, price: 97.5 });
+    });
+
+    it('盤中停止監看後，收盤後再建立的條件不可把當時的舊成交價記成收盤', () => {
+        const w = new World(at('10:30'));
+        const first = w.arm([leaf('price', { mode: 'touchGte', price: 105 })], {}, nextDay);
+        w.trade(98);
+        w.command({ op: 'cancel', planId: first });
+        // 停止監看期間繼續成交，實際收盤 97.5；由快照讀到
+        w.last = 97.5;
+        w.close = { date: DAY, price: 97.5 };
+        w.goto(at('23:45'));
+        const id = w.arm([leaf('price', { mode: 'touchLte', price: 95 })], {}, nextDay);
+        w.tick(1000);
+        expect(w.plan(id).lastClose).toEqual({ date: DAY, price: 97.5 });
+        overnight(w, { reference: 97.5 });
+        expect(w.plan(id)).toMatchObject({ status: 'armed', reason: null });
+        expect(prepares(w.trade(95))).toEqual([id]);
+        w.expectReplayEqual();
+    });
+
+    it('還有其他條件在看同一檔時，保留行情並照常記錄收盤', () => {
+        const w = new World(at('13:20'));
+        const first = w.arm([leaf('price', { mode: 'touchGte', price: 105 })], {}, nextDay);
+        const id = w.arm([leaf('price', { mode: 'touchLte', price: 95 })], {}, nextDay);
+        w.trade(98);
+        w.command({ op: 'cancel', planId: first });
+        w.goto(at('13:36'));
+        expect(w.plan(id).lastClose).toEqual({ date: DAY, price: 98 });
+    });
+
+    it('盤中停止監看再重新監看：等到新的成交才判斷，不用停止前的價格', () => {
+        const w = new World(at('10:30'));
+        const first = w.arm([leaf('price', { mode: 'touchGte', price: 105 })], {}, nextDay);
+        w.trade(94);
+        w.command({ op: 'cancel', planId: first });
+        w.now += 60_000;
+        w.last = 98;
+        const id = w.arm([leaf('price', { mode: 'touchLte', price: 95 })], {}, nextDay);
+        expect(prepares(w.verified())).toEqual([]);
+        expect(w.plan(id).status).toBe('armed');
+        w.now += 1000;
+        expect(prepares(w.trade(95))).toEqual([id]);
     });
 
     it('當天新高新低基準每天重設；跌破的「看過另一側」保留', () => {
