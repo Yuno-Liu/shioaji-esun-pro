@@ -53,7 +53,7 @@ it('defaults to the header account but the scope picker is usable and offers 全
     await mountOnOrders();
     expect(ordersScope()).toBe('8840-0000001');
     expect(accountSelect().props.disabled).toBeFalsy();
-    expect(accountSelect().props.value).toBe('8840-0000001');
+    expect(accountSelect().props.value).toBe('0'); // 選項值是清單序號（上游 #762），第一個就是玉山帳戶
     await act(async () => { accountSelect().props.onChange({ target: { value: '' } }); });
     expect(ordersScope()).toBe('');
     await act(async () => { view.update(createElement(BottomDock, props)); });

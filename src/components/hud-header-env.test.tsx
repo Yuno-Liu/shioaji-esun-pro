@@ -591,7 +591,7 @@ describe('describeRoutes', () => {
         expect(routesLabel(routes)).toBe('永豐 環境未知');
     });
 
-    it('有期貨帳號但未選取時，期貨路由由永豐伺服器預設帳號承接', () => {
+    it('有期貨帳號但未選取時，標示未選擇，不說會送永豐（#762）', () => {
         const routes = describeRoutes({
             accounts: [esunAccount, sinopacFutures],
             selectedStock: esunAccount,
@@ -601,9 +601,10 @@ describe('describeRoutes', () => {
         });
         expect(routes.map((r) => [r.market, r.broker, r.env])).toEqual([
             ['S', 'esun', 'sim'],
-            ['F', 'sinopac', 'prod'],
+            ['F', 'sinopac', 'unknown'],
         ]);
-        expect(overallEnv(routes)).toBe('prod');
-        expect(routesLabel(routes)).toBe('證 玉山 模擬 ｜ 期 永豐 正式');
+        expect(routes[1]!.unset).toBe(true);
+        expect(overallEnv(routes)).toBe('unknown');
+        expect(routesLabel(routes)).toBe('證 玉山 模擬 ｜ 期 未選擇');
     });
 });

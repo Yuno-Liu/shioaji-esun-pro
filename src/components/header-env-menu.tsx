@@ -46,6 +46,8 @@ export interface HeaderRoute {
     broker: RouteBroker;
     account: Account | null;
     env: RouteEnv;
+    /** 有可用的帳戶但沒有選定（選定的帳戶不能用、尚未選擇）：這個市場停用下單（#762） */
+    unset?: boolean;
 }
 
 const BROKER_SHORT: Record<RouteBroker, string> = { sinopac: '永豐', esun: '玉山' };
@@ -89,7 +91,7 @@ function sameAccount(a: Account | null | undefined, b: Account | null | undefine
     return !!a && !!b && a.broker_id === b.broker_id && a.account_id === b.account_id && a.account_type === b.account_type;
 }
 
-/** 股票／期貨各自實際送單的路由：未選帳號時由永豐伺服器預設帳號承接。
+/** 股票／期貨各自實際送單的路由：有可用帳號但未選定時標示未選擇，不會改送其他帳號。
  * 某市場沒有任何帳號就不列；完全沒有帳號時至少列出永豐證券路由。 */
 export function describeRoutes(input: {
     accounts: Account[];
@@ -103,6 +105,10 @@ export function describeRoutes(input: {
         const account = (market === 'S' ? input.selectedStock : input.selectedFutures) ?? null;
         if (!account && !input.accounts.some((a) => a.account_type === market)) continue;
         const broker: RouteBroker = isEsunAccount(account) ? 'esun' : 'sinopac';
+        if (!account && input.accounts.some((a) => a.account_type === market && canTrade(a))) {
+            routes.push({ market, broker, account, env: 'unknown', unset: true });
+            continue;
+        }
         routes.push({ market, broker, account, env: broker === 'esun' ? input.esunEnv : input.sinopacEnv });
     }
     if (routes.length === 0) {
@@ -118,20 +124,23 @@ export function overallEnv(routes: HeaderRoute[]): RouteEnv {
     return 'sim';
 }
 
+function routeShort(r: HeaderRoute): string {
+    return r.unset ? `${MARKET_SHORT[r.market]} 未選擇` : `${MARKET_SHORT[r.market]} ${BROKER_SHORT[r.broker]} ${ENV_SHORT[r.env]}`;
+}
+
 export function routesLabel(routes: HeaderRoute[]): string {
+    if (routes.some((r) => r.unset)) return routes.map(routeShort).join(' ｜ ');
     const brokers = new Set(routes.map((r) => r.broker));
     if (brokers.size === 1) {
         const first = routes[0]!;
         return `${BROKER_SHORT[first.broker]} ${ENV_LABEL[overallEnv(routes)]}`;
     }
-    return routes
-        .map((r) => `${MARKET_SHORT[r.market]} ${BROKER_SHORT[r.broker]} ${ENV_SHORT[r.env]}`)
-        .join(' ｜ ');
+    return routes.map(routeShort).join(' ｜ ');
 }
 
 // 玉山帳戶鍵的 -SIM 後綴只用於區分環境，畫面顯示實際分公司代號；隱私模式遮罩帳號
 function accountText(acc: Account | null, priv = false): string {
-    if (!acc) return '伺服器預設帳號';
+    if (!acc) return '尚無可用帳號';
     const broker = isEsunAccount(acc) ? esunWireBrokerId(acc.broker_id) : acc.broker_id;
     return `${broker}-${maskAccountId(acc.account_id, priv)}`;
 }
@@ -488,14 +497,14 @@ export function HeaderEnvMenu({
                 aria-controls={open ? 'header-env-menu' : undefined}
                 onClick={toggle}
                 title={`${routes
-                    .map((r) => `${MARKET_NAME[r.market]}：${BROKER_NAME[r.broker]} ${accountText(r.account, priv)} ${ENV_SHORT[r.env]}`)
+                    .map((r) => r.unset ? `${MARKET_NAME[r.market]}：未選擇帳號（下單停用）` : `${MARKET_NAME[r.market]}：${BROKER_NAME[r.broker]} ${accountText(r.account, priv)} ${ENV_SHORT[r.env]}`)
                     .join('；')}${externalLabel && hasSinopacRoute ? `；${externalLabel}` : ''}（點擊查看路由與切換）`}
             >
-                {routes.length > 1 && new Set(routes.map((r) => r.broker)).size > 1 ? (
+                {routes.some((r) => r.unset) || new Set(routes.map((r) => r.broker)).size > 1 ? (
                     routes.map((r, idx) => (
                         <span key={r.market}>
                             {idx > 0 && <span className={styles.badgeSep}>｜</span>}
-                            {`${MARKET_SHORT[r.market]} ${BROKER_SHORT[r.broker]} ${ENV_SHORT[r.env]}`}
+                            {routeShort(r)}
                         </span>
                     ))
                 ) : (
@@ -597,9 +606,9 @@ export function HeaderEnvMenu({
                                 {routes.map((r) => (
                                     <div key={r.market} className={styles.routeRow} data-testid={`header-route-${r.market}`}>
                                         <span className={styles.routeMarket}>{MARKET_NAME[r.market]}</span>
-                                        <span className={styles.brokerTag[r.broker]}>{BROKER_SHORT[r.broker]}</span>
-                                        <span className={styles.routeAccount}>{accountText(r.account, priv)}</span>
-                                        <span className={styles.envTag[r.env]}>{ENV_SHORT[r.env]}</span>
+                                        {!r.unset && <span className={styles.brokerTag[r.broker]}>{BROKER_SHORT[r.broker]}</span>}
+                                        <span className={styles.routeAccount}>{r.unset ? '未選擇，請在下方選擇帳號' : accountText(r.account, priv)}</span>
+                                        <span className={styles.envTag[r.env]}>{r.unset ? '下單停用' : ENV_SHORT[r.env]}</span>
                                     </div>
                                 ))}
                             </div>
