@@ -46,18 +46,25 @@ export function futuresTaxRate(contract: ContractInfo | string): number {
     return 0.00002;
 }
 
-// 債券 ETF（代號以 B 結尾，如 00679B）證交稅停徵至 2026-12-31（證券交易稅條例
-// 第 2 條之 2）；之後回到 ETF 0.1%。台灣時間 2027-01-01 00:00 起恢復課徵。
-const BOND_ETF_TAX_FREE_UNTIL = Date.parse('2027-01-01T00:00:00+08:00');
+// 債券 ETF 證交稅停徵至 2036-12-31（證券交易稅條例第 2 條之 1，2026-12-22 三讀）；
+// 台灣時間 2037-01-01 00:00 起回到 ETF 0.1%。被動式（代號 B 結尾，如 00679B）原本
+// 就停徵，主動式（D 結尾，如 00980D）自 2027-01-01 納入；槓桿、反向型（L、R 結尾）不適用。
+const BOND_ETF_TAX_FREE_UNTIL = Date.parse('2037-01-01T00:00:00+08:00');
+const ACTIVE_BOND_ETF_TAX_FREE_FROM = Date.parse('2027-01-01T00:00:00+08:00');
 
 export function isBondEtfCode(code: string): boolean {
-    return /^00\d{3,4}B$/.test(code);
+    return /^00\d{3,4}[BD]$/.test(code);
+}
+
+function bondEtfTaxFree(code: string, now: number): boolean {
+    return isBondEtfCode(code) && now < BOND_ETF_TAX_FREE_UNTIL
+        && (code.endsWith('B') || now >= ACTIVE_BOND_ETF_TAX_FREE_FROM);
 }
 
 // 證交稅（賣出）：一般股票 0.3%、ETF 與權證 0.1%、債券 ETF 停徵期間 0
 export function stockTaxRate(contract: ContractInfo, now: number = Date.now()): number {
     const code = contract.code;
-    if (isBondEtfCode(code) && now < BOND_ETF_TAX_FREE_UNTIL) return 0;
+    if (bondEtfTaxFree(code, now)) return 0;
     if (
         contract.security_type === 'WRT' ||
         code.startsWith('00') ||

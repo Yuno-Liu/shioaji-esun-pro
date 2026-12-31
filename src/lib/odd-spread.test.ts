@@ -303,13 +303,25 @@ describe('repriceHedge', () => {
 
 describe('債券 ETF 證交稅停徵', () => {
     const c = (code: string) => ({ code, security_type: 'STK' }) as unknown as ContractInfo;
-    it('代號 B 結尾停徵到 2026-12-31，之後回到 ETF 0.1%', () => {
+    it('代號 B 結尾停徵到 2036-12-31，之後回到 ETF 0.1%', () => {
         expect(isBondEtfCode('00679B')).toBe(true);
         expect(isBondEtfCode('00680L')).toBe(false);
         expect(stockTaxRate(c('00679B'), Date.parse('2026-12-31T23:59:00+08:00'))).toBe(0);
-        expect(stockTaxRate(c('00679B'), Date.parse('2027-01-01T00:00:00+08:00'))).toBe(0.001);
+        expect(stockTaxRate(c('00679B'), Date.parse('2027-01-01T00:00:00+08:00'))).toBe(0);
+        expect(stockTaxRate(c('00679B'), Date.parse('2036-12-31T23:59:59+08:00'))).toBe(0);
+        expect(stockTaxRate(c('00679B'), Date.parse('2037-01-01T00:00:00+08:00'))).toBe(0.001);
         expect(stockTaxRate(c('0050'), Date.parse('2026-09-30T10:00:00+08:00'))).toBe(0.001);
         expect(stockTaxRate(c('2330'), Date.parse('2026-09-30T10:00:00+08:00'))).toBe(0.003);
+    });
+    it('主動式債券 ETF（D 結尾）自 2027-01-01 起停徵到 2036-12-31', () => {
+        expect(isBondEtfCode('00980D')).toBe(true);
+        expect(stockTaxRate(c('00980D'), Date.parse('2026-12-31T23:59:59+08:00'))).toBe(0.001);
+        expect(stockTaxRate(c('00980D'), Date.parse('2027-01-01T00:00:00+08:00'))).toBe(0);
+        expect(stockTaxRate(c('00980D'), Date.parse('2036-12-31T23:59:59+08:00'))).toBe(0);
+        expect(stockTaxRate(c('00980D'), Date.parse('2037-01-01T00:00:00+08:00'))).toBe(0.001);
+    });
+    it('槓桿、反向型與主動式股票 ETF 不停徵', () => {
+        for (const code of ['00680L', '00681R', '00980A']) expect(stockTaxRate(c(code), Date.parse('2027-01-04T10:00:00+08:00'))).toBe(0.001);
     });
 });
 
