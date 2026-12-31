@@ -571,7 +571,7 @@ export function OddSpreadView({
                     <input
                         className={styles.inputTiny}
                         aria-label='證交稅率（%）'
-                        title={`賣出證交稅率（%）：一般股票 0.3、當沖 0.15、ETF 0.1；債券 ETF（代號 B 結尾）停徵至 2026-12-31 自動帶 0。其他免稅或減半的例外請自行修改${bondEtf ? '（此檔為債券 ETF）' : ''}`}
+                        title={`賣出證交稅率（%）：一般股票 0.3、當沖 0.15、ETF 0.1；債券 ETF（代號 B、D 結尾）停徵至 2036-12-31 自動帶 0（D 結尾自 2027-01-01 起）。其他免稅或減半的例外請自行修改${bondEtf ? '（此檔為債券 ETF）' : ''}`}
                         value={taxText ?? String(Math.round(taxRate * 100_000) / 1000)}
                         onChange={e => {
                             setTaxText(e.target.value);

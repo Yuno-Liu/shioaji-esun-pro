@@ -75,7 +75,8 @@ describe('day-trade-tax：證券交易稅條例第 2 條之 1', () => {
         expect(dayTradeSellTaxRate(stk({ code: '00878' }), NOW)).toBe(0.001);
         expect(dayTradeSellTaxRate(warrant, NOW)).toBe(0.001);
         expect(dayTradeSellTaxRate(bondEtf, NOW)).toBe(0);
-        expect(dayTradeSellTaxRate(bondEtf, Date.parse('2027-06-01T10:00:00+08:00'))).toBe(0.001);
+        expect(dayTradeSellTaxRate(bondEtf, Date.parse('2027-06-01T10:00:00+08:00'))).toBe(0);
+        expect(dayTradeSellTaxRate(bondEtf, Date.parse('2037-06-01T10:00:00+08:00'))).toBe(0.001);
         expect(isGeneralStock(stk())).toBe(true);
         expect(isGeneralStock(etf)).toBe(false);
         expect(isGeneralStock(stk({ underlying_kind: 'E' }))).toBe(false);
@@ -328,7 +329,7 @@ describe('證交稅：一般股票、ETF、權證、債券 ETF', () => {
         const inPeriod = { contract: bondEtf, avgPrice: 30, lastPrice: 30 };
         expect(run(inPeriod).taxRate).toBe(0);
         expect(expectBoundary(inPeriod)).toBe(30.09);
-        const after = { ...inPeriod, now: Date.parse('2027-06-01T10:00:00+08:00') };
+        const after = { ...inPeriod, now: Date.parse('2037-06-01T10:00:00+08:00') };
         expect(run(after).taxRate).toBe(0.001);
         expect(expectBoundary(after)).toBe(30.12);
     });
