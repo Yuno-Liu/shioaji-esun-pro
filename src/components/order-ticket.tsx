@@ -51,7 +51,7 @@ import { isWarrantContract } from '../lib/contract-market';
 import { WARRANT_TICKET_TEXT, warrantMarketOrderBlock, warrantOrderProblem, warrantProtectProblem } from '../lib/warrant-rules';
 import { clampLotQuantity, isOddLot, lotLabel, ODD_LOT_MAX_SHARES, ODD_LOT_TEXT, ODD_LOT_WAITING, oddLotReferencePrice, orderQtyUnit, stockOrderProblem, CREDIT_TEXT, creditLabel } from '../lib/odd-lot';
 import { currentProtectionEnv } from '../lib/protection-env';
-import { captureServerMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
+import { captureServerMode, lastConfirmedMode, SERVER_MODE_CHANGED_MESSAGE, useServerInfo } from '../lib/server-info-store';
 import { ensureServerMode } from '../lib/server-mode-ready';
 import { loadOrderLotPreference, saveOrderLotPreference, TICKET_LOTS } from '../lib/order-lot-preference';
 import { defaultOrderTypeFor, FUTURES_OCTYPES, futuresOrderProblem, ORDER_TYPES, orderTypeDisabledReason, priceTypeDisabledReason, priceTypesFor } from '../lib/order-conditions';
@@ -705,9 +705,12 @@ function TwOrderTicket({
     const routable = accounts.filter(
         (a) => canTrade(a) && a.account_type === (isFutures ? 'F' : 'S'),
     );
+    const accountPrompt = lastConfirmedMode() === undefined ? '帳戶載入中' : routable.length ? '請選擇帳戶' : '無可用帳戶';
     const multi = routable.length >= 2;
-    // fork：主視窗由頂欄控管帳號，下單票不開選單；popout 沒有頂欄，保留選單
-    const pickable = multi && !headerAccountLocked();
+    const canPick = multi || (!activeAccount && routable.length > 0);
+    // fork：主視窗由頂欄控管帳號，下單票不開選單；popout 沒有頂欄，保留選單。
+    // 沒有選定帳戶時（#762 不自動換帳戶）主視窗也開放，選了就等於在頂欄選
+    const pickable = canPick && (!headerAccountLocked() || !activeAccount);
     const esunEnv = useEsunEnvironment();
     const esunRoute = !!activeAccount && isEsunBroker(activeAccount.broker_id);
     const production = esunRoute ? !esunEnv.isSimulation : simulation === false;
@@ -778,6 +781,7 @@ function TwOrderTicket({
     };
 
     const executeSplit = async () => {
+        if (!activeAccount) return;
         if (!splitArmed) {
             setSplitArmed(true);
             setFeedback(null);
@@ -985,7 +989,7 @@ function TwOrderTicket({
 
     return (
         <div className={styles.body}>
-                {activeAccount && (
+                {(activeAccount || canPick) && (
                     <div className={styles.chipRow} ref={chipRef}>
                         <button
                             className={
@@ -1004,12 +1008,12 @@ function TwOrderTicket({
                                     ? () => setAcctMenuOpen((v) => !v)
                                     : undefined
                             }
-                            title={`下單帳號 ${maskName(activeAccount.username, priv)}${
+                            aria-expanded={pickable ? acctMenuOpen : undefined}
+                            title={activeAccount ? `下單帳號 ${maskName(activeAccount.username, priv)}${
                                 production ? '（正式環境）' : modeUnknown ? '（環境未確認）' : ''
-                            }${pickable ? ' — 點擊切換（與帳務查詢同步）' : multi ? `\n${HEADER_LOCK_TITLE}` : ''}`}
+                            }${pickable ? ' — 點擊切換（與帳務查詢同步）' : multi ? `\n${HEADER_LOCK_TITLE}` : ''}` : undefined}
                         >
-                            {acctTag} {activeAccount.broker_id}-
-                            {maskAccountId(activeAccount.account_id, priv)}
+                            {activeAccount ? `${acctTag} ${activeAccount.broker_id}-${maskAccountId(activeAccount.account_id, priv)}` : accountPrompt}
                             {pickable && <ChevronDown size={11} />}
                         </button>
                         {production && (
@@ -1020,7 +1024,7 @@ function TwOrderTicket({
                             <div className={styles.acctMenu}>
                                 {routable.map((a) => {
                                     const on =
-                                        acctKey(a) === acctKey(activeAccount);
+                                        acctKey(a) === activeAccountKey;
                                     return (
                                         <button
                                             key={acctKey(a)}
@@ -1704,10 +1708,11 @@ function TwOrderTicket({
                             ]
                         }
                         onClick={executeSplit}
-                        disabled={splitBusy || !live || !splitValid}
+                        disabled={splitBusy || !live || !activeAccount || !splitValid}
                     >
                         {!live
                             ? '⚠ 行情或交易狀態未連線，暫停下單'
+                            : !activeAccount ? accountPrompt
                             : splitBusy
                               ? '傳送中…'
                               : splitArmed
@@ -1726,10 +1731,11 @@ function TwOrderTicket({
                             ]
                         }
                         onClick={execute}
-                        disabled={busy || qty < 1 || !live}
+                        disabled={busy || qty < 1 || !live || !activeAccount}
                     >
                         {!live
                             ? '⚠ 行情或交易狀態未連線，暫停下單'
+                            : !activeAccount ? accountPrompt
                             : busy
                               ? '傳送中…'
                               : armed

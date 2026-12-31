@@ -7,6 +7,7 @@ import { remainingWorkingOrderQuantity } from '../lib/working-order-quantity';
 // 帳務/交割 tab 在 bottom-dock-account.tsx
 
 import { useEffect, useState } from 'react';
+import { AsyncStatus } from './async-status';
 import { RefreshButton } from './refresh-button';
 import {
     ensureAccounts,
@@ -149,12 +150,9 @@ export function BottomDock({
     );
     const tradable = scopable.filter(canTrade);
     const unsigned = scopable.filter((a) => !canTrade(a));
-    useEffect(() => {
-        if (scope && !tradable.some((a) => dockScopeKey(a) === scope)) {
-            setScope('');
-        }
-    }, [scope, tradable]);
     const scopeSelected = tradable.find((a) => dockScopeKey(a) === scope) ?? null;
+    // A missing individual scope must not broaden into 全部帳戶.
+    const missingScope = !!scope && !scopeSelected;
     // 台股帳務／摘要用的範圍帳戶（選 H 帳戶時台股區塊不顯示，見 usOnly）
     const scopeAccount = scopeSelected?.account_type === 'H' ? null : scopeSelected;
     // 範圍或 chip 只看美股：台股摘要與帳務區塊不顯示
@@ -194,10 +192,10 @@ export function BottomDock({
     const ordActive = activeOrders + (us.shown ? us.activeOrders : 0);
     const ordTotal = scopedTrades.length + (us.shown ? us.totalOrders : 0);
     const tabs: { value: TabKey; label: string }[] = [
-        { value: 'positions', label: `持倉 Positions [${posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
+        { value: 'positions', label: `持倉 Positions [${missingScope ? '—' : posStatus === 'ready' && !usPending ? posCount : posCount > 0 ? `${posCount}+` : '…'}]` },
         {
             value: 'orders',
-            label: `委託 Orders [${ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
+            label: `委託 Orders [${missingScope ? '—' : ordStatus === 'ready' ? `${ordActive}/${ordTotal}` : ordTotal > 0 ? `${ordActive}/${ordTotal}+` : '…'}]`,
         },
         { value: 'account', label: '帳務/交割 Account' },
     ];
@@ -283,14 +281,13 @@ export function BottomDock({
                     className={styles.scopeSelect}
                     aria-label='帳戶範圍'
                     title='帳戶範圍（選個別帳戶會同步下單面板）'
-                    value={scope}
+                    value={scopeSelected ? String(tradable.indexOf(scopeSelected)) : missingScope ? 'missing' : ''}
                     onChange={(e) => {
                         const v = e.target.value;
-                        setScope(v);
-                        const acc = tradable.find(
-                            (a) => dockScopeKey(a) === v,
-                        );
+                        if (!v) { setScope(''); return; }
+                        const acc = tradable[Number(v)];
                         if (acc) {
+                            setScope(dockScopeKey(acc));
                             // 個別帳戶：同步 account-store，下單面板跟著切
                             // （H 帳戶同步美股下單面板的 selectedIntl）
                             selectAccount(acc);
@@ -299,10 +296,11 @@ export function BottomDock({
                     }}
                 >
                     <option value=''>全部帳戶</option>
-                    {tradable.map((a) => {
+                    {missingScope && <option value='missing' disabled>請選擇帳戶</option>}
+                    {tradable.map((a, i) => {
                         const key = dockScopeKey(a);
                         return (
-                            <option key={key} value={key}>
+                            <option key={key} value={i}>
                                 {SCOPE_TAG[a.account_type]}{' '}
                                 {a.broker_id}-
                                 {maskAccountId(a.account_id, priv)}
@@ -314,7 +312,7 @@ export function BottomDock({
                         return (
                             <option
                                 key={key}
-                                value={key}
+                                value='unsigned'
                                 disabled
                                 title={UNSIGNED_TITLE}
                             >
@@ -336,7 +334,8 @@ export function BottomDock({
                 <RefreshButton label={`更新${tabLabel}`} loading={refreshing} onClick={refreshTab} />
             </>}
         >
-            <div className={styles.summaryRow}>
+            {missingScope && <AsyncStatus phase='idle' text='請選擇帳戶' />}
+            {!missingScope && <div className={styles.summaryRow}>
                 {!usOnly && <span className={styles.sumItem}>
                     <span className={styles.sumLabel}>{us.shown ? '總損益（台幣）' : '總損益'}</span>
                     <span
@@ -396,9 +395,9 @@ export function BottomDock({
                     </span>
                 )}
                 <span className={styles.statusHint}>{statusHint}</span>
-            </div>
-            {queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} className={styles.queryError}>{queryError}</div>}
-            {tab === 'positions' && (
+            </div>}
+            {!missingScope && queryError && !usOnly && <div role="status" title={queryStatus.failure?.raw} className={styles.queryError}>{queryError}</div>}
+            {!missingScope && tab === 'positions' && (
                 <PositionsPane
                     positions={positions}
                     latestPositions={() => getTradingState().positions}
@@ -416,7 +415,7 @@ export function BottomDock({
                     us={us.has ? { positions: us.state.positions, status: us.state.positionsStatus, error: us.state.positionsError, version: us.state.positionsVersion } : null}
                 />
             )}
-            {tab === 'orders' && (
+            {!missingScope && tab === 'orders' && (
                 <OrdersPane
                     trades={trades}
                     initialStatus={ordStatus}
@@ -435,7 +434,7 @@ export function BottomDock({
                     us={us.has ? { trades: us.state.trades, hint: us.state.hint, error: us.state.error } : null}
                 />
             )}
-            {tab === 'account' && (
+            {!missingScope && tab === 'account' && (
                 <div className={panel.panelBody}>
                     {/* 範圍或 chip 只看美股時不畫台股帳務（否則會顯示「無符合範圍的帳戶」） */}
                     {!usOnly && <AccountPane

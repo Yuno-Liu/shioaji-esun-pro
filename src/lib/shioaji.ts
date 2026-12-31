@@ -2000,8 +2000,10 @@ export interface ComboOrderReq {
 }
 
 export interface ComboTrade {
+    account?: Account;
     contract: { legs: (ComboLeg & { [k: string]: unknown })[] };
     order: {
+        account?: Account;
         id: string;
         seqno: string;
         action: 'Buy' | 'Sell';
@@ -2034,11 +2036,12 @@ export function placeComboOrder(
     }, acc, opts).then(ensureAccepted);
 }
 
-export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno'>) {
+export function cancelComboOrder(order: Pick<ComboTrade['order'], 'id' | 'seqno' | 'account'>) {
     if (isSharedOrder({ order, account: { account_type: 'F' } })) return Promise.reject(new SharedOrderError());
+    const account = order.account ?? accountFor('F');
     return sendOrderMutation<ComboTrade>('/api/v1/order/cancel_comboorder', {
         trade_id: order.id,
-    }, accountFor('F'));
+    }, account?.account_type === 'F' ? account : undefined);
 }
 
 export function fetchComboTrades() {

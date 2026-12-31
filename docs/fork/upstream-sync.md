@@ -52,7 +52,7 @@ git merge upstream/main                         # 不要 rebase：保留可追�
 | `src/components/hud-header.css.ts` | 11 | 4 | +274／−0 | 樣式移到 fork 新檔 |
 | `src/main.tsx`（2026-12-23 統計） | 8 | 2 | +2／−0 | 只啟動 `startCondDesktop()` |
 | `vite.config.ts` | 9 | 0 | +198／−1 → 只剩 `/esun` proxy | 不再加入 fork 邏輯 |
-| `src/lib/account-store.ts` | 8 | 7 | +106／−18 | 只新增、不改簽章 |
+| `src/lib/account-store.ts` | 8 | 7 | +106／−18 | 只新增、不改簽章；選取規則見 [2026-12-31](#account-store-接點) |
 | `package.json` | 7 | 3 | +7／−2 | 只動 `scripts` 的 `esun-bridge`／`docker:*`；`name` 已改為 fork 名稱 |
 | `README.md` | 7 | 4 | +237／−13 → +290／−0（開頭連續區塊） | fork 說明只放在檔案最前面、`# Shioaji Pro — 專業交易終端 Trading Terminal` 之前的一個連續區塊；從這一行到檔尾與上游逐位元組相同，衝突只會出現在開頭區塊。詳細內容放 `docs/fork/` |
 
@@ -138,6 +138,28 @@ git diff $(git merge-base HEAD upstream/main) -- <檔案> | grep -c '^[+-][^+-]'
 - 不可使用：`risk.ts`（頂層使用 `window`）、`trigger-engine.ts`、`bracket.ts`。
 
 ## 同步紀錄
+
+### 2026-12-31（上游 52 個提交：不再默默換下單帳戶、核准視窗與核准時間、走勢線補夜盤、啟動記錄遮蔽個資）
+
+- 上游 `3d89d058`（前次為 `362721d9`），5 個衝突檔。`AGENTS.md` 在 fork 已刪除，維持刪除。
+- **上游內容**：
+  - #762：每個登入、市場、模式各自記住使用者選的帳戶；選定的帳戶不能用時停用下單並提示重選，不再自動換成第一個帳戶。
+  - 桌面 App 的 Agent Station 核准視窗、核准時間設定、防連點（只在桌面 App）。
+  - #749 期貨小走勢線在休市後補回前一晚的夜盤；#758 啟動記錄與診斷先遮蔽證號與 IP；#760 讀不到本機設定的判斷。
+  - 委託回報訂閱：啟動時模式或名單剛更新，不再誤報失敗。
+  - 新增 `docs/NAMING.md`（命名規範）。
+- <a id="account-store-接點"></a>**`src/lib/account-store.ts` 的 fork 接點**（以上游版為底重新加上，下次合併要保留）：
+  - `selectedAccount`（頂欄作用中帳戶）改由「最後選的市場」推得，存成 `active: 'stock' | 'futures'`；舊版存的帳戶鍵讀取時換算。
+  - 登入身分只看永豐列：玉山列的 `person_id` 可能是空的，混進來會讓身分無法判斷。
+  - `replaceExternalAccountsForBroker` 的 `followSwitch`：只有在這個視窗切換玉山環境時，選取才改指向新環境的帳戶，而且不蓋掉別的視窗之後存的選擇；別的裝置切換時停用、要重選，避免已武裝的點價與鋪單改送正式環境。
+  - 玉山不當成預設帳戶；永豐清單載入前選的玉山（`early`）沿用到之後的登入身分。
+  - `src/components/header-env-menu.tsx`：沒有選定帳戶時顯示「未選擇（下單停用）」，不再寫「伺服器預設帳號」。
+  - `replacedExternal`：讀取帳戶途中玉山剛換環境時，不把舊環境的列寫回清單。
+  - 「玉山帳戶已恢復連線」的提示（`default-displaced-notice.ts`）已刪除：選取不再被頂替，帳戶回來就恢復。
+- **`src/lib/utils/contract-cost.ts` 與上游不同**（PR #62，2026-12-31）：債券 ETF 免證交稅到 2036-12-31，2027-01-01 起含 D 結尾的主動式債券 ETF。上游這次沒有改；之後上游若更新，要同時涵蓋 B、D 兩種結尾與相同日期才改用上游版。
+- **其他衝突**：`order-ticket.tsx`（主視窗的帳號選單仍由頂欄控管，但沒有選定帳戶時開放選擇）、`conditional-form.tsx`、`flash-order.tsx`（保留頂欄鎖定，選項值改用上游的序號）、`trigger-engine.ts`（保留玉山送單規則）。
+- **手機版**：帳戶規則由共用程式直接生效；下單面板的文字改為「尚未選擇證券帳戶，或沒有可用的帳戶」。其餘上游項目是桌面專用。
+- **部署**：`SHIOAJI_VERSION`、`server/`、`deploy/`、`Dockerfile`、compose 都沒有改，只重建 web 映像。
 
 ### 2026-12-28（上游 6 個提交，Sinotrade #755、#756：美股帳戶餘額分幣別、交割款轉檔時段說明）
 

@@ -284,7 +284,7 @@ function TicketForm({ ticket, contract, onBusyChange, onToneChange }: TicketForm
 
     const accountText = account
         ? `${isEsunAccount(account) ? '玉山' : '永豐'} ${mobileAccountLabel(account, priv)}（${isFutures ? '期貨／選擇權' : '證券'}）`
-        : isFutures ? '沒有可用的期貨帳戶' : '沒有可用的證券帳戶';
+        : isFutures ? '尚未選擇期貨帳戶，或沒有可用的帳戶' : '尚未選擇證券帳戶，或沒有可用的帳戶';
     const qtyNote = isFutures ? null : odd ? `以股計（1～${ODD_LOT_MAX_SHARES} 股）` : `1 張＝${formatNumber(SHARES_PER_LOT, 'en-US')} 股`;
 
     return (
